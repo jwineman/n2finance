@@ -264,6 +264,7 @@ impl TestMarket {
             sim_start_index: 0,
             dates: &self.dates,
             prices_by_ticker: &slice_map,
+            valuation_prices_by_ticker: &slice_map,
             risk_free_rate_pct: self.risk_free_rate_pct,
         };
         apply_strategies_recursive(account, &ctx)

@@ -264,6 +264,7 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
                 format!("{vol} vol")
             }
         }
+        Strategy::DividendReinvestment { .. } => "DRIP".to_string(),
     }
 }
 

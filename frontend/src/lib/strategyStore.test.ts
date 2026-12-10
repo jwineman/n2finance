@@ -12,6 +12,7 @@ import {
   formatStrategyName,
   formatStrategySummary,
   importSharedPortfolioSpec,
+  isValidStrategy,
   loadStrategies,
   loadStrategiesWithMigration,
   persistStrategies,
@@ -672,5 +673,18 @@ describe('strategyStore', () => {
       'Trend 10/50d Daily',
     ]);
     expect(imported.portfolio.slices).toHaveLength(2);
+  });
+
+  it('validates, keys, and formats Dividend Reinvestment (DRIP) strategies deterministically', () => {
+    const drip: Strategy = {
+      kind: 'dividend_reinvestment',
+      name: 'Custom Ignored',
+      mode: 'drip',
+    };
+    expect(isValidStrategy(drip)).toBe(true);
+    expect(strategyKey(drip)).toBe('dividend_reinvestment:drip');
+    expect(formatStrategyName(drip)).toBe('Dividend Reinvestment (DRIP)');
+    expect(formatStrategySummary(drip)).toMatch(/reinvest in same equity \(drip\)/i);
+    expect(formatPortfolioDisplayName('Slow & Steady', [drip])).toBe('Slow & Steady DRIP');
   });
 });

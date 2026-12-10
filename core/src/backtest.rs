@@ -764,17 +764,38 @@ pub fn run_portfolio_backtest(
     all_dates.extend(pre_dates);
     all_dates.extend(common_dates.iter().cloned());
 
-    // Build dense aligned price vectors per leaf ticker so MarketContext borrows slices with zero copies.
-    // Pre-start dates before a ticker's inception are padded with NaN and safely ignored by lookbacks.
+    let common_date_set: HashSet<&str> = common_dates.iter().map(String::as_str).collect();
+    let ticker_div_yields: HashMap<&str, HashMap<&str, f64>> = leaf_tickers
+        .iter()
+        .filter_map(|ticker| {
+            let bars = bars_by_ticker.get(ticker.as_str())?;
+            let yields = extract_daily_dividend_yields(
+                bars.iter()
+                    .filter(|b| common_date_set.contains(b.date.as_str())),
+            );
+            Some((ticker.as_str(), yields))
+        })
+        .collect();
+
+    // Build dense aligned price vectors per leaf ticker so MarketContext borrows slices with zero copies:
+    // - `dense_prices`: total-return (`adj_close`) series for Trend, Risk Parity, and Vol Targeting signals.
+    // - `dense_val_prices`: split-adjusted ex-dividend series (`adj_close * cumprod(1 - y_t)`) matching
+    //   real share units so dividends can be paid as exact cash and routed (water-fill default or DRIP)
+    //   with exact FIFO/HIFO cost-basis lots.
     let mut dense_prices: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut dense_val_prices: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for ticker in &leaf_tickers {
         let mut vec = Vec::with_capacity(all_dates.len());
+        let mut val_vec = Vec::with_capacity(all_dates.len());
         let map = price_maps.get(ticker.as_str()).ok_or_else(|| {
             BacktestError::InsufficientData(format!("No price data loaded for '{ticker}'"))
         })?;
+        let div_map = ticker_div_yields.get(ticker.as_str());
+        let mut ex_div_factor = 1.0_f64;
         for (idx, date) in all_dates.iter().enumerate() {
             if idx < sim_start_idx {
                 vec.push(map.get(date.as_str()).copied().unwrap_or(f64::NAN));
+                val_vec.push(f64::NAN);
             } else {
                 let p =
                     map.get(date.as_str())
@@ -783,19 +804,32 @@ pub fn run_portfolio_backtest(
                             ticker: ticker.clone(),
                             date: date.clone(),
                         })?;
+                if idx > sim_start_idx
+                    && let Some(&y) = div_map.and_then(|m| m.get(date.as_str()))
+                    && y > 0.0
+                    && y < 1.0
+                {
+                    ex_div_factor *= 1.0 - y;
+                }
                 vec.push(p);
+                val_vec.push(p * ex_div_factor);
             }
         }
         dense_prices.insert(ticker.clone(), vec);
+        dense_val_prices.insert(ticker.clone(), val_vec);
     }
 
     let price_slices: BTreeMap<String, &[f64]> = dense_prices
         .iter()
         .map(|(k, v)| (k.clone(), v.as_slice()))
         .collect();
+    let val_price_slices: BTreeMap<String, &[f64]> = dense_val_prices
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
 
     let day_prices_at = |idx: usize| -> BTreeMap<String, f64> {
-        dense_prices
+        dense_val_prices
             .iter()
             .map(|(k, v)| (k.clone(), v[idx]))
             .collect()
@@ -818,19 +852,6 @@ pub fn run_portfolio_backtest(
     } else {
         daily_rf_pcts.iter().sum::<f64>() / (daily_rf_pcts.len() as f64)
     };
-
-    let common_date_set: HashSet<&str> = common_dates.iter().map(String::as_str).collect();
-    let ticker_div_yields: HashMap<&str, HashMap<&str, f64>> = leaf_tickers
-        .iter()
-        .filter_map(|ticker| {
-            let bars = bars_by_ticker.get(ticker.as_str())?;
-            let yields = extract_daily_dividend_yields(
-                bars.iter()
-                    .filter(|b| common_date_set.contains(b.date.as_str())),
-            );
-            Some((ticker.as_str(), yields))
-        })
-        .collect();
 
     let mut dollar_values: Vec<f64> = Vec::with_capacity(common_dates.len());
     let mut twr_values: Vec<f64> = Vec::with_capacity(common_dates.len());
@@ -890,6 +911,28 @@ pub fn run_portfolio_backtest(
             let overnight_rf_pct = daily_rf_pcts[day_idx - 1];
             let daily_rf = (overnight_rf_pct / 100.0) / 252.0;
             portfolio = portfolio.accrue_cash(daily_rf);
+
+            let day_div_yields: BTreeMap<String, f64> = ticker_div_yields
+                .iter()
+                .filter_map(|(&ticker, yields)| {
+                    let &y = yields.get(date.as_str())?;
+                    (y > 0.0 && y < 1.0).then(|| (ticker.to_string(), y))
+                })
+                .collect();
+            if !day_div_yields.is_empty() {
+                let before_div = portfolio.clone();
+                portfolio = portfolio.apply_dividends(&day_prices, &day_div_yields, date)?;
+                let div_trades = Account::diff_trades(&before_div, &portfolio, &day_prices, date)?;
+                if !div_trades.is_empty() {
+                    let step_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
+                        BacktestError::InvalidDate {
+                            field: "date",
+                            value: date.clone(),
+                        }
+                    })?;
+                    daily_trades.push((date.clone(), step_date, div_trades));
+                }
+            }
         }
 
         let ctx = MarketContext {
@@ -897,6 +940,7 @@ pub fn run_portfolio_backtest(
             sim_start_index: sim_start_idx,
             dates: &all_dates,
             prices_by_ticker: &price_slices,
+            valuation_prices_by_ticker: &val_price_slices,
             risk_free_rate_pct: daily_rf_pcts[day_idx],
         };
         let (account, plan) = apply_strategies_recursive(portfolio, &ctx);

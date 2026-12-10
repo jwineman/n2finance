@@ -214,4 +214,34 @@ describe('StrategyEditor deterministic strategy names', () => {
     await user.type(slowInput, '10');
     expect(screen.getByText(/fast lookback must be positive/i)).toBeInTheDocument();
   });
+
+  it('creates a Dividend Reinvestment (DRIP) strategy and disables saving when already saved', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const { rerender } = render(<StrategyEditor strategies={[]} onSaveStrategy={onSave} />);
+
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'dividend_reinvestment');
+    expect(screen.getByText('Dividend Reinvestment (DRIP)')).toBeInTheDocument();
+    expect(screen.getByText(/water-filled into underweight slices/i)).toBeInTheDocument();
+
+    const saveBtn = screen.getByRole('button', { name: /save strategy/i });
+    expect(saveBtn).toBeEnabled();
+    await user.click(saveBtn);
+    expect(onSave).toHaveBeenCalledWith({
+      kind: 'dividend_reinvestment',
+      name: 'Dividend Reinvestment (DRIP)',
+      mode: 'drip',
+    });
+
+    rerender(
+      <StrategyEditor
+        strategies={[
+          { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
+        ]}
+        onSaveStrategy={onSave}
+      />
+    );
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'dividend_reinvestment');
+    expect(screen.getByRole('button', { name: /already saved/i })).toBeDisabled();
+  });
 });
