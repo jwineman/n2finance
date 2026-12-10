@@ -15,6 +15,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
@@ -25,9 +26,11 @@ import {
 import { copyChartScreenshot, type ScreenshotResult } from '../lib/chartScreenshot';
 import type { ChartScale } from '../lib/chartUrlState';
 import {
+  buildTrendRegimeBands,
   classifyEventPin,
   EVENT_PIN_HEX,
   formatRebalanceTriggersSummary,
+  TREND_REGIME_HEX,
   type RebalanceChartMarkers,
 } from '../lib/rebalanceEvents';
 import type { CommonBacktestView, DcaSummary, RebalanceEvent } from '../types';
@@ -323,14 +326,19 @@ export function EquityChart({
     [selectedRebalanceEvents]
   );
 
-  // Plot discrete vertical markers when filtering by a discrete strategy, Trend, or Buy/Sell/Ticker.
-  // Suppress barcode walls of vertical ticks for pure Vol Targeting / Risk Parity (rendered via sub-chart instead).
+  const showTrendShading = isTrendStrategy && telemetry.length > 0;
+
+  // Plot discrete vertical markers for discrete strategies or Buy/Sell/Ticker trade filters.
+  // Pure Trend Following uses continuous green/yellow/red background shading from full-range
+  // telemetry (avoiding barcode walls of dashed lines); Buy/Sell filters still plot pins on top.
   const eventOverlayEvents = useMemo(() => {
     if (!rebalanceMarkers) return [];
+    if (tradeSide !== 'all') return rebalanceMarkers.events;
+    if (showTrendShading) return [];
     if (hasActiveTradeFilter) return rebalanceMarkers.events;
     if (rebalanceMarkers.strategyLabel && !isContinuousStrategy) return rebalanceMarkers.events;
     return [];
-  }, [rebalanceMarkers, hasActiveTradeFilter, isContinuousStrategy]);
+  }, [rebalanceMarkers, tradeSide, showTrendShading, hasActiveTradeFilter, isContinuousStrategy]);
 
   const rebalanceEventByDate = useMemo(() => {
     const map = new Map<string, RebalanceEvent>();
@@ -365,8 +373,11 @@ export function EquityChart({
     const dates = new Set<string>(rebalanceDates);
     for (const ev of eventOverlayEvents) dates.add(ev.date);
     for (const ev of selectedRebalanceEvents) dates.add(ev.date);
+    if (showTrendShading) {
+      for (const pt of telemetry) dates.add(pt.date);
+    }
     return dates;
-  }, [rebalanceDates, eventOverlayEvents, selectedRebalanceEvents]);
+  }, [rebalanceDates, eventOverlayEvents, selectedRebalanceEvents, showTrendShading, telemetry]);
 
   const activeFilterObj = useMemo(
     () => ({
@@ -438,6 +449,17 @@ export function EquityChart({
     }
     return out;
   }, [data.series, showDcaDollars, dcaSeriesKey, pinnedDates, rebalanceEventByDate]);
+
+  const trendRegimeSummary = useMemo(() => {
+    if (!showTrendShading) {
+      return { bands: [], fullPct: 0, halfPct: 0, cashPct: 0 };
+    }
+    return buildTrendRegimeBands(
+      telemetry,
+      chartData.map((row) => row.date),
+      tickerFilter
+    );
+  }, [showTrendShading, telemetry, chartData, tickerFilter]);
 
   const chartRowByDate = useMemo(() => {
     const map = new Map<string, EquityPlotRow>();
@@ -832,7 +854,9 @@ export function EquityChart({
                   ? ' · Gross Exposure chart'
                   : strategyVisualKind === 'risk_parity'
                     ? ' · Portfolio Weights chart'
-                    : ` (${eventOverlayEvents.length} ${eventOverlayEvents.length === 1 ? 'event' : 'events'})`}
+                    : showTrendShading
+                      ? ' · Allocation shading'
+                      : ` (${eventOverlayEvents.length} ${eventOverlayEvents.length === 1 ? 'event' : 'events'})`}
               </span>
               {onClearStrategyFilter && (
                 <button
@@ -848,24 +872,46 @@ export function EquityChart({
             </span>
           )}
 
-          {isTrendStrategy && tradeSide === 'all' && classifiedOverlayPins.length > 0 && (
+          {showTrendShading && trendRegimeSummary.bands.length > 0 ? (
             <span className="inline-flex items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
               <span className="text-slate-400">
-                Trend pins ({tickerFilter ?? 'Portfolio'}):
+                Trend shading ({tickerFilter ?? 'Portfolio'}):
               </span>
               <span className="inline-flex items-center gap-1 text-emerald-300">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                Full ({trendPinCounts.full})
+                <span className="h-2 w-2 rounded-sm bg-emerald-500/70" />
+                Full ({trendRegimeSummary.fullPct}%)
               </span>
               <span className="inline-flex items-center gap-1 text-yellow-300">
-                <span className="h-2 w-2 rounded-full bg-yellow-500" />
-                Half ({trendPinCounts.half})
+                <span className="h-2 w-2 rounded-sm bg-yellow-500/70" />
+                Half ({trendRegimeSummary.halfPct}%)
               </span>
               <span className="inline-flex items-center gap-1 text-rose-300">
-                <span className="h-2 w-2 rounded-full bg-rose-500" />
-                Zero ({trendPinCounts.zero})
+                <span className="h-2 w-2 rounded-sm bg-rose-500/70" />
+                Zero ({trendRegimeSummary.cashPct}%)
               </span>
             </span>
+          ) : (
+            isTrendStrategy &&
+            tradeSide === 'all' &&
+            classifiedOverlayPins.length > 0 && (
+              <span className="inline-flex items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
+                <span className="text-slate-400">
+                  Trend pins ({tickerFilter ?? 'Portfolio'}):
+                </span>
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  Full ({trendPinCounts.full})
+                </span>
+                <span className="inline-flex items-center gap-1 text-yellow-300">
+                  <span className="h-2 w-2 rounded-full bg-yellow-500" />
+                  Half ({trendPinCounts.half})
+                </span>
+                <span className="inline-flex items-center gap-1 text-rose-300">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" />
+                  Zero ({trendPinCounts.zero})
+                </span>
+              </span>
+            )
           )}
 
           {hasActiveTradeFilter && (
@@ -974,6 +1020,18 @@ export function EquityChart({
                 />
               )}
             />
+
+            {trendRegimeSummary.bands.map((band) => (
+              <ReferenceArea
+                key={`trend-band-${band.startDate}-${band.regime}`}
+                x1={band.startDate}
+                x2={band.endDate}
+                fill={TREND_REGIME_HEX[band.regime]}
+                fillOpacity={0.15}
+                strokeOpacity={0}
+                ifOverflow="hidden"
+              />
+            ))}
 
             {rebalanceDates.map((d) => (
               <ReferenceLine

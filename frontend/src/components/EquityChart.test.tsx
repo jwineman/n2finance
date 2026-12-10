@@ -238,7 +238,7 @@ describe('EquityChart screenshot camera button', () => {
     expect(onChangeDateRange).toHaveBeenCalled();
   });
 
-  it('shows multi-select pinned events and color-coded Trend / Buy / Sell pin summaries without background shading', async () => {
+  it('shows multi-select pinned events and green/yellow/red Trend background shading summary', async () => {
     const user = userEvent.setup();
     const onRemoveSelectedEvent = vi.fn();
     const onClearSelectedEvents = vi.fn();
@@ -320,11 +320,11 @@ describe('EquityChart screenshot camera button', () => {
 
     const overlayRegion = screen.getByRole('region', { name: /active chart rebalance markers/i });
     expect(overlayRegion).toHaveTextContent(/trend 21\/126d weekly/i);
-    // Color-coded Trend pin legend (no background shading)
-    expect(overlayRegion).not.toHaveTextContent(/trend shading/i);
-    expect(overlayRegion).toHaveTextContent(/full \(0\)/i);
-    expect(overlayRegion).toHaveTextContent(/half \(1\)/i);
-    expect(overlayRegion).toHaveTextContent(/zero \(1\)/i);
+    // Green/yellow/red Trend background shading legend across visible days
+    expect(overlayRegion).toHaveTextContent(/trend shading \(vt\):/i);
+    expect(overlayRegion).toHaveTextContent(/full \(33%\)/i);
+    expect(overlayRegion).toHaveTextContent(/half \(33%\)/i);
+    expect(overlayRegion).toHaveTextContent(/zero \(33%\)/i);
     expect(overlayRegion).toHaveTextContent(/2024-01-03/);
     expect(overlayRegion).toHaveTextContent(/2024-01-04/);
 
