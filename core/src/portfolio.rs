@@ -20,6 +20,12 @@ pub const MAX_TOTAL_STRATEGIES: usize = 24;
 /// an entire recursive portfolio tree to bound per-day rolling covariance/volatility CPU cost.
 pub const MAX_VOL_STRATEGIES: usize = 6;
 
+/// Floating-point dust threshold (in USD) below which cash amounts, slice deltas, or portfolio
+/// values are treated as zero.
+const DOLLAR_EPSILON: f64 = 1e-9;
+/// Floating-point dust threshold (in shares) below which share counts or deltas are treated as zero.
+const SHARE_EPSILON: f64 = 1e-12;
+
 /// Target of a slice inside a [`Portfolio`]: a leaf market ticker or a nested sub-portfolio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -187,7 +193,7 @@ impl DayTradePlan {
     }
 
     pub(crate) fn request_slice_adjustments(&mut self, holding_count: usize, deltas: Vec<f64>) {
-        if deltas.len() != holding_count || deltas.iter().all(|d| d.abs() <= 1e-9) {
+        if deltas.len() != holding_count || deltas.iter().all(|d| d.abs() <= DOLLAR_EPSILON) {
             return;
         }
         match &mut self.action {
@@ -879,7 +885,7 @@ impl Account {
         }
         let (mut next, pooled_cash) =
             self.collect_and_drip_dividends(false, ex_div_prices, day_div_yields, date)?;
-        if pooled_cash > 1e-9 {
+        if pooled_cash > DOLLAR_EPSILON {
             next = next.water_fill_cash(pooled_cash, ex_div_prices, date)?;
         }
         Ok(next)
@@ -899,7 +905,7 @@ impl Account {
         for holding in self.holdings {
             match holding.position {
                 Position::Leaf { ticker, mut shares } => {
-                    if shares > 1e-12
+                    if shares > SHARE_EPSILON
                         && let Some(&y) = day_div_yields.get(&ticker)
                         && y > 0.0
                         && y < 1.0
@@ -948,7 +954,7 @@ impl Account {
         prices: &BTreeMap<String, f64>,
         date: &str,
     ) -> Result<Self, BacktestError> {
-        if !cash_amount.is_finite() || cash_amount <= 1e-9 {
+        if !cash_amount.is_finite() || cash_amount <= DOLLAR_EPSILON {
             return Ok(self);
         }
 
@@ -964,7 +970,7 @@ impl Account {
         let mut next_holdings = Vec::with_capacity(self.holdings.len());
 
         for (holding, delta) in self.holdings.into_iter().zip(deltas) {
-            if delta <= 1e-9 {
+            if delta <= DOLLAR_EPSILON {
                 next_holdings.push(holding);
                 continue;
             }
@@ -1079,7 +1085,7 @@ impl Account {
         for ticker in tickers {
             let share_delta = after_shares.get(ticker).copied().unwrap_or(0.0)
                 - before_shares.get(ticker).copied().unwrap_or(0.0);
-            if share_delta.abs() <= 1e-12 {
+            if share_delta.abs() <= SHARE_EPSILON {
                 continue;
             }
             let price = lookup_price(prices, ticker, date)?;
@@ -1135,7 +1141,7 @@ impl Account {
         date: &str,
     ) -> Result<(), BacktestError> {
         let total_value = self.total_value(prices, date)?;
-        if total_value <= 1e-9 {
+        if total_value <= DOLLAR_EPSILON {
             // Portfolio depleted (e.g. DCA withdrawal exhausted balance)
             self.rebalance_to_value(0.0, prices, date)?;
             return Ok(());
@@ -1149,7 +1155,7 @@ impl Account {
             Some(Action::AdjustSlices(deltas)) => {
                 let mut applied_total = 0.0_f64;
                 for (holding, &delta_dollars) in self.holdings.iter_mut().zip(deltas.iter()) {
-                    if delta_dollars.abs() > 1e-9 {
+                    if delta_dollars.abs() > DOLLAR_EPSILON {
                         holding.adjust_by_dollars(delta_dollars, prices, date)?;
                         applied_total += delta_dollars;
                     }
