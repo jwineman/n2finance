@@ -153,6 +153,10 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
     );
   }
 
+  if (c.kind === 'dividend_reinvestment') {
+    return c.mode === 'drip';
+  }
+
   return false;
 }
 
@@ -183,6 +187,8 @@ export function strategyKey(strategy: Strategy): string {
       return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.max_leverage}:${norm.scale_by_breadth}:${norm.check_frequency}`;
     case 'dca':
       return `dca:${norm.direction}:${norm.amount}:${norm.frequency}`;
+    case 'dividend_reinvestment':
+      return `dividend_reinvestment:${norm.mode}`;
   }
 }
 
@@ -303,6 +309,8 @@ export function formatStrategyName(strategy: Strategy): string {
       const formattedAmt = strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
       return `DCA ${sign}$${formattedAmt} ${capitalizeWord(strategy.frequency)}`;
     }
+    case 'dividend_reinvestment':
+      return 'Dividend Reinvestment (DRIP)';
   }
 }
 
@@ -568,6 +576,9 @@ export function formatStrategySummary(strategy: Strategy): string {
     const breadth = strategy.scale_by_breadth ? ' · breadth-scaled' : '';
     return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · max ${strategy.max_leverage}x${breadth}`;
   }
+  if (strategy.kind === 'dividend_reinvestment') {
+    return 'Dividends · Reinvest in same equity (DRIP)';
+  }
   const sign = strategy.direction === 'contribute' ? '+' : '-';
   const formattedAmt = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   return `DCA ${sign}${formattedAmt} · ${strategy.frequency}`;
@@ -577,6 +588,7 @@ export function formatStrategySummary(strategy: Strategy): string {
 export function strategyPhaseRank(strategy: Strategy): number {
   switch (strategy.kind) {
     case 'dca':
+    case 'dividend_reinvestment':
       return 0;
     case 'risk_parity':
       return 1;
@@ -618,6 +630,9 @@ export function formatShortStrategyTag(strategy: Strategy): string {
   if (strategy.kind === 'trend_following') {
     const dest = strategy.cash_ticker ? `→${strategy.cash_ticker}` : '';
     return `Trend ${strategy.fast_lookback_days}/${strategy.slow_lookback_days}${dest}`;
+  }
+  if (strategy.kind === 'dividend_reinvestment') {
+    return 'DRIP';
   }
   const lev = strategy.max_leverage !== 1 ? ` ${strategy.max_leverage}x` : '';
   return `${strategy.target_vol_pct}% vol${lev}`;

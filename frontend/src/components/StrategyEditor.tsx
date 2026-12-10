@@ -10,6 +10,7 @@ import {
 import type {
   CashFlowDirection,
   DcaFrequency,
+  DividendMode,
   RebalanceCadence,
   Strategy,
   TrendRebalanceFreq,
@@ -28,7 +29,8 @@ type StrategyCategory =
   | 'risk_parity'
   | 'trend_following'
   | 'volatility_targeting'
-  | 'dca';
+  | 'dca'
+  | 'dividend_reinvestment';
 type RebalanceMode = 'drift_band' | 'time_based';
 
 const STRATEGY_CATEGORIES: ReadonlyArray<{ value: StrategyCategory; label: string }> = [
@@ -37,6 +39,7 @@ const STRATEGY_CATEGORIES: ReadonlyArray<{ value: StrategyCategory; label: strin
   { value: 'trend_following', label: 'Trend Following' },
   { value: 'volatility_targeting', label: 'Volatility Targeting' },
   { value: 'dca', label: 'DCA (In / Out)' },
+  { value: 'dividend_reinvestment', label: 'Dividends' },
 ];
 
 export function StrategyEditor({
@@ -73,6 +76,9 @@ export function StrategyEditor({
   const [direction, setDirection] = useState<CashFlowDirection>('contribute');
   const [amount, setAmount] = useState('');
   const [dcaFrequency, setDcaFrequency] = useState<DcaFrequency>('monthly');
+
+  // Dividend handling fields
+  const [dividendMode, setDividendMode] = useState<DividendMode>('drip');
 
   const driftNum = Number.parseFloat(driftThresholdPct);
   const rpVolNum = Number.parseInt(rpVolLookback, 10);
@@ -208,6 +214,12 @@ export function StrategyEditor({
         scale_by_breadth: scaleByBreadth,
         check_frequency: vtFrequency,
       };
+    } else if (category === 'dividend_reinvestment') {
+      draft = {
+        kind: 'dividend_reinvestment',
+        name: '',
+        mode: dividendMode,
+      };
     } else {
       const amt =
         amount.trim().length > 0
@@ -278,6 +290,7 @@ export function StrategyEditor({
     setDirection('contribute');
     setAmount('');
     setDcaFrequency('monthly');
+    setDividendMode('drip');
   };
 
   const handleSave = () => {
@@ -851,6 +864,39 @@ export function StrategyEditor({
                 Amount must be greater than $0.
               </p>
             )}
+          </div>
+        )}
+
+        {category === 'dividend_reinvestment' && (
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="dividend-mode"
+                className="block text-[11px] font-medium text-slate-400"
+              >
+                Dividend Handling Mode
+              </label>
+              <div className="relative mt-1">
+                <select
+                  id="dividend-mode"
+                  value={dividendMode}
+                  onChange={(e) => setDividendMode(e.target.value as DividendMode)}
+                  className="w-full appearance-none rounded-lg border border-slate-700/80 bg-slate-950 py-1.5 pr-8 pl-2.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                >
+                  <option value="drip">Reinvest in Same Equity (DRIP)</option>
+                </select>
+                <ChevronDown
+                  className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              By default, cash dividends are water-filled into underweight slices to heal portfolio
+              drift. Attach this strategy to reinvest each holding&apos;s dividends directly back
+              into the same equity (DRIP), tracking each reinvestment as a new FIFO/HIFO cost-basis
+              tax lot without counting as a rebalance.
+            </p>
           </div>
         )}
 

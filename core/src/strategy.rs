@@ -69,13 +69,25 @@ pub enum RebalanceSchedule {
     },
 }
 
+/// Controls how cash dividends are deployed on ex-dividend dates.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DividendMode {
+    /// Reinvest every dividend directly back into the paying equity (DRIP).
+    #[default]
+    Drip,
+}
+
 /// Read-only market data slice passed to stateless strategies for deterministic evaluation.
 #[derive(Debug, Clone, Copy)]
 pub struct MarketContext<'a> {
     pub day_index: usize,
     pub sim_start_index: usize,
     pub dates: &'a [String],
+    /// Total-return (`adj_close`) price slices used for Trend, Risk Parity, and Vol Targeting signals.
     pub prices_by_ticker: &'a BTreeMap<String, &'a [f64]>,
+    /// Split-adjusted ex-dividend valuation prices matching [`Account`] share units.
+    pub valuation_prices_by_ticker: &'a BTreeMap<String, &'a [f64]>,
     pub risk_free_rate_pct: f64,
 }
 
@@ -86,10 +98,19 @@ impl MarketContext<'_> {
         self.day_index.saturating_sub(self.sim_start_index)
     }
 
-    /// Returns the closing price of `ticker` on `day_index`, if available and positive.
+    /// Returns the total-return closing price of `ticker` on `day_index`, if available and positive.
     #[must_use]
     pub fn price_at(&self, ticker: &str, day_index: usize) -> Option<f64> {
         self.prices_by_ticker
+            .get(ticker)
+            .and_then(|series| series.get(day_index).copied())
+            .filter(|p| p.is_finite() && *p > 0.0)
+    }
+
+    /// Returns the split-adjusted ex-dividend valuation price of `ticker` on `day_index`.
+    #[must_use]
+    pub fn valuation_price_at(&self, ticker: &str, day_index: usize) -> Option<f64> {
+        self.valuation_prices_by_ticker
             .get(ticker)
             .and_then(|series| series.get(day_index).copied())
             .filter(|p| p.is_finite() && *p > 0.0)
@@ -102,7 +123,7 @@ impl MarketContext<'_> {
         for holding in &portfolio.holdings {
             match &holding.position {
                 Position::Leaf { ticker, shares } => {
-                    if let Some(price) = self.price_at(ticker, self.day_index) {
+                    if let Some(price) = self.valuation_price_at(ticker, self.day_index) {
                         total += shares * price;
                     }
                 }
@@ -172,6 +193,12 @@ pub enum Strategy {
         scale_by_breadth: bool,
         check_frequency: TrendRebalanceFreq,
     },
+    DividendReinvestment {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        mode: DividendMode,
+    },
 }
 
 fn default_scale_by_breadth() -> bool {
@@ -188,7 +215,8 @@ impl Strategy {
             | Self::DriftBandRebalance { name, .. }
             | Self::TimeBasedRebalance { name, .. }
             | Self::RiskParity { name, .. }
-            | Self::VolatilityTargeting { name, .. } => name,
+            | Self::VolatilityTargeting { name, .. }
+            | Self::DividendReinvestment { name, .. } => name,
         }
     }
 
@@ -198,7 +226,7 @@ impl Strategy {
     #[must_use]
     pub const fn phase(&self) -> StrategyPhase {
         match self {
-            Self::Dca { .. } => StrategyPhase::CashFlow,
+            Self::Dca { .. } | Self::DividendReinvestment { .. } => StrategyPhase::CashFlow,
             Self::RiskParity { .. } => StrategyPhase::BaseAllocation,
             Self::TrendFollowing { .. } => StrategyPhase::SignalOverlay,
             Self::VolatilityTargeting { .. } => StrategyPhase::RiskScaling,
@@ -379,6 +407,16 @@ impl Strategy {
                     check_frequency: *check_frequency,
                 })
             }
+            Self::DividendReinvestment { name, mode } => {
+                let fallback = match mode {
+                    DividendMode::Drip => "Dividend Reinvestment (DRIP)",
+                };
+                let clean_name = sanitize_strategy_name(name, fallback);
+                Ok(Self::DividendReinvestment {
+                    name: clean_name,
+                    mode: *mode,
+                })
+            }
         }
     }
 
@@ -391,7 +429,8 @@ impl Strategy {
             | Self::DriftBandRebalance { .. }
             | Self::TimeBasedRebalance { .. }
             | Self::RiskParity { .. }
-            | Self::VolatilityTargeting { .. } => None,
+            | Self::VolatilityTargeting { .. }
+            | Self::DividendReinvestment { .. } => None,
         }
     }
 
@@ -463,6 +502,8 @@ impl Strategy {
                 *scale_by_breadth,
                 *check_frequency,
             ),
+            // Declarative dividend routing policy evaluated in `Account::apply_dividends`.
+            Self::DividendReinvestment { .. } => (account, plan),
         }
     }
 }
@@ -641,7 +682,7 @@ fn apply_trend_following(
 /// - **Withdrawals (`deployable < 0`)**: drains any zero-target holdings first, then sells from
 ///   the most overweight slice(s) first (highest `value_i / norm_weight_i`) until all active
 ///   slices reach target, then withdraws proportionally across all active slices.
-fn water_fill_slice_deltas(
+pub(crate) fn water_fill_slice_deltas(
     slice_values: &[f64],
     active_weights: &[f64],
     deployable: f64,
@@ -819,7 +860,7 @@ fn apply_dca(
             .map(|(i, h)| {
                 let base_val = match &h.position {
                     Position::Leaf { ticker, shares } => {
-                        ctx.price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
+                        ctx.valuation_price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
                     }
                     Position::SubAccount(sub) => ctx.portfolio_value(sub),
                 };
@@ -861,7 +902,7 @@ fn worst_slice_drift(
     for (i, holding) in portfolio.holdings.iter().enumerate() {
         let raw_val = match &holding.position {
             Position::Leaf { ticker, shares } => {
-                ctx.price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
+                ctx.valuation_price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
             }
             Position::SubAccount(sub) => ctx.portfolio_value(sub),
         };
@@ -1641,6 +1682,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
         let (out_a, plan_a) = trend.apply(live.clone(), DayTradePlan::default(), &ctx);
@@ -1694,6 +1736,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
 
@@ -1748,6 +1791,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
         let (_acct_same, plan_same) = apply_strategies_recursive(live.clone(), &ctx_same);
@@ -1758,6 +1802,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
         let (acct_new, plan_new) = apply_strategies_recursive(live.clone(), &ctx_new);
@@ -1808,6 +1853,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
 
@@ -1866,6 +1912,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
 
@@ -1942,6 +1989,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
         let p1 = day_prices(&map, 1);
@@ -1956,6 +2004,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
         let p2 = day_prices(&map, 2);
@@ -2015,6 +2064,7 @@ mod tests {
                 dates: &dates,
                 sim_start_index: 0,
                 prices_by_ticker: &map,
+                valuation_prices_by_ticker: &map,
                 risk_free_rate_pct: 4.36,
             };
             let p = day_prices(&map, day_index);
@@ -2135,6 +2185,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.0,
         };
 
@@ -2189,6 +2240,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 5.0,
         };
 
@@ -2240,6 +2292,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &wild_map,
+            valuation_prices_by_ticker: &wild_map,
             risk_free_rate_pct: 4.0,
         };
         let (pass1, _) = apply_strategies_recursive(wlive, &wctx);
@@ -2317,6 +2370,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.0,
         };
 
@@ -2413,6 +2467,7 @@ mod tests {
                 dates: &dates,
                 sim_start_index: 0,
                 prices_by_ticker: &map,
+                valuation_prices_by_ticker: &map,
                 risk_free_rate_pct: 4.0,
             };
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
@@ -2578,6 +2633,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.0,
         };
 
@@ -2615,6 +2671,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
 
@@ -2721,6 +2778,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
 
@@ -2780,6 +2838,7 @@ mod tests {
             dates: &dates,
             sim_start_index: 0,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.36,
         };
 
@@ -2929,6 +2988,7 @@ mod tests {
                 sim_start_index: 0,
                 dates: &dates,
                 prices_by_ticker: &map,
+                valuation_prices_by_ticker: &map,
                 risk_free_rate_pct: 4.0,
             };
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
@@ -2967,6 +3027,7 @@ mod tests {
                 sim_start_index: 0,
                 dates: &dates,
                 prices_by_ticker: &map,
+                valuation_prices_by_ticker: &map,
                 risk_free_rate_pct: 4.0,
             };
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
@@ -3069,6 +3130,7 @@ mod tests {
             sim_start_index: 0,
             dates: &dates,
             prices_by_ticker: &map,
+            valuation_prices_by_ticker: &map,
             risk_free_rate_pct: 4.0,
         };
         let (planned, plan) = apply_strategies_recursive(live, &ctx);

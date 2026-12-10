@@ -600,6 +600,33 @@ describe('buildChartSearchParams', () => {
     expect(parsed.hasSeriesParam).toBe(false);
     expect(parsed.portfolios).toEqual([]);
   });
+
+  it('round-trips Dividend Reinvestment (DRIP) strategies in compressed ?d= URLs', () => {
+    const bt: Backtest = {
+      portfolio: {
+        name: 'Income Mix',
+        slices: [
+          { kind: 'ticker', symbol: 'JAAA', weight: 50 },
+          { kind: 'ticker', symbol: 'VT', weight: 50 },
+        ],
+      },
+      overlay_strategies: [
+        { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
+      ],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const params = buildChartSearchParams(['VT'], { VT: true }, 'linear', true, undefined, [bt]);
+    const parsed = parseChartUrlState(`?${params.toString()}`);
+    expect(parsed.portfolios).toHaveLength(1);
+    expect(parsed.portfolios[0].overlay_strategies).toEqual([
+      { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
+    ]);
+  });
 });
 
 describe('pickHighestSharpeVisible', () => {

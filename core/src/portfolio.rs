@@ -3,7 +3,7 @@
 use crate::backtest::MAX_PORTFOLIO_ALLOCATIONS;
 use crate::error::BacktestError;
 use crate::models::AllocationInput;
-use crate::strategy::Strategy;
+use crate::strategy::{DividendMode, Strategy, water_fill_slice_deltas};
 use crate::yahoo_parse::normalize_ticker;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -371,6 +371,7 @@ impl Portfolio {
         let mut normalized_strategies = Vec::with_capacity(self.strategies.len());
         let mut has_risk_parity = false;
         let mut has_vol_targeting = false;
+        let mut has_dividend_reinvestment = false;
         for strategy in &self.strategies {
             let valid_strategy = strategy.validate()?;
             match &valid_strategy {
@@ -391,6 +392,14 @@ impl Portfolio {
                     }
                     has_vol_targeting = true;
                     *total_vol_strategies = total_vol_strategies.saturating_add(1);
+                }
+                Strategy::DividendReinvestment { .. } => {
+                    if has_dividend_reinvestment {
+                        return Err(BacktestError::Validation(format!(
+                            "Portfolio '{name}' may attach at most one dividend reinvestment strategy."
+                        )));
+                    }
+                    has_dividend_reinvestment = true;
                 }
                 _ => {}
             }
@@ -837,6 +846,159 @@ impl Account {
         }
     }
 
+    fn has_drip_strategy(&self) -> bool {
+        self.strategies.iter().any(|s| {
+            matches!(
+                s,
+                Strategy::DividendReinvestment {
+                    mode: DividendMode::Drip,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Processes ex-dividend cash payouts across the account tree, returning the updated
+    /// [`Account`] value:
+    /// - Any subtree carrying [`Strategy::DividendReinvestment`] (`DividendMode::Drip`)
+    ///   reinvests each leaf's cash dividend back into the same paying ticker.
+    /// - All other holdings pool their cash dividends and water-fill the most underweight
+    ///   active slices across the root account (recursing into underweight sub-accounts).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BacktestError::MissingPrice`] if any required leaf price is missing.
+    pub fn apply_dividends(
+        self,
+        ex_div_prices: &BTreeMap<String, f64>,
+        day_div_yields: &BTreeMap<String, f64>,
+        date: &str,
+    ) -> Result<Self, BacktestError> {
+        if day_div_yields.is_empty() {
+            return Ok(self);
+        }
+        let (mut next, pooled_cash) =
+            self.collect_and_drip_dividends(false, ex_div_prices, day_div_yields, date)?;
+        if pooled_cash > 1e-9 {
+            next = next.water_fill_cash(pooled_cash, ex_div_prices, date)?;
+        }
+        Ok(next)
+    }
+
+    fn collect_and_drip_dividends(
+        self,
+        ancestor_drip: bool,
+        ex_div_prices: &BTreeMap<String, f64>,
+        day_div_yields: &BTreeMap<String, f64>,
+        date: &str,
+    ) -> Result<(Self, f64), BacktestError> {
+        let use_drip = ancestor_drip || self.has_drip_strategy();
+        let mut pooled_cash = 0.0_f64;
+        let mut next_holdings = Vec::with_capacity(self.holdings.len());
+
+        for holding in self.holdings {
+            match holding.position {
+                Position::Leaf { ticker, mut shares } => {
+                    if shares > 1e-12
+                        && let Some(&y) = day_div_yields.get(&ticker)
+                        && y > 0.0
+                        && y < 1.0
+                    {
+                        let price = lookup_price(ex_div_prices, &ticker, date)?;
+                        let cash_div = shares * price * (y / (1.0 - y));
+                        if use_drip {
+                            shares += cash_div / price;
+                        } else {
+                            pooled_cash += cash_div;
+                        }
+                    }
+                    next_holdings.push(Holding {
+                        position: Position::Leaf { ticker, shares },
+                        ..holding
+                    });
+                }
+                Position::SubAccount(sub) => {
+                    let (next_sub, child_pool) = sub.collect_and_drip_dividends(
+                        use_drip,
+                        ex_div_prices,
+                        day_div_yields,
+                        date,
+                    )?;
+                    pooled_cash += child_pool;
+                    next_holdings.push(Holding {
+                        position: Position::SubAccount(Box::new(next_sub)),
+                        ..holding
+                    });
+                }
+            }
+        }
+
+        Ok((
+            Self {
+                holdings: next_holdings,
+                ..self
+            },
+            pooled_cash,
+        ))
+    }
+
+    fn water_fill_cash(
+        self,
+        cash_amount: f64,
+        prices: &BTreeMap<String, f64>,
+        date: &str,
+    ) -> Result<Self, BacktestError> {
+        if !cash_amount.is_finite() || cash_amount <= 1e-9 {
+            return Ok(self);
+        }
+
+        let mut slice_values = Vec::with_capacity(self.holdings.len());
+        let mut active_weights = Vec::with_capacity(self.holdings.len());
+        for holding in &self.holdings {
+            slice_values.push(holding.value(prices, date)?);
+            active_weights.push(holding.active_target_weight.max(0.0));
+        }
+
+        let deltas = water_fill_slice_deltas(&slice_values, &active_weights, cash_amount);
+        let mut deployed = 0.0_f64;
+        let mut next_holdings = Vec::with_capacity(self.holdings.len());
+
+        for (holding, delta) in self.holdings.into_iter().zip(deltas) {
+            if delta <= 1e-9 {
+                next_holdings.push(holding);
+                continue;
+            }
+            match holding.position {
+                Position::Leaf { ticker, shares } => {
+                    let price = lookup_price(prices, &ticker, date)?;
+                    deployed += delta;
+                    next_holdings.push(Holding {
+                        position: Position::Leaf {
+                            ticker,
+                            shares: shares + delta / price,
+                        },
+                        ..holding
+                    });
+                }
+                Position::SubAccount(sub) => {
+                    let next_sub = sub.water_fill_cash(delta, prices, date)?;
+                    deployed += delta;
+                    next_holdings.push(Holding {
+                        position: Position::SubAccount(Box::new(next_sub)),
+                        ..holding
+                    });
+                }
+            }
+        }
+
+        let leftover = (cash_amount - deployed).max(0.0);
+        Ok(Self {
+            cash: self.cash + leftover,
+            holdings: next_holdings,
+            ..self
+        })
+    }
+
     /// Returns the fraction (`0.0..=1.0`) of base risky allocation currently invested across
     /// this portfolio tree (excluding cash and zero-base synthetic cash-parking slices).
     #[must_use]
@@ -1204,6 +1366,7 @@ mod tests {
             sim_start_index: 0,
             dates: &dates,
             prices_by_ticker: &slices,
+            valuation_prices_by_ticker: &slices,
             risk_free_rate_pct: 0.0,
         };
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
@@ -1264,6 +1427,7 @@ mod tests {
             sim_start_index: 0,
             dates: &dates,
             prices_by_ticker: &slices,
+            valuation_prices_by_ticker: &slices,
             risk_free_rate_pct: 0.0,
         };
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
