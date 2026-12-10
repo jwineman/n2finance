@@ -92,8 +92,10 @@ pub enum RebalanceSchedule {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DividendMode {
-    /// Reinvest every dividend directly back into the paying equity (DRIP).
+    /// Pool cash dividends and water-fill the most underweight active slices (system default).
     #[default]
+    WaterFill,
+    /// Reinvest every dividend directly back into the paying equity (DRIP).
     Drip,
 }
 
@@ -428,6 +430,7 @@ impl Strategy {
             }
             Self::DividendReinvestment { name, mode } => {
                 let fallback = match mode {
+                    DividendMode::WaterFill => "Dividend Reinvestment (Water-Fill)",
                     DividendMode::Drip => "Dividend Reinvestment (DRIP)",
                 };
                 let clean_name = sanitize_strategy_name(name, fallback);

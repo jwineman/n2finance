@@ -626,6 +626,28 @@ describe('buildChartSearchParams', () => {
     expect(parsed.portfolios[0].overlay_strategies).toEqual([
       { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
     ]);
+
+    const wfBt: Backtest = {
+      ...bt,
+      overlay_strategies: [
+        {
+          kind: 'dividend_reinvestment',
+          name: 'Dividend Reinvestment (Water-Fill)',
+          mode: 'water_fill',
+        },
+      ],
+    };
+    const wfParams = buildChartSearchParams(['VT'], { VT: true }, 'linear', true, undefined, [
+      wfBt,
+    ]);
+    const wfParsed = parseChartUrlState(`?${wfParams.toString()}`);
+    expect(wfParsed.portfolios[0].overlay_strategies).toEqual([
+      {
+        kind: 'dividend_reinvestment',
+        name: 'Dividend Reinvestment (Water-Fill)',
+        mode: 'water_fill',
+      },
+    ]);
   });
 });
 
