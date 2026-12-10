@@ -28,10 +28,12 @@ import type { ChartScale } from '../lib/chartUrlState';
 import {
   buildTrendRegimeBands,
   classifyEventPin,
+  classifyStrategyVisualKind,
   EVENT_PIN_HEX,
   formatRebalanceTriggersSummary,
   TREND_REGIME_HEX,
   type RebalanceChartMarkers,
+  type RebalanceStrategyOption,
 } from '../lib/rebalanceEvents';
 import type { CommonBacktestView, DcaSummary, RebalanceEvent } from '../types';
 import { formatCurrency, formatPct, SERIES_COLORS } from '../utils';
@@ -41,6 +43,13 @@ export type DcaChartMode = 'dollar' | 'twr';
 export interface ChartDateRangeValue {
   startDate: string;
   endDate: string;
+}
+
+export interface ChartStrategyFilter {
+  options: readonly RebalanceStrategyOption[];
+  totalEvents: number;
+  selected: string | null;
+  onSelect: (strategy: string | null) => void;
 }
 
 interface EquityChartProps {
@@ -61,6 +70,7 @@ interface EquityChartProps {
   dateRange?: ChartDateRangeValue;
   availableDateBounds?: { minDate: string; maxDate: string };
   onChangeDateRange?: (next: ChartDateRangeValue) => void;
+  strategyFilter?: ChartStrategyFilter;
   rebalanceMarkers?: RebalanceChartMarkers;
   onRemoveSelectedEvent?: (date: string) => void;
   onClearSelectedEvents?: () => void;
@@ -201,6 +211,7 @@ export function EquityChart({
   dateRange,
   availableDateBounds,
   onChangeDateRange,
+  strategyFilter,
   rebalanceMarkers,
   onRemoveSelectedEvent,
   onClearSelectedEvents,
@@ -846,6 +857,61 @@ export function EquityChart({
               {data.series.length === 1 ? 'trading day' : 'trading days'} ({data.years.toFixed(2)}{' '}
               yrs)
             </span>
+          </div>
+        </div>
+      )}
+
+      {strategyFilter && strategyFilter.options.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3 py-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+            <Filter className="h-3 w-3 text-slate-500" aria-hidden="true" />
+            Strategy
+          </span>
+          <div
+            role="group"
+            aria-label="Filter rebalance events by strategy"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <button
+              type="button"
+              aria-pressed={strategyFilter.selected === null}
+              onClick={() => strategyFilter.onSelect(null)}
+              className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition ${
+                strategyFilter.selected === null
+                  ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                  : 'border-slate-700/80 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+              }`}
+            >
+              All ({strategyFilter.totalEvents})
+            </button>
+            {strategyFilter.options.map((opt) => {
+              const isSelectedStrategy = strategyFilter.selected === opt.strategy;
+              const visualKind = classifyStrategyVisualKind(opt.strategy);
+              const hint =
+                visualKind === 'trend_following'
+                  ? 'Shade Trend allocation green (Full), yellow (Half), or red (Zero) on the graph and filter the rebalance log'
+                  : `Pin all ${opt.strategy} rebalances on the graph and filter the rebalance log`;
+              return (
+                <button
+                  key={opt.strategy}
+                  type="button"
+                  aria-pressed={isSelectedStrategy}
+                  onClick={() => strategyFilter.onSelect(isSelectedStrategy ? null : opt.strategy)}
+                  title={
+                    isSelectedStrategy
+                      ? `Clear ${opt.strategy} chart overlay and filter`
+                      : hint
+                  }
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition ${
+                    isSelectedStrategy
+                      ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                      : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-sky-500/40 hover:text-sky-200'
+                  }`}
+                >
+                  {opt.strategy} ({opt.count})
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

@@ -143,7 +143,7 @@ describe('RebalanceHistory', () => {
     expect(screen.getByText('$200 tax')).toBeInTheDocument();
   });
 
-  it('supports multi-select event pinning, strategy filtering, and Buy/Sell + ticker filtering', async () => {
+  it('supports multi-select event pinning, Buy/Sell + ticker filtering, and reflects externally applied strategy filters without rendering strategy pills inside the log', async () => {
     const user = userEvent.setup();
     const onToggleEvent = vi.fn();
     const onChangeFilter = vi.fn();
@@ -185,22 +185,10 @@ describe('RebalanceHistory', () => {
       />
     );
 
-    // Filter pills exist immediately without clicking Show
-    const filterGroup = screen.getByRole('group', { name: /filter rebalance events by strategy/i });
-    expect(within(filterGroup).getByRole('button', { name: /all \(2\)/i })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
-
-    // Click Trend filter pill
-    await user.click(
-      within(filterGroup).getByRole('button', { name: /trend 21\/126d weekly \(1\)/i })
-    );
-    expect(onChangeFilter).toHaveBeenLastCalledWith({
-      strategy: 'Trend 21/126d Weekly',
-      tradeSide: 'all',
-      ticker: null,
-    });
+    // Strategy filter pills moved to the Growth of $10,000 graph
+    expect(
+      screen.queryByRole('group', { name: /filter rebalance events by strategy/i })
+    ).not.toBeInTheDocument();
 
     // Click Sells trade side pill and select BND ticker
     const tradeSideGroup = screen.getByRole('group', {
@@ -223,66 +211,20 @@ describe('RebalanceHistory', () => {
       ticker: 'BND',
     });
 
-    // Re-render with both ev1 and ev2 pinned simultaneously -> both buttons have aria-pressed="true"
+    // External strategy filter passed from the graph filters the table rows cleanly
     rerender(
       <RebalanceHistory
         portfolio={portfolio}
         selectedEventDates={['2024-01-03', '2024-02-05']}
         onToggleEvent={onToggleEvent}
-        filter={{ strategy: null, tradeSide: 'all', ticker: null }}
+        filter={{ strategy: 'Trend 21/126d Weekly', tradeSide: 'all', ticker: null }}
         onChangeFilter={onChangeFilter}
       />
     );
-    const ev1Btn = screen.getByRole('button', { name: /2024-01-03/i });
+    expect(screen.queryByText('2024-01-03')).not.toBeInTheDocument();
     const ev2Btn = screen.getByRole('button', { name: /2024-02-05/i });
-    expect(ev1Btn).toHaveAttribute('aria-pressed', 'true');
     expect(ev2Btn).toHaveAttribute('aria-pressed', 'true');
     await user.click(ev2Btn);
     expect(onToggleEvent).toHaveBeenLastCalledWith(ev2);
-  });
-
-  it('omits Vol Target and Risk Parity toggles from the strategy filter pills while keeping Trend and Drift', () => {
-    const portfolio: PortfolioResult = {
-      ...makePortfolio(true),
-      strategies: [
-        'Risk Parity 63d Weekly',
-        'Trend 21/126d Weekly',
-        'Vol Target 15% 63d 2x Weekly Breadth',
-      ],
-      rebalance_count: 2,
-      rebalance_events: [
-        {
-          date: '2024-01-03',
-          triggers: [
-            { kind: 'signal', strategy: 'Risk Parity 63d Weekly' },
-            { kind: 'signal', strategy: 'Vol Target 15% 63d 2x Weekly Breadth' },
-          ],
-          portfolio_value: 10500,
-          weights_before: { VTI: 60, BND: 40 },
-          weights_after: { VTI: 70, BND: 50 },
-        },
-        {
-          date: '2024-02-05',
-          triggers: [{ kind: 'signal', strategy: 'Trend 21/126d Weekly' }],
-          portfolio_value: 10200,
-          weights_before: { VTI: 70, BND: 50 },
-          weights_after: { VTI: 0, BND: 50, CASH: 50 },
-        },
-      ],
-    };
-
-    render(<RebalanceHistory portfolio={portfolio} />);
-
-    const filterGroup = screen.getByRole('group', { name: /filter rebalance events by strategy/i });
-    expect(within(filterGroup).getByRole('button', { name: /all \(2\)/i })).toBeInTheDocument();
-    expect(
-      within(filterGroup).getByRole('button', { name: /trend 21\/126d weekly \(1\)/i })
-    ).toBeInTheDocument();
-    expect(
-      within(filterGroup).queryByRole('button', { name: /vol target/i })
-    ).not.toBeInTheDocument();
-    expect(
-      within(filterGroup).queryByRole('button', { name: /risk parity/i })
-    ).not.toBeInTheDocument();
   });
 });
