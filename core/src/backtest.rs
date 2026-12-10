@@ -117,7 +117,9 @@ pub const MAX_PORTFOLIO_ALLOCATIONS: usize = 20;
 pub const MIN_INITIAL_CAPITAL: f64 = 1.0;
 pub const MAX_INITIAL_CAPITAL: f64 = 1e12;
 pub const MIN_REBALANCE_THRESHOLD_PCT: f64 = 0.1;
-pub const MAX_REBALANCE_EVENTS: usize = 1_500;
+/// Maximum serialized rebalance events retained per backtest (~15 years of weekly rebalancing),
+/// keeping WASM heap and JSON response sizes strictly bounded.
+pub const MAX_REBALANCE_EVENTS: usize = 800;
 pub const MAX_TELEMETRY_POINTS: usize = 600;
 /// Standard number of stock-market trading days in a calendar year, used to convert daily
 /// interest rates and daily volatility into annual numbers.
