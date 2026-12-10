@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { isValidTickerSymbol } from '../lib/chartUrlState';
 import type { Portfolio } from '../lib/portfolioStore';
 import {
   collectInlineSliceStrategies,
@@ -137,12 +138,18 @@ export function PortfolioBuilder({
     return formatBacktestDisplayName(selectedPortfolio.name, selectedStrategies);
   }, [selectedPortfolio, selectedStrategies]);
 
-  const canRun = !loading && selectedPortfolio !== null;
+  const cleanBenchmarkTicker = config.benchmarkTicker.trim().toUpperCase();
+  const hasValidBenchmark = isValidTickerSymbol(cleanBenchmarkTicker);
+  const canRun = !loading && selectedPortfolio !== null && hasValidBenchmark;
   const runDisabledReason = canRun
     ? null
     : loading
       ? 'Backtest is currently running.'
-      : 'Create a portfolio first to run a backtest.';
+      : selectedPortfolio === null
+        ? 'Create a portfolio first to run a backtest.'
+        : cleanBenchmarkTicker.length === 0
+          ? 'Enter a benchmark ticker (e.g. VT or SPY) to run a backtest.'
+          : 'Enter a valid benchmark ticker symbol (e.g. VT, SPY, BRK-B).';
 
   const toggleStrategyAttachment = (strategy: Strategy) => {
     const key = strategyKey(strategy);
@@ -469,17 +476,18 @@ export function PortfolioBuilder({
                       htmlFor="benchmark-ticker-input"
                       className="block text-xs font-medium text-slate-200"
                     >
-                      Benchmark Ticker
+                      Benchmark Ticker <span className="text-rose-400" aria-hidden="true">*</span>
                     </label>
                     <p className="text-[11px] text-slate-500">
-                      Added to the graph with this backtest (clear to omit)
+                      Required — plotted on the graph and compared in the KPI cards
                     </p>
                   </div>
                   <div className="relative w-28 shrink-0">
                     <input
                       id="benchmark-ticker-input"
                       type="text"
-                      placeholder="None"
+                      required
+                      placeholder="VT"
                       value={config.benchmarkTicker}
                       onChange={(e) =>
                         onChange({
@@ -488,19 +496,13 @@ export function PortfolioBuilder({
                         })
                       }
                       aria-label="Benchmark Ticker"
-                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950 py-1.5 pr-7 pl-2.5 font-mono text-xs text-slate-100 uppercase placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+                      aria-invalid={!hasValidBenchmark}
+                      className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 uppercase placeholder:text-slate-600 focus:outline-none ${
+                        hasValidBenchmark
+                          ? 'border-slate-700/80 focus:border-emerald-500'
+                          : 'border-rose-500/60 focus:border-rose-400'
+                      }`}
                     />
-                    {config.benchmarkTicker.trim().length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onChange({ ...config, benchmarkTicker: '' })}
-                        aria-label="Clear benchmark ticker"
-                        title="Remove benchmark ticker"
-                        className="absolute top-1/2 right-1.5 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-800 hover:text-slate-200"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
                   </div>
                 </div>
 

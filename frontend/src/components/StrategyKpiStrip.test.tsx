@@ -20,7 +20,7 @@ function makeMetrics(overrides: Partial<PerformanceMetrics> = {}): PerformanceMe
 }
 
 describe('StrategyKpiStrip', () => {
-  it('displays the reference benchmark actual CAGR rather than the CAGR spread', () => {
+  it('compares the selected strategy against the benchmark across all 4 KPI boxes with values and signed deltas', () => {
     const spyRef: BenchmarkResult = {
       ticker: 'SPY',
       label: 'S&P 500',
@@ -33,6 +33,7 @@ describe('StrategyKpiStrip', () => {
         cagr: 0.1316,
         annualized_volatility: 0.174,
         dividend_yield: 0.0135,
+        max_drawdown: -0.185,
         sharpe_ratio: 0.56,
       }),
     };
@@ -43,21 +44,61 @@ describe('StrategyKpiStrip', () => {
           key: 'bt-1',
           label: 'Kai Wealth',
           color: '#10b981',
-          metrics: makeMetrics({ cagr: 0.0989, dividend_yield: 0.0245 }),
+          metrics: makeMetrics({
+            cagr: 0.0989,
+            dividend_yield: 0.0245,
+            max_drawdown: -0.05,
+            sharpe_ratio: 0.92,
+          }),
           rebalanceCount: 7,
         }}
         referenceBenchmark={spyRef}
-        referenceLabel="S&P 500"
       />
     );
 
-    expect(screen.getByText('+9.89%')).toBeInTheDocument();
-    expect(screen.getByText('S&P 500 +13.16%')).toBeInTheDocument();
-    expect(screen.queryByText(/−3\.27%|-3\.27%/)).not.toBeInTheDocument();
+    // Strip header identifies the benchmark being compared against
+    expect(screen.getByText(/vs S&P 500 \(SPY\)/i)).toBeInTheDocument();
 
+    // Box 1: CAGR trails SPY by -3.27%
+    expect(screen.getByText('+9.89%')).toBeInTheDocument();
+    expect(screen.getByText('vs SPY +13.16%')).toBeInTheDocument();
+    expect(screen.getByText('-3.27%')).toBeInTheDocument();
+
+    // Box 2: Dividend Yield beats SPY by +1.10%
     expect(screen.getByText('Dividend Yield')).toBeInTheDocument();
     expect(screen.getByText('2.45%')).toBeInTheDocument();
-    expect(screen.getByText('S&P 500 1.35%')).toBeInTheDocument();
+    expect(screen.getByText('vs SPY 1.35%')).toBeInTheDocument();
+    expect(screen.getByText('+1.10%')).toBeInTheDocument();
+
+    // Box 3: Max Drawdown (-5.00% vs -18.50%) is +13.50% shallower than SPY
+    expect(screen.getByText('Max Drawdown')).toBeInTheDocument();
+    expect(screen.getByText('-5.00%')).toBeInTheDocument();
+    expect(screen.getByText('vs SPY -18.50%')).toBeInTheDocument();
+    expect(screen.getByText('+13.50%')).toBeInTheDocument();
+
+    // Box 4: Sharpe Ratio (0.92 vs 0.56) beats SPY by +0.36
+    expect(screen.getByText('Sharpe Ratio')).toBeInTheDocument();
+    expect(screen.getByText('0.92')).toBeInTheDocument();
+    expect(screen.getByText('vs SPY 0.56')).toBeInTheDocument();
+    expect(screen.getByText('+0.36')).toBeInTheDocument();
+
     expect(screen.queryByText('Annualized Volatility')).not.toBeInTheDocument();
+  });
+
+  it('omits self-comparison rows when viewing the active benchmark itself', () => {
+    render(
+      <StrategyKpiStrip
+        strategy={{
+          key: 'VT',
+          label: 'Global Stock Market',
+          color: '#60a5fa',
+          metrics: makeMetrics({ cagr: 0.1, dividend_yield: 0.018, max_drawdown: -0.2, sharpe_ratio: 0.75 }),
+          rebalanceCount: null,
+        }}
+      />
+    );
+
+    expect(screen.getByText('Active Benchmark')).toBeInTheDocument();
+    expect(screen.queryByText(/^vs /i)).not.toBeInTheDocument();
   });
 });
