@@ -53,6 +53,7 @@ interface EquityChartProps {
   onToggleRebalances: () => void;
   activePortfolioKey?: string;
   onRemoveBacktest?: (id: string) => void;
+  onRemoveBenchmark?: (ticker: string) => void;
   dcaSummary?: DcaSummary;
   dcaMode?: DcaChartMode;
   onChangeDcaMode?: (mode: DcaChartMode) => void;
@@ -191,6 +192,7 @@ export function EquityChart({
   onToggleRebalances,
   activePortfolioKey = '',
   onRemoveBacktest,
+  onRemoveBenchmark,
   dcaSummary,
   dcaMode = 'dollar',
   onChangeDcaMode,
@@ -671,6 +673,43 @@ export function EquityChart({
                   onClick={() => onRemoveBacktest(s.key)}
                   aria-label={`Remove ${s.label}`}
                   title={`Remove backtest ${s.label}`}
+                  className="mr-1 flex h-4 w-4 items-center justify-center rounded-full text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            );
+          }
+
+          if (!s.isCustomBacktest && onRemoveBenchmark) {
+            return (
+              <div
+                key={s.key}
+                className={`inline-flex items-center rounded-full border font-mono text-xs transition ${
+                  isHidden
+                    ? 'border-slate-800 bg-slate-950/40 text-slate-600'
+                    : 'border-slate-700/80 bg-slate-950/70 text-slate-200 hover:border-slate-600'
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={!isHidden}
+                  onClick={() => onToggleSeries(s.key)}
+                  className={`inline-flex items-center gap-1.5 py-1 pr-1.5 pl-2.5 ${
+                    isHidden ? 'line-through' : ''
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: isHidden ? '#475569' : s.color }}
+                  />
+                  {s.label}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoveBenchmark(s.key)}
+                  aria-label={`Remove benchmark ${s.label}`}
+                  title={`Remove benchmark ${s.label} from chart`}
                   className="mr-1 flex h-4 w-4 items-center justify-center rounded-full text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
                 >
                   <X className="h-2.5 w-2.5" />

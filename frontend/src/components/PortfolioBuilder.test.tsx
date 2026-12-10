@@ -28,6 +28,7 @@ function makeConfig(overrides: Partial<TestRunConfig> = {}): TestRunConfig {
   return {
     selectedPortfolioKey: portfolioKey(DEFAULT_PORTFOLIOS[0]),
     strategies: [],
+    benchmarkTicker: 'VT',
     alignToBenchmarks: true,
     initialCapital: '10000',
     riskFreeRate: { kind: 'historical' },
@@ -287,5 +288,21 @@ describe('PortfolioBuilder (Home Test Panel)', () => {
     expect(screen.getByText(/test label:/i)).toHaveTextContent(
       'Test label: Prometheus Full Trend $100/week'
     );
+  });
+
+  it('defaults Benchmark Ticker to VT, uppercases custom input, and supports clearing via ×', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(screen.getByRole('button', { name: /create backtest/i }));
+    const benchInput = screen.getByLabelText(/^benchmark ticker$/i);
+    expect(benchInput).toHaveValue('VT');
+
+    await user.clear(benchInput);
+    await user.type(benchInput, 'qqq');
+    expect(benchInput).toHaveValue('QQQ');
+
+    await user.click(screen.getByRole('button', { name: /clear benchmark ticker/i }));
+    expect(benchInput).toHaveValue('');
   });
 });

@@ -35,7 +35,6 @@ import {
   usePortfolioStore,
 } from './hooks/usePortfolioStore';
 import {
-  ALL_KNOWN_SERIES,
   type AppPage,
   type BacktestTab,
   buildChartSearchParams,
@@ -49,6 +48,7 @@ import {
 import {
   backtestKey,
   buildBaseViewFromBenchmarks,
+  buildEmptyBaseView,
   mergeBacktestsIntoView,
   type Portfolio,
 } from './lib/portfolioStore';
@@ -76,6 +76,7 @@ export { DEFAULT_RISK_FREE_RATE_PCT };
 export default function App() {
   const {
     initialStore,
+    benchmarkTicker,
     benchmarkData,
     portfolios,
     pickerPortfolios,
@@ -86,6 +87,7 @@ export default function App() {
     loadingBacktest,
     error,
     runUserBacktest,
+    removeBenchmark,
     saveBasePortfolio,
     deleteBasePortfolio,
     removeActiveBacktest,
@@ -100,6 +102,7 @@ export default function App() {
   const [config, setConfig] = useState<TestRunConfig>(() => ({
     selectedPortfolioKey: initialStore.selectedPortfolioKey,
     strategies: [],
+    benchmarkTicker: initialStore.urlState.benchmarkTicker ?? '',
     alignToBenchmarks: true,
     initialCapital: '10000',
     riskFreeRate: { kind: 'historical' },
@@ -149,11 +152,8 @@ export default function App() {
   }, []);
 
   const allSeriesKeys = useMemo(
-    () =>
-      benchmarkData
-        ? benchmarkData.benchmarks.map((b) => b.ticker)
-        : ALL_KNOWN_SERIES.filter((k) => k !== 'portfolio'),
-    [benchmarkData]
+    () => (benchmarkTicker ? [benchmarkTicker] : []),
+    [benchmarkTicker]
   );
 
   const currentSearch = useMemo(() => {
@@ -273,6 +273,7 @@ export default function App() {
     setHiddenSeries((prev) => ({
       ...prev,
       [outcome.backtestKey]: false,
+      ...(outcome.benchmarkTicker ? { [outcome.benchmarkTicker]: false } : {}),
     }));
     setSelectedStrategyKey(outcome.backtestKey);
     if (backtestTab !== 'chart') {
@@ -285,8 +286,11 @@ export default function App() {
   }, [config, runUserBacktest, backtestTab, navigateToBacktestTab]);
 
   const commonView: CommonBacktestView | null = useMemo(() => {
-    if (!benchmarkData) return null;
-    const baseView = buildBaseViewFromBenchmarks(benchmarkData);
+    const hasHydratedBacktest = backtests.some((bt) => Boolean(snapshots[backtestKey(bt)]));
+    if (!benchmarkData && !hasHydratedBacktest) return null;
+    const baseView = benchmarkData
+      ? buildBaseViewFromBenchmarks(benchmarkData)
+      : buildEmptyBaseView(10000, DEFAULT_RISK_FREE_RATE_PCT);
     return mergeBacktestsIntoView(baseView, backtests, snapshots, {
       hidden: hiddenSeries,
       alignToCommonWindow: config.alignToBenchmarks,
@@ -305,16 +309,17 @@ export default function App() {
   ]);
 
   const availableDateBounds = useMemo(() => {
-    if (!benchmarkData) return undefined;
-    let minDate = benchmarkData.series[0]?.date ?? benchmarkData.start_date;
-    let maxDate =
-      benchmarkData.series[benchmarkData.series.length - 1]?.date ?? benchmarkData.end_date;
+    let minDate = benchmarkData ? (benchmarkData.series[0]?.date ?? benchmarkData.start_date) : '';
+    let maxDate = benchmarkData
+      ? (benchmarkData.series[benchmarkData.series.length - 1]?.date ?? benchmarkData.end_date)
+      : '';
     for (const bt of backtests) {
       const snap = snapshots[backtestKey(bt)];
       if (!snap) continue;
-      if (snap.start_date < minDate) minDate = snap.start_date;
-      if (snap.end_date > maxDate) maxDate = snap.end_date;
+      if (!minDate || snap.start_date < minDate) minDate = snap.start_date;
+      if (!maxDate || snap.end_date > maxDate) maxDate = snap.end_date;
     }
+    if (!minDate || !maxDate) return undefined;
     return { minDate, maxDate };
   }, [benchmarkData, backtests, snapshots]);
 
@@ -395,6 +400,24 @@ export default function App() {
       setSelectedStrategyKey((prev) => (prev === targetKey ? null : prev));
     },
     [removeActiveBacktest]
+  );
+
+  const handleRemoveBenchmark = useCallback(
+    (ticker: string) => {
+      removeBenchmark();
+      setConfig((prev) =>
+        prev.benchmarkTicker.trim().toUpperCase() === ticker
+          ? { ...prev, benchmarkTicker: '' }
+          : prev
+      );
+      setHiddenSeries((prev) => {
+        const next = { ...prev };
+        delete next[ticker];
+        return next;
+      });
+      setSelectedStrategyKey((prev) => (prev === ticker ? null : prev));
+    },
+    [removeBenchmark]
   );
 
   const handleSaveStrategy = useCallback(
@@ -964,7 +987,7 @@ export default function App() {
                   </div>
                 )}
 
-                {commonView && benchmarkData && (
+                {commonView && (
                   <>
                     <div
                       id="growth-chart-section"
@@ -1119,6 +1142,7 @@ export default function App() {
                             onToggleRebalances={handleToggleRebalances}
                             activePortfolioKey={selectedStrategy?.key ?? activeBacktestKey ?? ''}
                             onRemoveBacktest={handleRemoveBacktest}
+                            onRemoveBenchmark={handleRemoveBenchmark}
                             dcaSummary={activeDcaSummary}
                             dcaMode={dcaChartMode}
                             onChangeDcaMode={setDcaChartMode}

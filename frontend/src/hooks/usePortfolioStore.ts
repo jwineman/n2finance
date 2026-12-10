@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { fetchBenchmarks, runBacktest } from '../api';
+import { runBacktest } from '../api';
 import type { TestRunConfig } from '../components/PortfolioBuilder';
 import {
   encodeCustomPortfolioParam,
@@ -9,6 +9,7 @@ import {
 } from '../lib/chartUrlState';
 import {
   backtestKey,
+  buildBenchmarksResponseFromSingleBacktest,
   dedupePortfolios,
   loadPortfoliosWithMigration,
   persistBacktests,
@@ -521,7 +522,20 @@ function computeInitialStoreData(): InitialStoreData {
 export function usePortfolioStore() {
   const initialStore = useMemo(() => computeInitialStoreData(), []);
 
-  const [benchmarkData, setBenchmarkData] = useState<BenchmarksResponse | null>(null);
+  const [benchmarkTicker, setBenchmarkTicker] = useState<string | null>(
+    initialStore.urlState.benchmarkTicker
+  );
+  const [benchmarkCacheByTicker, setBenchmarkCacheByTicker] = useState<
+    Record<string, BenchmarksResponse>
+  >({});
+  const benchmarkCacheRef = useRef(benchmarkCacheByTicker);
+  benchmarkCacheRef.current = benchmarkCacheByTicker;
+
+  const benchmarkData = useMemo(
+    () => (benchmarkTicker ? (benchmarkCacheByTicker[benchmarkTicker] ?? null) : null),
+    [benchmarkTicker, benchmarkCacheByTicker]
+  );
+
   const [storeState, dispatch] = useReducer(portfolioStoreReducer, initialStore, (boot) => ({
     portfolios: boot.portfolios,
     backtests: boot.backtests,
@@ -535,7 +549,9 @@ export function usePortfolioStore() {
   );
 
   const [backtestCache, dispatchCache] = useReducer(backtestCacheReducer, EMPTY_BACKTEST_CACHE);
-  const [loadingBenchmarks, setLoadingBenchmarks] = useState(true);
+  const [loadingBenchmarks, setLoadingBenchmarks] = useState(
+    Boolean(initialStore.urlState.benchmarkTicker)
+  );
   const [loadingBacktest, setLoadingBacktest] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -576,34 +592,59 @@ export function usePortfolioStore() {
     initialStore,
   ]);
 
-  // Load standalone market benchmarks once on mount via `GET /api/benchmarks`
-  const didFetchBenchmarksRef = useRef(false);
+  // Load the single active benchmark ticker (defaults to VT) via POST /api/backtest whenever
+  // `benchmarkTicker` changes and is not yet cached.
   useEffect(() => {
-    if (didFetchBenchmarksRef.current) return;
-    didFetchBenchmarksRef.current = true;
+    if (!benchmarkTicker) {
+      setLoadingBenchmarks(false);
+      return;
+    }
+    if (benchmarkCacheRef.current[benchmarkTicker]) {
+      setLoadingBenchmarks(false);
+      return;
+    }
 
+    let cancelled = false;
     setLoadingBenchmarks(true);
     setError(null);
     void (async () => {
       try {
-        const resp = await fetchBenchmarks({
+        const resp = await runBacktest({
+          portfolio: {
+            name: benchmarkTicker,
+            slices: [{ kind: 'ticker', symbol: benchmarkTicker, weight: 100 }],
+            strategies: [],
+          },
           initial_capital: 10000,
           risk_free_rate: { kind: 'historical' },
+          align_to_benchmarks: false,
+          include_benchmarks: false,
+          start_date: null,
+          end_date: null,
         });
-        if (isMountedRef.current) {
-          setBenchmarkData(resp);
+        if (!cancelled && isMountedRef.current) {
+          const singleBenchmark = buildBenchmarksResponseFromSingleBacktest(benchmarkTicker, resp);
+          setBenchmarkCacheByTicker((prev) => ({ ...prev, [benchmarkTicker]: singleBenchmark }));
         }
       } catch (err) {
-        if (isMountedRef.current) {
-          setError(err instanceof Error ? err.message : 'Failed to load market benchmarks');
+        if (!cancelled && isMountedRef.current) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : `Failed to load benchmark ticker ${benchmarkTicker}`
+          );
         }
       } finally {
-        if (isMountedRef.current) {
+        if (!cancelled && isMountedRef.current) {
           setLoadingBenchmarks(false);
         }
       }
     })();
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [benchmarkTicker]);
 
   // Home picker always offers at least the default Bogle 3-Fund preset when no portfolios are saved yet
   const pickerPortfolios = useMemo(
@@ -724,7 +765,11 @@ export function usePortfolioStore() {
   const runUserBacktest = useCallback(
     async (
       cfg: TestRunConfig
-    ): Promise<{ backtestKey: string; portfolioKey: string } | null> => {
+    ): Promise<{
+      backtestKey: string;
+      portfolioKey: string;
+      benchmarkTicker: string | null;
+    } | null> => {
       setLoadingBacktest(true);
       setError(null);
       try {
@@ -751,6 +796,7 @@ export function usePortfolioStore() {
         const initialCapital =
           parseFloat(cfg.initialCapital.replace(/[$,\s]/g, '')) || 10000;
         const riskFreeRate = cfg.riskFreeRate;
+        const cleanBenchmark = (cfg.benchmarkTicker ?? '').trim().toUpperCase() || null;
 
         const testedBacktest: Backtest = {
           portfolio: chosenBase,
@@ -778,17 +824,40 @@ export function usePortfolioStore() {
           ...(nextPortfolios ? { portfolios: nextPortfolios } : {}),
         });
 
+        const needsBenchmarkFetch =
+          cleanBenchmark !== null && !benchmarkCacheRef.current[cleanBenchmark];
+
         let resp;
+        let benchResp = null;
         try {
-          resp = await runBacktest({
-            portfolio: portfolioSpec,
-            initial_capital: initialCapital,
-            risk_free_rate: riskFreeRate,
-            align_to_benchmarks: false,
-            include_benchmarks: false,
-            start_date: null,
-            end_date: null,
-          });
+          const [btOut, bmOut] = await Promise.all([
+            runBacktest({
+              portfolio: portfolioSpec,
+              initial_capital: initialCapital,
+              risk_free_rate: riskFreeRate,
+              align_to_benchmarks: false,
+              include_benchmarks: false,
+              start_date: null,
+              end_date: null,
+            }),
+            needsBenchmarkFetch && cleanBenchmark
+              ? runBacktest({
+                  portfolio: {
+                    name: cleanBenchmark,
+                    slices: [{ kind: 'ticker', symbol: cleanBenchmark, weight: 100 }],
+                    strategies: [],
+                  },
+                  initial_capital: 10000,
+                  risk_free_rate: { kind: 'historical' },
+                  align_to_benchmarks: false,
+                  include_benchmarks: false,
+                  start_date: null,
+                  end_date: null,
+                })
+              : Promise.resolve(null),
+          ]);
+          resp = btOut;
+          benchResp = bmOut;
         } catch (runErr) {
           const message =
             runErr instanceof Error ? runErr.message : 'Backtest failed unexpectedly';
@@ -808,7 +877,18 @@ export function usePortfolioStore() {
           failed: [],
         });
 
-        return { backtestKey: testedBtKey, portfolioKey: portfolioKey(chosenBase) };
+        if (cleanBenchmark && benchResp) {
+          const built = buildBenchmarksResponseFromSingleBacktest(cleanBenchmark, benchResp);
+          benchmarkCacheRef.current = { ...benchmarkCacheRef.current, [cleanBenchmark]: built };
+          setBenchmarkCacheByTicker((prev) => ({ ...prev, [cleanBenchmark]: built }));
+        }
+        setBenchmarkTicker(cleanBenchmark);
+
+        return {
+          backtestKey: testedBtKey,
+          portfolioKey: portfolioKey(chosenBase),
+          benchmarkTicker: cleanBenchmark,
+        };
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Backtest failed unexpectedly');
         return null;
@@ -910,6 +990,10 @@ export function usePortfolioStore() {
     dispatchCache({ type: 'DROP_FALLBACKS', keys: [targetKey] });
   }, []);
 
+  const removeBenchmark = useCallback(() => {
+    setBenchmarkTicker(null);
+  }, []);
+
   const saveStrategy = useCallback(
     (strategy: Strategy): { saved: Strategy; isNew: boolean } => {
       const prevKeys = new Set(strategies.map(strategyKey));
@@ -933,6 +1017,7 @@ export function usePortfolioStore() {
 
   return {
     initialStore,
+    benchmarkTicker,
     benchmarkData,
     portfolios,
     pickerPortfolios,
@@ -943,6 +1028,8 @@ export function usePortfolioStore() {
     loadingBacktest,
     error,
     runUserBacktest,
+    setBenchmarkTicker,
+    removeBenchmark,
     saveBasePortfolio,
     deleteBasePortfolio,
     removeActiveBacktest,

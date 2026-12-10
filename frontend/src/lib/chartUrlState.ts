@@ -58,7 +58,9 @@ export const ALL_KNOWN_SERIES = [
   ...GRAPH_BENCHMARK_SERIES.map((series) => series.key),
 ] as const;
 
-export const DEFAULT_VISIBLE_SERIES: readonly string[] = ['VT'];
+export const DEFAULT_BENCHMARK_TICKER = 'VT';
+
+export const DEFAULT_VISIBLE_SERIES: readonly string[] = [DEFAULT_BENCHMARK_TICKER];
 
 const CUSTOM_TOKEN_PREFIX = 'c:';
 const MAX_SHARED_PORTFOLIOS = 8;
@@ -119,6 +121,8 @@ export type SelectedUrlSeries =
 export interface ChartUrlState {
   hasSeriesParam: boolean;
   hidden: Record<string, boolean>;
+  /** Single active benchmark ticker on the chart (defaults to `'VT'` when no URL series param is given, or `null` when omitted). */
+  benchmarkTicker: string | null;
   portfolios: UrlPortfolio[];
   scale: ChartScale;
   showRebalances: boolean;
@@ -707,7 +711,12 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
     for (const rawTicker of obj.b) {
       if (typeof rawTicker === 'string') {
         const upper = rawTicker.trim().toUpperCase();
-        if (upper && upper !== 'PORTFOLIO' && !builtInVisible.includes(upper)) {
+        if (
+          upper &&
+          upper !== 'PORTFOLIO' &&
+          TICKER_PATTERN.test(upper) &&
+          !builtInVisible.includes(upper)
+        ) {
           builtInVisible.push(upper);
         }
       }
@@ -753,6 +762,7 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
     hidden: hasSeries
       ? { ...hiddenMapFromVisible(builtInVisible), portfolio: true }
       : { ...hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES), portfolio: true },
+    benchmarkTicker: hasSeries ? (builtInVisible[0] ?? null) : DEFAULT_BENCHMARK_TICKER,
     portfolios,
     scale,
     showRebalances,
@@ -831,6 +841,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
       return {
         hasSeriesParam: true,
         hidden: { ...hiddenMapFromVisible(builtInVisible), portfolio: true },
+        benchmarkTicker: builtInVisible[0] ?? null,
         portfolios,
         scale,
         showRebalances,
@@ -844,6 +855,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
   return {
     hasSeriesParam: false,
     hidden: { ...hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES), portfolio: true },
+    benchmarkTicker: DEFAULT_BENCHMARK_TICKER,
     portfolios: [],
     scale,
     showRebalances,

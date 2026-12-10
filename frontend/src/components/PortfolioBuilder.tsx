@@ -27,6 +27,7 @@ const DEFAULT_FIXED_RF_PCT = 4.36;
 export interface TestRunConfig {
   selectedPortfolioKey: string;
   strategies: Strategy[];
+  benchmarkTicker: string;
   alignToBenchmarks: boolean;
   initialCapital: string;
   riskFreeRate: RiskFreeRate;
@@ -460,6 +461,47 @@ export function PortfolioBuilder({
                       )}
                     </div>
                   )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label
+                      htmlFor="benchmark-ticker-input"
+                      className="block text-xs font-medium text-slate-200"
+                    >
+                      Benchmark Ticker
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Added to the graph with this backtest (clear to omit)
+                    </p>
+                  </div>
+                  <div className="relative w-28 shrink-0">
+                    <input
+                      id="benchmark-ticker-input"
+                      type="text"
+                      placeholder="VT"
+                      value={config.benchmarkTicker}
+                      onChange={(e) =>
+                        onChange({
+                          ...config,
+                          benchmarkTicker: e.target.value.toUpperCase().replace(/\s+/g, ''),
+                        })
+                      }
+                      aria-label="Benchmark Ticker"
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950 py-1.5 pr-7 pl-2.5 font-mono text-xs text-slate-100 uppercase placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+                    />
+                    {config.benchmarkTicker.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...config, benchmarkTicker: '' })}
+                        aria-label="Clear benchmark ticker"
+                        title="Remove benchmark ticker"
+                        className="absolute top-1/2 right-1.5 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-800 hover:text-slate-200"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
