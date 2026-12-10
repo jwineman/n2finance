@@ -1,0 +1,217 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { Strategy } from '../types';
+import { StrategyEditor } from './StrategyEditor';
+
+describe('StrategyEditor deterministic strategy names', () => {
+  it('loads cleanly with blank numeric inputs and no error even when starter examples are already saved', () => {
+    const existing: Strategy[] = [
+      { kind: 'drift_band_rebalance', name: 'Drift Band ±3%', threshold_pct: 3 },
+      {
+        kind: 'risk_parity',
+        name: 'Risk Parity 63d Weekly',
+        vol_lookback_days: 63,
+        check_frequency: 'weekly',
+      },
+      {
+        kind: 'trend_following',
+        name: 'Trend 21/126d Weekly',
+        fast_lookback_days: 21,
+        slow_lookback_days: 126,
+        check_frequency: 'weekly',
+        cash_ticker: null,
+      },
+      {
+        kind: 'volatility_targeting',
+        name: 'Vol Target 15% 63d 2x Weekly Breadth',
+        target_vol_pct: 15,
+        vol_lookback_days: 63,
+        max_leverage: 2,
+        scale_by_breadth: true,
+        check_frequency: 'weekly',
+      },
+    ];
+
+    render(<StrategyEditor strategies={existing} onSaveStrategy={vi.fn()} />);
+
+    const thresholdInput = screen.getByLabelText(/drift threshold/i);
+    expect(thresholdInput).toHaveValue(null);
+    expect(thresholdInput).toHaveAttribute('placeholder', '3');
+    // Name defaults to the preview based on placeholder value (Drift Band ±3%)
+    expect(screen.getAllByText('Drift Band ±3%')).toHaveLength(2);
+    // No amber error paragraph on initial load, but disabled Save explains why via tooltip
+    expect(screen.queryByText(/already saved/i, { selector: 'p' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/must be between/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save strategy/i })).toBeDisabled();
+    expect(
+      screen
+        .getAllByRole('tooltip')
+        .some((el) => /drift band ±3% is already saved/i.test(el.textContent ?? ''))
+    ).toBe(true);
+  });
+
+  it('generates deterministic names without a free-text name input for Drift Band and Time-Based Rebalance', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+
+    render(<StrategyEditor strategies={[]} onSaveStrategy={onSave} />);
+
+    // No editable Strategy Name text input
+    expect(screen.queryByRole('textbox', { name: /strategy name/i })).not.toBeInTheDocument();
+
+    // Enter Drift Band ±3%
+    await user.type(screen.getByLabelText(/drift threshold/i), '3');
+    expect(screen.getByText('Drift Band ±3%')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'drift_band_rebalance',
+      name: 'Drift Band ±3%',
+      threshold_pct: 3,
+    });
+
+    // Switch to Time-Based -> Quarterly => "Rebalance Quarterly"
+    await user.click(screen.getByRole('button', { name: /time-based/i }));
+    await user.selectOptions(screen.getByLabelText(/rebalance cadence/i), 'quarterly');
+    expect(screen.getByText('Rebalance Quarterly')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'time_based_rebalance',
+      name: 'Rebalance Quarterly',
+      schedule: { mode: 'calendar', cadence: 'quarterly' },
+    });
+  });
+
+  it('does not allow editing strategies and disables Delete when a strategy is used by a portfolio', async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    const drift: Strategy = {
+      kind: 'drift_band_rebalance',
+      name: 'Drift Band ±3%',
+      threshold_pct: 3,
+    };
+    const dca: Strategy = {
+      kind: 'dca',
+      name: 'DCA +$100 Weekly',
+      direction: 'contribute',
+      amount: 100,
+      frequency: 'weekly',
+    };
+    const portfolios = [
+      {
+        name: 'Slow & Steady',
+        slices: [{ kind: 'ticker' as const, symbol: 'SPY', weight: 100 }],
+        strategies: [drift],
+      },
+    ];
+
+    render(
+      <StrategyEditor
+        strategies={[drift, dca]}
+        portfolios={portfolios}
+        onSaveStrategy={vi.fn()}
+        onDeleteStrategy={onDelete}
+      />
+    );
+
+    // Deterministic strategies cannot be edited
+    expect(screen.queryByRole('button', { name: /edit drift band ±3%/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /edit dca/i })).not.toBeInTheDocument();
+
+    // Strategy used by a portfolio cannot be deleted and visibly explains why
+    const driftDeleteBtn = screen.getByRole('button', { name: /delete drift band ±3%/i });
+    expect(driftDeleteBtn).toBeDisabled();
+    expect(driftDeleteBtn).toHaveAttribute('title', expect.stringContaining('Slow & Steady'));
+    expect(screen.getByText(/used by: slow & steady/i)).toBeInTheDocument();
+    expect(
+      screen.getAllByRole('tooltip').some((el) => /cannot delete — used by slow & steady/i.test(el.textContent ?? ''))
+    ).toBe(true);
+
+    // Unused strategy can be deleted
+    const dcaDeleteBtn = screen.getByRole('button', { name: /delete dca \+\$100 weekly/i });
+    expect(dcaDeleteBtn).toBeEnabled();
+    await user.click(dcaDeleteBtn);
+    expect(onDelete).toHaveBeenCalledWith('dca:contribute:100:weekly');
+  });
+
+  it('shows Already Saved only after entering parameters matching an existing strategy, then re-enables Save once changed', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const existing: Strategy[] = [
+      {
+        kind: 'drift_band_rebalance',
+        name: 'Drift Band ±3%',
+        threshold_pct: 3,
+      },
+    ];
+
+    render(<StrategyEditor strategies={existing} onSaveStrategy={onSave} />);
+
+    // Initial load has no inline amber duplicate banner, while the disabled Save button tooltip explains why
+    expect(screen.queryByText(/already saved/i, { selector: 'p' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save strategy/i })).toBeDisabled();
+    expect(
+      screen
+        .getAllByRole('tooltip')
+        .some((el) => /drift band ±3% is already saved/i.test(el.textContent ?? ''))
+    ).toBe(true);
+
+    // Typing 3 matches existing Drift Band ±3% -> disabled "Already Saved" state with clear note
+    const thresholdInput = screen.getByLabelText(/drift threshold/i);
+    await user.type(thresholdInput, '3');
+    const saveBtn = screen.getByRole('button', { name: /already saved/i });
+    expect(saveBtn).toBeDisabled();
+    expect(screen.getByText(/already saved/i, { selector: 'p' })).toBeInTheDocument();
+
+    // Changing threshold to 5% re-enables Save Strategy
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, '5');
+
+    const activeSaveBtn = screen.getByRole('button', { name: /save strategy/i });
+    expect(activeSaveBtn).toBeEnabled();
+    await user.click(activeSaveBtn);
+    expect(onSave).toHaveBeenCalledWith({
+      kind: 'drift_band_rebalance',
+      name: 'Drift Band ±5%',
+      threshold_pct: 5,
+    });
+  });
+
+  it('resets the form when clicking the header Create Strategy button', async () => {
+    const user = userEvent.setup();
+    render(<StrategyEditor strategies={[]} onSaveStrategy={vi.fn()} />);
+
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'trend_following');
+    await user.type(screen.getByLabelText(/fast lookback/i), '50');
+    expect(screen.getByLabelText(/fast lookback/i)).toHaveValue(50);
+
+    await user.click(screen.getByRole('button', { name: /^create strategy$/i }));
+
+    expect(screen.getByLabelText(/strategy type/i)).toHaveValue('rebalance');
+    expect(screen.getByLabelText(/drift threshold/i)).toHaveValue(null);
+  });
+
+  it('starts blank without validation or duplicate warnings across strategy types and during partial entry', async () => {
+    const user = userEvent.setup();
+    render(<StrategyEditor strategies={[]} onSaveStrategy={vi.fn()} />);
+
+    const typeSelect = screen.getByLabelText(/strategy type/i);
+    expect(typeSelect).toHaveValue('rebalance');
+
+    await user.selectOptions(typeSelect, 'trend_following');
+    const fastInput = screen.getByLabelText(/fast lookback/i);
+    const slowInput = screen.getByLabelText(/slow lookback/i);
+    expect(fastInput).toHaveValue(null);
+    expect(slowInput).toHaveValue(null);
+    expect(screen.queryByText(/fast lookback must be positive/i)).not.toBeInTheDocument();
+
+    // Typing only Fast Lookback should not trigger an error while Slow Lookback is still blank
+    await user.type(fastInput, '21');
+    expect(screen.queryByText(/fast lookback must be positive/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save strategy/i })).toBeDisabled();
+
+    // Typing an invalid Slow Lookback (<= Fast) should show the inline validation message
+    await user.type(slowInput, '10');
+    expect(screen.getByText(/fast lookback must be positive/i)).toBeInTheDocument();
+  });
+});

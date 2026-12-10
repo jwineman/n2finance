@@ -1,0 +1,16 @@
+target/
+worker/build/
+worker/target/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+.wrangler/
+.DS_Store
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key

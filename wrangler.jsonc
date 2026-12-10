@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "app",
+  "main": "worker/build/index.js",
+  "compatibility_date": "2026-12-07",
+  "build": {
+    "command": "cd worker && worker-build --release",
+    "watch_dir": ["core/src", "worker/src"]
+  },
+  // Serves the built React SPA (`npm run build:frontend`) from the same Worker,
+  // while routing all `/api/*` calls directly to the Rust WebAssembly Worker.
+  "assets": {
+    "directory": "./frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/", "/backtest", "/backtest/chart", "/backtest/data", "/portfolios", "/strategies"]
+  },
+  // Yahoo Finance daily price cache (1 JSON blob per ticker + metadata on the key).
+  "kv_namespaces": [
+    {
+      "binding": "MARKET_CACHE",
+      "id": "ba8eee2e1b004f95b04db55f662a00aa"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.01
+    }
+  }
+}

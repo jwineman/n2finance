@@ -1,0 +1,61 @@
+{
+  "indexes": [
+    {
+      "symbol": "IDX-KF-USSV",
+      "name": "Ken French US Small Value (Value-Weighted Daily)",
+      "file": "6_Portfolios_2x3_Daily.csv",
+      "format": "ken_french_daily",
+      "column": "SMALL HiBM",
+      "minDate": "1970-01-01",
+      "linkedEtfs": ["AVUV"],
+      "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/6_Portfolios_2x3_daily_CSV.zip"
+    },
+    {
+      "symbol": "IDX-KF-INTLSV",
+      "name": "Ken French Developed ex-US Small Value (Value-Weighted Daily)",
+      "file": "Developed_ex_US_6_Portfolios_ME_BE-ME_Daily.csv",
+      "format": "ken_french_daily",
+      "column": "SMALL HiBM",
+      "minDate": "1970-01-01",
+      "linkedEtfs": ["AVDV"],
+      "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/Developed_ex_US_6_Portfolios_ME_BE-ME_Daily_CSV.zip"
+    },
+    {
+      "symbol": "IDX-KF-USMOM",
+      "name": "Ken French US Top-Decile Momentum (Value-Weighted Daily)",
+      "file": "10_Portfolios_Prior_12_2_Daily.csv",
+      "format": "ken_french_daily",
+      "column": "Hi PRIOR",
+      "minDate": "1970-01-01",
+      "linkedEtfs": ["SPMO"],
+      "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/10_Portfolios_Prior_12_2_Daily_CSV.zip"
+    },
+    {
+      "symbol": "IDX-SGCTA",
+      "name": "Societe Generale CTA Index (Daily)",
+      "file": "sg-cta.csv",
+      "format": "generic_csv",
+      "dateColumn": "Date",
+      "valueColumn": "Close",
+      "valueKind": "level",
+      "minDate": "1970-01-01",
+      "optional": true,
+      "linkedEtfs": ["DBMF"],
+      "notes": "Download daily SG CTA Index CSV (e.g. from BarclayHedge / SG Prime Services) and save as data/indexes/sg-cta.csv with Date,Close (or set valueKind to 'return_pct' for daily % returns)."
+    },
+    {
+      "symbol": "IDX-MARNX",
+      "name": "Convergence Long/Short Equity Fund (Predecessor Mutual Fund NAV)",
+      "file": "marnx.csv",
+      "format": "generic_csv",
+      "dateColumn": "date",
+      "valueColumn": "close",
+      "adjCloseColumn": "adjClose",
+      "valueKind": "level",
+      "minDate": "2009-12-29",
+      "optional": true,
+      "linkedEtfs": ["CLSE"],
+      "notes": "Daily adjusted NAV for MARNX (2009-12-30 to 2022-02-22) from Tiingo (already net of fees; 0 bps drag applied)."
+    }
+  ]
+}

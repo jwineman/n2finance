@@ -1,0 +1,24 @@
+{
+  "name": "portfolio-backtester",
+  "private": true,
+  "engines": {
+    "node": ">=22.18.0",
+    "npm": ">=11.10.0"
+  },
+  "scripts": {
+    "test": "npm run test:rust && npm run test:frontend",
+    "test:rust": "cargo test --offline",
+    "test:frontend": "npm --prefix frontend test",
+    "test:frontend:watch": "npm --prefix frontend run test:watch",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:worker": "cd worker && worker-build --release",
+    "build:cf": "npm run build:frontend && npm run build:worker",
+    "dev:cf": "npm run build:frontend && wrangler dev",
+    "import:indexes": "node --no-warnings=ExperimentalWarning scripts/import-indexes.mjs",
+    "seed:cf": "node --no-warnings=ExperimentalWarning scripts/seed-kv.mjs",
+    "deploy:cf": "npm run build:frontend && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

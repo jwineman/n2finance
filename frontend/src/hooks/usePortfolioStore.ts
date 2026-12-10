@@ -1,0 +1,952 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { fetchBenchmarks, runBacktest } from '../api';
+import type { TestRunConfig } from '../components/PortfolioBuilder';
+import {
+  encodeCustomPortfolioParam,
+  parseChartUrlState,
+  type ChartUrlState,
+  type UrlPortfolio,
+} from '../lib/chartUrlState';
+import {
+  backtestKey,
+  dedupePortfolios,
+  loadPortfoliosWithMigration,
+  persistBacktests,
+  persistPortfolios,
+  removeBacktest,
+  removeBacktestsForPortfolio,
+  removePortfolio,
+  savePortfolioByAllocationKey,
+  snapshotFromResponse,
+  upsertBacktest,
+  upsertPortfolio,
+  type Backtest,
+  type BacktestSnapshot,
+  type Portfolio,
+} from '../lib/portfolioStore';
+import { prepopulateStarterBacktests } from '../lib/starterBacktests';
+import {
+  compileBacktestToPortfolioSpec,
+  computeBacktestSpecKey,
+  formatBacktestLabel,
+  importSharedPortfolioSpec,
+  loadStrategiesWithMigration,
+  normalizePortfolio,
+  persistStrategies,
+  portfolioKey,
+  portfoliosUsingPortfolio,
+  portfoliosUsingStrategy,
+  removeStrategy,
+  replacePortfolioInTree,
+  strategyKey,
+  upsertStrategy,
+} from '../lib/strategyStore';
+import type { BenchmarksResponse, Strategy } from '../types';
+
+// Current 3-month U.S. Treasury bill yield (update manually as rates change)
+export const DEFAULT_RISK_FREE_RATE_PCT = 4.36;
+
+export const DEFAULT_BOGLE_PORTFOLIO: Portfolio = {
+  name: 'Bogle 3-Fund',
+  slices: [
+    { kind: 'ticker', symbol: 'VTI', weight: 60 },
+    { kind: 'ticker', symbol: 'VXUS', weight: 20 },
+    { kind: 'ticker', symbol: 'BND', weight: 20 },
+  ],
+};
+
+export interface PortfolioStoreState {
+  portfolios: Portfolio[];
+  backtests: Backtest[];
+  strategies: Strategy[];
+  /** Keys imported ephemerally from a shared URL; excluded from localStorage persistence until explicitly saved. */
+  ephemeralPortfolioKeys?: readonly string[];
+}
+
+export type PortfolioStoreAction =
+  | {
+      type: 'APPLY_PORTFOLIO_SAVE';
+      portfolios: Portfolio[];
+      saved: Portfolio;
+      replacedKey: string | null;
+    }
+  | {
+      type: 'DELETE_PORTFOLIO';
+      targetKey: string;
+    }
+  | {
+      type: 'UPSERT_BACKTEST';
+      backtest: Backtest;
+      portfolios?: Portfolio[];
+    }
+  | {
+      type: 'REMOVE_BACKTEST';
+      targetKey: string;
+    }
+  | {
+      type: 'SAVE_STRATEGY';
+      strategy: Strategy;
+    }
+  | {
+      type: 'DELETE_STRATEGY';
+      targetKey: string;
+    };
+
+function dedupeBacktestsByKey(items: readonly Backtest[]): Backtest[] {
+  const seen = new Set<string>();
+  const out: Backtest[] = [];
+  for (const bt of items) {
+    const key = backtestKey(bt);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(bt);
+  }
+  return out;
+}
+
+/**
+ * Pure immutable state transitions for portfolios, backtests, and strategies.
+ * Cascading edits (renaming/modifying a nested child portfolio, editing/deleting a
+ * strategy) propagate declaratively through every Portfolio tree and Backtest value.
+ */
+export function portfolioStoreReducer(
+  state: PortfolioStoreState,
+  action: PortfolioStoreAction
+): PortfolioStoreState {
+  switch (action.type) {
+    case 'APPLY_PORTFOLIO_SAVE': {
+      const savedKey = portfolioKey(action.saved);
+      const nextEphemeralPortfolioKeys = (state.ephemeralPortfolioKeys ?? []).filter(
+        (k) => k !== savedKey && k !== action.replacedKey
+      );
+      const nextBacktests = action.replacedKey
+        ? dedupeBacktestsByKey(
+            state.backtests.map((bt) => {
+              const nextPortfolio = replacePortfolioInTree(
+                bt.portfolio,
+                action.replacedKey!,
+                action.saved
+              );
+              return nextPortfolio === bt.portfolio ? bt : { ...bt, portfolio: nextPortfolio };
+            })
+          )
+        : state.backtests;
+      return {
+        ...state,
+        portfolios: action.portfolios,
+        backtests: nextBacktests,
+        ...(state.ephemeralPortfolioKeys !== undefined
+          ? { ephemeralPortfolioKeys: nextEphemeralPortfolioKeys }
+          : {}),
+      };
+    }
+
+    case 'DELETE_PORTFOLIO': {
+      if (portfoliosUsingPortfolio(state.portfolios, action.targetKey).length > 0) {
+        return state;
+      }
+      return {
+        ...state,
+        portfolios: removePortfolio(state.portfolios, action.targetKey),
+        backtests: removeBacktestsForPortfolio(state.backtests, action.targetKey),
+        ...(state.ephemeralPortfolioKeys !== undefined
+          ? {
+              ephemeralPortfolioKeys: state.ephemeralPortfolioKeys.filter(
+                (k) => k !== action.targetKey
+              ),
+            }
+          : {}),
+      };
+    }
+
+    case 'UPSERT_BACKTEST': {
+      const nextBacktests = upsertBacktest(state.backtests, action.backtest).items;
+      return {
+        ...state,
+        portfolios: action.portfolios ?? state.portfolios,
+        backtests: nextBacktests,
+      };
+    }
+
+    case 'REMOVE_BACKTEST': {
+      return {
+        ...state,
+        backtests: removeBacktest(state.backtests, action.targetKey),
+      };
+    }
+
+    case 'SAVE_STRATEGY': {
+      const { items: nextStrategies } = upsertStrategy(state.strategies, action.strategy);
+      return { ...state, strategies: nextStrategies };
+    }
+
+    case 'DELETE_STRATEGY': {
+      if (portfoliosUsingStrategy(state.portfolios, action.targetKey).length > 0) {
+        return state;
+      }
+      return {
+        ...state,
+        strategies: removeStrategy(state.strategies, action.targetKey),
+      };
+    }
+  }
+}
+
+export type BacktestFetchEntry =
+  | { status: 'loading' }
+  | { status: 'ready'; snapshot: BacktestSnapshot }
+  | { status: 'error'; message: string };
+
+export interface BacktestCacheState {
+  bySpecKey: Record<string, BacktestFetchEntry>;
+  fallbackByBacktestKey: Record<string, BacktestSnapshot>;
+}
+
+export type BacktestCacheAction =
+  | { type: 'MARK_LOADING'; specKeys: readonly string[] }
+  | {
+      type: 'STORE_RESULTS';
+      ready: ReadonlyArray<{ specKey: string; snapshot: BacktestSnapshot; btKeys: readonly string[] }>;
+      failed: ReadonlyArray<{ specKey: string; message: string }>;
+    }
+  | { type: 'REKEY_FALLBACKS'; pairs: ReadonlyArray<readonly [string, string]> }
+  | { type: 'DROP_FALLBACKS'; keys: readonly string[] };
+
+const EMPTY_BACKTEST_CACHE: BacktestCacheState = {
+  bySpecKey: {},
+  fallbackByBacktestKey: {},
+};
+
+/**
+ * Pure immutable cache state transitions for backtest snapshots and in-flight / failed fetch status.
+ * Replaces scattered `snapshotsBySpecKey` / `staleSnapshotsByKey` states and mutable `Set` refs.
+ */
+export function backtestCacheReducer(
+  state: BacktestCacheState,
+  action: BacktestCacheAction
+): BacktestCacheState {
+  switch (action.type) {
+    case 'MARK_LOADING': {
+      if (action.specKeys.length === 0) return state;
+      const nextBySpecKey = { ...state.bySpecKey };
+      for (const key of action.specKeys) {
+        nextBySpecKey[key] = { status: 'loading' };
+      }
+      return { ...state, bySpecKey: nextBySpecKey };
+    }
+
+    case 'STORE_RESULTS': {
+      if (action.ready.length === 0 && action.failed.length === 0) return state;
+      const nextBySpecKey = { ...state.bySpecKey };
+      const nextFallbacks = { ...state.fallbackByBacktestKey };
+      for (const item of action.ready) {
+        nextBySpecKey[item.specKey] = { status: 'ready', snapshot: item.snapshot };
+        for (const btKey of item.btKeys) {
+          nextFallbacks[btKey] = item.snapshot;
+        }
+      }
+      for (const item of action.failed) {
+        nextBySpecKey[item.specKey] = { status: 'error', message: item.message };
+      }
+      return {
+        bySpecKey: nextBySpecKey,
+        fallbackByBacktestKey: nextFallbacks,
+      };
+    }
+
+    case 'REKEY_FALLBACKS': {
+      if (action.pairs.length === 0) return state;
+      const nextFallbacks = { ...state.fallbackByBacktestKey };
+      let changed = false;
+      for (const [oldKey, newKey] of action.pairs) {
+        if (state.fallbackByBacktestKey[oldKey]) {
+          nextFallbacks[newKey] = state.fallbackByBacktestKey[oldKey];
+          delete nextFallbacks[oldKey];
+          changed = true;
+        }
+      }
+      return changed ? { ...state, fallbackByBacktestKey: nextFallbacks } : state;
+    }
+
+    case 'DROP_FALLBACKS': {
+      if (action.keys.length === 0) return state;
+      const nextFallbacks = { ...state.fallbackByBacktestKey };
+      let changed = false;
+      for (const key of action.keys) {
+        if (key in nextFallbacks) {
+          delete nextFallbacks[key];
+          changed = true;
+        }
+      }
+      return changed ? { ...state, fallbackByBacktestKey: nextFallbacks } : state;
+    }
+  }
+}
+
+export interface InitialStoreData {
+  urlState: ChartUrlState;
+  portfolios: Portfolio[];
+  backtests: Backtest[];
+  strategies: Strategy[];
+  ephemeralPortfolioKeys: readonly string[];
+  selectedPortfolioKey: string;
+  initialSelectedStrategyKey: string | null;
+  shouldPersist: boolean;
+  hidden: Record<string, boolean>;
+}
+
+function resolveUniquePortfolioName(existing: readonly Portfolio[], baseName: string): string {
+  let suffix = 2;
+  let candidate = `${baseName} ${suffix}`;
+  while (existing.some((p) => p.name.trim().toLowerCase() === candidate.toLowerCase())) {
+    suffix += 1;
+    candidate = `${baseName} ${suffix}`;
+  }
+  return candidate;
+}
+
+function importSingleUrlPortfolio(
+  state: PortfolioStoreState,
+  hidden: Record<string, boolean>,
+  urlPortfolio: UrlPortfolio
+): { state: PortfolioStoreState; hidden: Record<string, boolean>; importedBacktestKey: string } {
+  let nextPortfolios = state.portfolios;
+  let nextStrategies = state.strategies;
+  let importedPortfolio: Portfolio;
+  let overlayStrategies: Strategy[] = [];
+
+  if (urlPortfolio.portfolio) {
+    const imported = importSharedPortfolioSpec(
+      urlPortfolio.portfolio,
+      {
+        ...(urlPortfolio.overlay_strategies !== undefined
+          ? { overlay_strategies: urlPortfolio.overlay_strategies }
+          : {}),
+      },
+      nextPortfolios,
+      nextStrategies
+    );
+    nextPortfolios = imported.portfolios;
+    nextStrategies = imported.strategies;
+    importedPortfolio = imported.portfolio;
+    overlayStrategies = imported.overlayStrategies;
+  } else {
+    const candidatePortfolio = normalizePortfolio({
+      name: urlPortfolio.name,
+      slices:
+        urlPortfolio.slices && urlPortfolio.slices.length > 0
+          ? urlPortfolio.slices
+          : urlPortfolio.allocations.map((a) => ({
+              kind: 'ticker' as const,
+              symbol: a.ticker.trim().toUpperCase(),
+              weight: a.weight,
+            })),
+      ...(urlPortfolio.native_strategies && urlPortfolio.native_strategies.length > 0
+        ? { strategies: urlPortfolio.native_strategies }
+        : {}),
+    });
+    const targetKey = portfolioKey(candidatePortfolio);
+    const identicalExisting = nextPortfolios.find((p) => portfolioKey(p) === targetKey);
+    if (identicalExisting) {
+      importedPortfolio = identicalExisting;
+    } else {
+      const saveAttempt = savePortfolioByAllocationKey(nextPortfolios, candidatePortfolio);
+      if (saveAttempt.ok) {
+        nextPortfolios = saveAttempt.items;
+        importedPortfolio = saveAttempt.saved;
+      } else {
+        const upserted = upsertPortfolio(nextPortfolios, {
+          ...candidatePortfolio,
+          name: resolveUniquePortfolioName(nextPortfolios, urlPortfolio.name),
+        });
+        nextPortfolios = upserted.items;
+        importedPortfolio = upserted.saved;
+      }
+    }
+    if (urlPortfolio.native_strategies) {
+      for (const nativeStrat of urlPortfolio.native_strategies) {
+        nextStrategies = upsertStrategy(nextStrategies, nativeStrat).items;
+      }
+    }
+    if (urlPortfolio.overlay_strategies) {
+      for (const overlay of urlPortfolio.overlay_strategies) {
+        const res = upsertStrategy(nextStrategies, overlay);
+        nextStrategies = res.items;
+        overlayStrategies = [...overlayStrategies, res.saved];
+      }
+    }
+  }
+
+  // Migrate legacy URL drift threshold (`r: 3` with no rebalance strategy in `o`/`ns`)
+  // into a first-class DriftBandRebalance strategy so `overlay_strategies` stays canonical.
+  const allAttached = [...(importedPortfolio.strategies ?? []), ...overlayStrategies];
+  const hasRebalanceStrategy = allAttached.some(
+    (s) => s.kind === 'drift_band_rebalance' || s.kind === 'time_based_rebalance'
+  );
+  if (!hasRebalanceStrategy && urlPortfolio.rebalance_threshold_pct != null) {
+    const res = upsertStrategy(nextStrategies, {
+      kind: 'drift_band_rebalance',
+      name: `Drift Band ±${urlPortfolio.rebalance_threshold_pct}%`,
+      threshold_pct: urlPortfolio.rebalance_threshold_pct,
+    });
+    nextStrategies = res.items;
+    overlayStrategies = [...overlayStrategies, res.saved];
+  }
+
+  const btRes = upsertBacktest(state.backtests, {
+    portfolio: importedPortfolio,
+    overlay_strategies: overlayStrategies,
+    initial_capital: urlPortfolio.initial_capital,
+    risk_free_rate: urlPortfolio.risk_free_rate,
+    align_to_benchmarks: urlPortfolio.align_to_benchmarks,
+    start_date: urlPortfolio.start_date,
+    end_date: urlPortfolio.end_date,
+  });
+
+  const importedBacktestKey = backtestKey(btRes.backtest);
+  return {
+    state: {
+      portfolios: nextPortfolios,
+      strategies: nextStrategies,
+      backtests: btRes.items,
+    },
+    hidden: { ...hidden, [importedBacktestKey]: false },
+    importedBacktestKey,
+  };
+}
+
+function computeInitialStoreData(): InitialStoreData {
+  const urlState = parseChartUrlState(window.location.search);
+  const {
+    strategies: localStrategies,
+    legacyById: legacyStrategiesById,
+    changed: strategiesChanged,
+  } = loadStrategiesWithMigration();
+
+  // Migrate any legacy ID-based portfolios into immutable Portfolio trees and dedupe by content key.
+  const { portfolios: loadedPortfolios, migrated: portfoliosMigrated } =
+    loadPortfoliosWithMigration(undefined, legacyStrategiesById);
+  const { portfolios: localPortfolios, changed: portfoliosDeduped } =
+    dedupePortfolios(loadedPortfolios);
+
+  const baseState: PortfolioStoreState = {
+    portfolios: localPortfolios,
+    strategies: localStrategies,
+    backtests: [],
+  };
+
+  const seeded = !urlState.hasSeriesParam
+    ? (() => {
+        const res = prepopulateStarterBacktests(
+          baseState.portfolios,
+          baseState.strategies,
+          baseState.backtests
+        );
+        const visibleStarterEntries = Object.fromEntries(
+          res.backtests.map((bt) => [backtestKey(bt), false])
+        );
+        return {
+          state: res,
+          hidden: { ...urlState.hidden, ...visibleStarterEntries },
+          changed: true,
+        };
+      })()
+    : {
+        state: baseState,
+        hidden: { ...urlState.hidden },
+        changed: false,
+      };
+
+  const urlTokens = urlState.portfolios.map((item) => encodeCustomPortfolioParam(item));
+  const seenTokens = new Set<string>();
+  const uniqueUrlItems = urlState.portfolios
+    .map((item, idx) => ({ item, token: urlTokens[idx] }))
+    .filter(({ token }) => {
+      if (seenTokens.has(token)) return false;
+      seenTokens.add(token);
+      return true;
+    });
+
+  // Decode URL-shared portfolios & strategies into an isolated ephemeral buffer so opening a
+  // shared link never truncates or overwrites the user's saved localStorage library.
+  const tokenToBacktestKey = new Map<string, string>();
+  const urlImported = uniqueUrlItems.reduce(
+    (acc, { item, token }) => {
+      const next = importSingleUrlPortfolio(acc.state, acc.hidden, item);
+      tokenToBacktestKey.set(token, next.importedBacktestKey);
+      return { state: next.state, hidden: next.hidden };
+    },
+    {
+      state: {
+        portfolios: [] as Portfolio[],
+        strategies: [] as Strategy[],
+        backtests: seeded.state.backtests,
+      },
+      hidden: seeded.hidden,
+    }
+  );
+
+  const initialSelectedStrategyKey: string | null = (() => {
+    const sel = urlState.selectedSeries;
+    if (!sel) return null;
+    if (sel.kind === 'benchmark') {
+      return urlImported.hidden[sel.ticker] ? null : sel.ticker;
+    }
+    const token = urlTokens[sel.index];
+    return token ? (tokenToBacktestKey.get(token) ?? null) : null;
+  })();
+
+  const savedPortfolioKeySet = new Set(seeded.state.portfolios.map(portfolioKey));
+  const ephemeralPortfolios = urlImported.state.portfolios.filter(
+    (p) => !savedPortfolioKeySet.has(portfolioKey(p))
+  );
+  const mergedPortfolios = [...seeded.state.portfolios, ...ephemeralPortfolios];
+
+  // URL-loaded backtests retain their embedded portfolio & overlay strategies as immutable values,
+  // without recreating strategies the user did not create (or previously deleted) in Saved Strategies.
+  return {
+    urlState,
+    portfolios: mergedPortfolios,
+    backtests: urlImported.state.backtests,
+    strategies: seeded.state.strategies,
+    ephemeralPortfolioKeys: ephemeralPortfolios.map(portfolioKey),
+    selectedPortfolioKey: portfolioKey(mergedPortfolios[0] ?? DEFAULT_BOGLE_PORTFOLIO),
+    initialSelectedStrategyKey,
+    shouldPersist:
+      strategiesChanged || portfoliosMigrated || portfoliosDeduped || seeded.changed,
+    hidden: urlImported.hidden,
+  };
+}
+
+export function usePortfolioStore() {
+  const initialStore = useMemo(() => computeInitialStoreData(), []);
+
+  const [benchmarkData, setBenchmarkData] = useState<BenchmarksResponse | null>(null);
+  const [storeState, dispatch] = useReducer(portfolioStoreReducer, initialStore, (boot) => ({
+    portfolios: boot.portfolios,
+    backtests: boot.backtests,
+    strategies: boot.strategies,
+    ephemeralPortfolioKeys: boot.ephemeralPortfolioKeys,
+  }));
+  const { portfolios, backtests, strategies } = storeState;
+  const ephemeralPortfolioKeys = useMemo(
+    () => storeState.ephemeralPortfolioKeys ?? [],
+    [storeState.ephemeralPortfolioKeys]
+  );
+
+  const [backtestCache, dispatchCache] = useReducer(backtestCacheReducer, EMPTY_BACKTEST_CACHE);
+  const [loadingBenchmarks, setLoadingBenchmarks] = useState(true);
+  const [loadingBacktest, setLoadingBacktest] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Single persistence boundary: sync only user-saved portfolios & strategies to localStorage
+  // (ephemeral URL-shared portfolios are excluded until explicitly saved/edited by the user).
+  const isFirstPersistRef = useRef(true);
+  useEffect(() => {
+    const ephemeralPortfolioSet = new Set(ephemeralPortfolioKeys);
+    const persistablePortfolios = portfolios.filter(
+      (p) => !ephemeralPortfolioSet.has(portfolioKey(p))
+    );
+
+    if (isFirstPersistRef.current) {
+      isFirstPersistRef.current = false;
+      if (!initialStore.shouldPersist) return;
+      persistPortfolios(persistablePortfolios);
+      persistStrategies(strategies);
+      if (backtests.length > 0 && !initialStore.urlState.hasSeriesParam) {
+        persistBacktests(backtests);
+      }
+      return;
+    }
+    persistPortfolios(persistablePortfolios);
+    persistStrategies(strategies);
+  }, [
+    portfolios,
+    strategies,
+    backtests,
+    ephemeralPortfolioKeys,
+    initialStore,
+  ]);
+
+  // Load standalone market benchmarks once on mount via `GET /api/benchmarks`
+  const didFetchBenchmarksRef = useRef(false);
+  useEffect(() => {
+    if (didFetchBenchmarksRef.current) return;
+    didFetchBenchmarksRef.current = true;
+
+    setLoadingBenchmarks(true);
+    setError(null);
+    void (async () => {
+      try {
+        const resp = await fetchBenchmarks({
+          initial_capital: 10000,
+          risk_free_rate: { kind: 'historical' },
+        });
+        if (isMountedRef.current) {
+          setBenchmarkData(resp);
+        }
+      } catch (err) {
+        if (isMountedRef.current) {
+          setError(err instanceof Error ? err.message : 'Failed to load market benchmarks');
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setLoadingBenchmarks(false);
+        }
+      }
+    })();
+  }, []);
+
+  // Home picker always offers at least the default Bogle 3-Fund preset when no portfolios are saved yet
+  const pickerPortfolios = useMemo(
+    () => (portfolios.length > 0 ? portfolios : [DEFAULT_BOGLE_PORTFOLIO]),
+    [portfolios]
+  );
+
+  // Derive each active backtest's compiled Portfolio spec and canonical cache key during render.
+  // Any edit to a portfolio, nested child sleeve, or attached strategy changes `specKey`
+  // automatically, triggering the reactive cache effect below with zero manual invalidation.
+  const compiledBacktestTargets = useMemo(
+    () =>
+      backtests.map((bt) => {
+        const btKey = backtestKey(bt);
+        const portfolioSpec = compileBacktestToPortfolioSpec(bt);
+        const specKey = computeBacktestSpecKey(portfolioSpec, {
+          initial_capital: bt.initial_capital,
+          risk_free_rate: bt.risk_free_rate,
+        });
+        const displayName = formatBacktestLabel(bt);
+        return { bt, btKey, portfolioSpec, specKey, displayName };
+      }),
+    [backtests]
+  );
+
+  // Project spec-keyed cache entries onto backtest content keys (falling back to the last snapshot
+  // while a modified spec is recalculating so curves never flicker out).
+  const snapshots = useMemo(() => {
+    const out: Record<string, BacktestSnapshot> = {};
+    for (const target of compiledBacktestTargets) {
+      const entry = backtestCache.bySpecKey[target.specKey];
+      const snap =
+        entry?.status === 'ready'
+          ? entry.snapshot
+          : backtestCache.fallbackByBacktestKey[target.btKey];
+      if (snap) {
+        out[target.btKey] = snap;
+      }
+    }
+    return out;
+  }, [compiledBacktestTargets, backtestCache]);
+
+  // Reactive spec-keyed backtest loader: automatically fetches any uncached specKey with
+  // bounded concurrency (2) and `include_benchmarks: false`.
+  useEffect(() => {
+    const missingByKey = new Map<string, (typeof compiledBacktestTargets)[number]>();
+    const btKeysBySpecKey = new Map<string, string[]>();
+    for (const target of compiledBacktestTargets) {
+      const keys = btKeysBySpecKey.get(target.specKey) ?? [];
+      keys.push(target.btKey);
+      btKeysBySpecKey.set(target.specKey, keys);
+
+      if (!backtestCache.bySpecKey[target.specKey] && !missingByKey.has(target.specKey)) {
+        missingByKey.set(target.specKey, target);
+      }
+    }
+
+    const toFetch = Array.from(missingByKey.values());
+    if (toFetch.length === 0) return;
+
+    dispatchCache({ type: 'MARK_LOADING', specKeys: toFetch.map((item) => item.specKey) });
+
+    const MAX_CONCURRENCY = 2;
+    void (async () => {
+      for (let i = 0; i < toFetch.length; i += MAX_CONCURRENCY) {
+        const batch = toFetch.slice(i, i + MAX_CONCURRENCY);
+        const settled = await Promise.allSettled(
+          batch.map(async (item) => {
+            const resp = await runBacktest({
+              portfolio: item.portfolioSpec,
+              initial_capital: item.bt.initial_capital,
+              risk_free_rate: item.bt.risk_free_rate,
+              align_to_benchmarks: false,
+              include_benchmarks: false,
+              start_date: null,
+              end_date: null,
+            });
+            return {
+              specKey: item.specKey,
+              snapshot: snapshotFromResponse(resp, item.displayName),
+            };
+          })
+        );
+
+        const ready: Array<{
+          specKey: string;
+          snapshot: BacktestSnapshot;
+          btKeys: readonly string[];
+        }> = [];
+        const failed: Array<{ specKey: string; message: string }> = [];
+        for (let j = 0; j < settled.length; j += 1) {
+          const item = batch[j];
+          const outcome = settled[j];
+          if (outcome.status === 'fulfilled') {
+            ready.push({
+              specKey: outcome.value.specKey,
+              snapshot: outcome.value.snapshot,
+              btKeys: btKeysBySpecKey.get(item.specKey) ?? [],
+            });
+          } else {
+            failed.push({
+              specKey: item.specKey,
+              message:
+                outcome.reason instanceof Error
+                  ? outcome.reason.message
+                  : 'Backtest failed unexpectedly',
+            });
+          }
+        }
+
+        if (isMountedRef.current && (ready.length > 0 || failed.length > 0)) {
+          dispatchCache({ type: 'STORE_RESULTS', ready, failed });
+        }
+      }
+    })();
+  }, [compiledBacktestTargets, backtestCache.bySpecKey]);
+
+  const runUserBacktest = useCallback(
+    async (
+      cfg: TestRunConfig
+    ): Promise<{ backtestKey: string; portfolioKey: string } | null> => {
+      setLoadingBacktest(true);
+      setError(null);
+      try {
+        let chosenBase =
+          portfolios.find((p) => portfolioKey(p) === cfg.selectedPortfolioKey) ??
+          portfolios[0] ??
+          DEFAULT_BOGLE_PORTFOLIO;
+
+        let nextPortfolios: Portfolio[] | undefined;
+        // If running the fallback default preset before any portfolio is stored, save it first
+        if (!portfolios.some((p) => portfolioKey(p) === portfolioKey(chosenBase))) {
+          const savedDefault = savePortfolioByAllocationKey(portfolios, chosenBase);
+          if (savedDefault.ok) {
+            nextPortfolios = savedDefault.items;
+            chosenBase = savedDefault.saved;
+          }
+        }
+
+        const nativeKeySet = new Set((chosenBase.strategies ?? []).map(strategyKey));
+        const overlayStrategies = cfg.strategies.filter(
+          (strat) => !nativeKeySet.has(strategyKey(strat))
+        );
+
+        const initialCapital =
+          parseFloat(cfg.initialCapital.replace(/[$,\s]/g, '')) || 10000;
+        const riskFreeRate = cfg.riskFreeRate;
+
+        const testedBacktest: Backtest = {
+          portfolio: chosenBase,
+          overlay_strategies: overlayStrategies,
+          initial_capital: initialCapital,
+          risk_free_rate: riskFreeRate,
+          align_to_benchmarks: cfg.alignToBenchmarks,
+          start_date: null,
+          end_date: null,
+        };
+        const testedBtKey = backtestKey(testedBacktest);
+
+        const portfolioSpec = compileBacktestToPortfolioSpec(testedBacktest);
+        const specKey = computeBacktestSpecKey(portfolioSpec, {
+          initial_capital: initialCapital,
+          risk_free_rate: riskFreeRate,
+        });
+
+        // Claim `specKey` in cache state before updating `backtests` so the reactive effect won't duplicate this request
+        dispatchCache({ type: 'MARK_LOADING', specKeys: [specKey] });
+
+        dispatch({
+          type: 'UPSERT_BACKTEST',
+          backtest: testedBacktest,
+          ...(nextPortfolios ? { portfolios: nextPortfolios } : {}),
+        });
+
+        let resp;
+        try {
+          resp = await runBacktest({
+            portfolio: portfolioSpec,
+            initial_capital: initialCapital,
+            risk_free_rate: riskFreeRate,
+            align_to_benchmarks: false,
+            include_benchmarks: false,
+            start_date: null,
+            end_date: null,
+          });
+        } catch (runErr) {
+          const message =
+            runErr instanceof Error ? runErr.message : 'Backtest failed unexpectedly';
+          dispatchCache({
+            type: 'STORE_RESULTS',
+            ready: [],
+            failed: [{ specKey, message }],
+          });
+          throw runErr;
+        }
+
+        const displayName = formatBacktestLabel(testedBacktest);
+        const snap = snapshotFromResponse(resp, displayName);
+        dispatchCache({
+          type: 'STORE_RESULTS',
+          ready: [{ specKey, snapshot: snap, btKeys: [testedBtKey] }],
+          failed: [],
+        });
+
+        return { backtestKey: testedBtKey, portfolioKey: portfolioKey(chosenBase) };
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Backtest failed unexpectedly');
+        return null;
+      } finally {
+        setLoadingBacktest(false);
+      }
+    },
+    [portfolios]
+  );
+
+  const saveBasePortfolio = useCallback(
+    (
+      draft: Portfolio,
+      editingKey?: string | null
+    ):
+      | { ok: true; savedKey: string; rekeyedBacktests: Array<[string, string]> }
+      | { ok: false; error: string } => {
+      const ephemeralSet = new Set(ephemeralPortfolioKeys);
+      const savedOnlyPortfolios = portfolios.filter(
+        (p) => !ephemeralSet.has(portfolioKey(p)) || portfolioKey(p) === editingKey
+      );
+      const outcome = savePortfolioByAllocationKey(savedOnlyPortfolios, draft, editingKey);
+      if (!outcome.ok) {
+        return { ok: false, error: outcome.error };
+      }
+
+      const savedKeySet = new Set(outcome.items.map(portfolioKey));
+      const remainingEphemeral = portfolios.filter((p) => {
+        const key = portfolioKey(p);
+        return ephemeralSet.has(key) && key !== editingKey && !savedKeySet.has(key);
+      });
+      const mergedItems = [...outcome.items, ...remainingEphemeral];
+
+      const rekeyedBacktests: Array<[string, string]> = [];
+      if (outcome.replacedKey) {
+        for (const bt of backtests) {
+          const nextPortfolio = replacePortfolioInTree(
+            bt.portfolio,
+            outcome.replacedKey,
+            outcome.saved
+          );
+          if (nextPortfolio !== bt.portfolio) {
+            const oldKey = backtestKey(bt);
+            const newKey = backtestKey({ ...bt, portfolio: nextPortfolio });
+            if (oldKey !== newKey) {
+              rekeyedBacktests.push([oldKey, newKey]);
+            }
+          }
+        }
+      }
+
+      if (rekeyedBacktests.length > 0) {
+        dispatchCache({ type: 'REKEY_FALLBACKS', pairs: rekeyedBacktests });
+      }
+
+      dispatch({
+        type: 'APPLY_PORTFOLIO_SAVE',
+        portfolios: mergedItems,
+        saved: outcome.saved,
+        replacedKey: outcome.replacedKey,
+      });
+      return { ok: true, savedKey: portfolioKey(outcome.saved), rekeyedBacktests };
+    },
+    [portfolios, backtests, ephemeralPortfolioKeys]
+  );
+
+  const deleteBasePortfolio = useCallback(
+    (target: Portfolio): { removedBacktestKeys: Set<string>; fallbackPortfolioKey: string } => {
+      const targetKey = portfolioKey(target);
+      if (portfoliosUsingPortfolio(portfolios, targetKey).length > 0) {
+        return {
+          removedBacktestKeys: new Set(),
+          fallbackPortfolioKey: portfolioKey(portfolios[0] ?? DEFAULT_BOGLE_PORTFOLIO),
+        };
+      }
+      const nextPortfolios = removePortfolio(portfolios, targetKey);
+      const removedBacktestKeys = new Set(
+        backtests
+          .filter((bt) => portfolioKey(bt.portfolio) === targetKey)
+          .map((bt) => backtestKey(bt))
+      );
+
+      dispatch({ type: 'DELETE_PORTFOLIO', targetKey });
+
+      if (removedBacktestKeys.size > 0) {
+        dispatchCache({ type: 'DROP_FALLBACKS', keys: Array.from(removedBacktestKeys) });
+      }
+
+      return {
+        removedBacktestKeys,
+        fallbackPortfolioKey: portfolioKey(nextPortfolios[0] ?? DEFAULT_BOGLE_PORTFOLIO),
+      };
+    },
+    [portfolios, backtests]
+  );
+
+  const removeActiveBacktest = useCallback((targetKey: string) => {
+    dispatch({ type: 'REMOVE_BACKTEST', targetKey });
+    dispatchCache({ type: 'DROP_FALLBACKS', keys: [targetKey] });
+  }, []);
+
+  const saveStrategy = useCallback(
+    (strategy: Strategy): { saved: Strategy; isNew: boolean } => {
+      const prevKeys = new Set(strategies.map(strategyKey));
+      const { saved } = upsertStrategy(strategies, strategy);
+      dispatch({ type: 'SAVE_STRATEGY', strategy });
+      return { saved, isNew: !prevKeys.has(strategyKey(saved)) };
+    },
+    [strategies]
+  );
+
+  const deleteStrategy = useCallback(
+    (targetKey: string): boolean => {
+      if (portfoliosUsingStrategy(portfolios, targetKey).length > 0) {
+        return false;
+      }
+      dispatch({ type: 'DELETE_STRATEGY', targetKey });
+      return true;
+    },
+    [portfolios]
+  );
+
+  return {
+    initialStore,
+    benchmarkData,
+    portfolios,
+    pickerPortfolios,
+    backtests,
+    strategies,
+    snapshots,
+    loading: loadingBenchmarks || loadingBacktest,
+    loadingBacktest,
+    error,
+    runUserBacktest,
+    saveBasePortfolio,
+    deleteBasePortfolio,
+    removeActiveBacktest,
+    saveStrategy,
+    deleteStrategy,
+  };
+}

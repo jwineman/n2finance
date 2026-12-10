@@ -1,0 +1,4 @@
+# Require crates.io dependencies to be at least 7 days old before Cargo will
+# resolve them (Cargo 1.100+ supply-chain cooldown protection).
+[registry]
+global-min-publish-age = "7 days"

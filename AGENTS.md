@@ -1,0 +1,36 @@
+# Project Agent Rules — Portfolio Backtester (`AntiGravityOS`)
+
+## Rule Scope
+- **Project-only coding style**: Any coding style opinions or preferences the user gives in this workspace must be saved **only to this project** (in this `AGENTS.md` file or `.agents/rules/*.md`). Do **not** write coding style preferences to global configuration (`~/.gemini/`) unless the user explicitly asks to make them global.
+
+## Developer Context & Teaching Lens
+- The user is a senior engineer returning to hands-on coding (background in Go) and is using this project in part to learn **idiomatic Rust**.
+- Do not over-explain general programming fundamentals, but when introducing or refactoring a non-obvious Rust-specific idiom (ownership/borrowing, lifetimes, enums as state machines, `Result`/`Option` combinators, traits, zero-cost abstractions), briefly call out *why* it is written that way.
+- Never take lazy AI shortcuts (`.unwrap()`, `.expect()` in production code, unnecessary `.clone()` to satisfy the borrow checker, or raw `String` errors when a typed enum is clearer).
+
+## Workspace Architecture
+- `core/` (`backtester-core`): Pure, I/O-free quant engine, Yahoo parser, and hexagonal market-data service (`PriceApi`, `DataStore`, `MarketDataService`); compiles to both native and `wasm32-unknown-unknown`. Keep all side effects (HTTP, KV, clocks) out of `core/`.
+- `worker/`: Cloudflare Workers WASM adapter (`YahooFinanceApi` via Workers `Fetch` + `CloudflareKvDataStore` via `MARKET_CACHE` KV), used both in production and locally via `wrangler dev`.
+- `frontend/`: React 19 + TypeScript + Vite 6 + Tailwind v4 SPA.
+
+## Rust Style & Verification
+- Follow the installed `.agents/skills/rust-best-practices/SKILL.md` skill when writing, reviewing, or refactoring Rust code.
+- Prefer idiomatic, community-standard Rust (`rustfmt` defaults, borrowing `&str`/`&[T]` over owned parameters, making invalid states unrepresentable with enums/newtypes, explicit error propagation with `?`).
+- Keep `core/` unit tests next to the implementation (`#[cfg(test)] mod tests`).
+
+## React & TypeScript Style
+- Follow the installed `.agents/skills/vercel-composition-patterns/SKILL.md` skill when designing or refactoring React components.
+- Prefer functional components, strict TypeScript types (no `any`), composition over boolean-prop proliferation, and derived values during render instead of redundant `useEffect` state sync.
+
+## Testing, Local Iteration & Deploy Workflow
+- Follow the installed `.agents/skills/test-driven-development/SKILL.md` skill for new features and bug fixes: write a failing behavioral test first, watch it fail for the right reason, implement the minimal fix, then refactor.
+- Write clear, requirement-focused unit tests whose names and assertions make it immediately obvious to a human modifying the code *what* requirement broke and *why*.
+- Prefer testing real behavior at boundaries (pure `core/` functions and `MarketDataService` with in-memory `DataStore`/`PriceApi` doubles, rendered DOM + user interactions via React Testing Library for `frontend/`) rather than brittle mocks of internal details.
+- **Fast local iteration**: After local edits, run **only the targeted unit tests** for the changed area (e.g., `cargo test --offline <test_filter>` and/or `npm run test:frontend -- <test_file>`), then rebuild/restart the local server (`npm run dev:cf`) so changes can be tried locally right away. Do **not** run the full test suite or linters on every local edit.
+- **Pre-production deploy gate**: Before deploying to Cloudflare (`npm run deploy:cf`), run the **full test suite** (`npm test`), **linters** (`cargo clippy --offline --all-targets -- -D warnings`, `cargo fmt --all -- --check`), WASM check, and production build (`npm run build:frontend`).
+- **Security audit suite**: Never run the Cloudflare / security audit suite automatically—only run it with explicit user permission (it is slow and token-heavy). Proactively ask the user whether they want to run it before a deploy when recent changes warrant a security review (e.g., Worker endpoints, upstream fetch/cache logic, input/URL parsing, or headers), and don't add it to deploy checklists automatically.
+
+## Coding Style Preferences
+- **Prefer declarative code**: Express *what* the domain rules and data transformations are rather than imperative plumbing—favor tagged enums / discriminated unions over boolean flags with ignored sibling fields, explicit data-driven inputs over implicit hidden lookups, and pure derived expressions / iterator combinators over stateful mutation loops.
+- **Prefer immutable value objects**: Treat domain data as immutable values keyed by their content rather than mutable entities wrapped in surrogate IDs, avoiding reference indirection and in-place mutation plumbing wherever possible.
+- **Keep the architecture UML diagram up to date**: Whenever data structures, domain boundaries, or key data flows change, update the `architecture_uml.md` artifact and explicitly summarize what was **added**, **changed**, or **removed** in the diagram.
