@@ -16,10 +16,11 @@
     "run_worker_first": ["/api/*", "/", "/backtest", "/backtest/chart", "/backtest/data", "/portfolios", "/strategies"]
   },
   // Yahoo Finance daily price cache (1 JSON blob per ticker + metadata on the key).
+  // Real namespace ID is injected from CLOUDFLARE_KV_NAMESPACE_ID (.env or GitHub Actions).
   "kv_namespaces": [
     {
       "binding": "MARKET_CACHE",
-      "id": "ba8eee2e1b004f95b04db55f662a00aa"
+      "id": "00000000000000000000000000000000"
     }
   ],
   "observability": {

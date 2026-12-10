@@ -7,9 +7,13 @@ frontend/dist/
 frontend/coverage/
 *.tsbuildinfo
 .wrangler/
+.wrangler.resolved.json
 .DS_Store
+AGENTS.md
+data/indexes/*.csv
 .env
 .env.*
+!.env.example
 .dev.vars
 .dev.vars.*
 *.pem

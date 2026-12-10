@@ -21,14 +21,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { isValidRealKvNamespaceId, resolveKvNamespaceId } from './wrangler-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 const DEFAULT_WRANGLER_KV_DIR = path.join(ROOT_DIR, '.wrangler', 'state', 'v3', 'kv');
-const WRANGLER_CONFIG_PATH = path.join(ROOT_DIR, 'wrangler.jsonc');
-const PLACEHOLDER_NS_ID = '00000000000000000000000000000000';
 const MAX_BATCH_BYTES = 25 * 1024 * 1024; // Conservative 25 MB per bulk put call
 
 function requireFlagValue(argv, idx, flag) {
@@ -195,21 +194,6 @@ function readFromLocalWranglerKv(kvRootDir) {
   return entries;
 }
 
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function checkWranglerConfigForPlaceholderId(binding) {
-  if (!fs.existsSync(WRANGLER_CONFIG_PATH)) return false;
-  const raw = fs.readFileSync(WRANGLER_CONFIG_PATH, 'utf8');
-  const escaped = escapeRegExp(binding);
-  const pattern = new RegExp(
-    `\\{[^{}]*"binding"\\s*:\\s*"${escaped}"[^{}]*"id"\\s*:\\s*"${PLACEHOLDER_NS_ID}"[^{}]*\\}`,
-    'm'
-  );
-  return pattern.test(raw);
-}
-
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -283,16 +267,17 @@ function main() {
     return;
   }
 
-  if (
-    opts.mode === 'remote' &&
-    !opts.namespaceId &&
-    checkWranglerConfigForPlaceholderId(opts.binding)
-  ) {
+  const effectiveNamespaceId = resolveKvNamespaceId({
+    explicitId: opts.namespaceId,
+    binding: opts.binding,
+  });
+
+  if (opts.mode === 'remote' && !isValidRealKvNamespaceId(effectiveNamespaceId)) {
     console.error(
-      `\nError: "${opts.binding}" in wrangler.jsonc still has the placeholder id "${PLACEHOLDER_NS_ID}".\n` +
+      `\nError: CLOUDFLARE_KV_NAMESPACE_ID is not set (and --namespace-id was not provided).\n` +
         `Create your Cloudflare KV namespace first:\n\n` +
         `  npx wrangler kv namespace create ${opts.binding}\n\n` +
-        `Paste the returned id into wrangler.jsonc, then re-run:\n\n` +
+        `Set CLOUDFLARE_KV_NAMESPACE_ID in .env (see .env.example), then re-run:\n\n` +
         `  npm run seed:cf\n\n` +
         `(Or test locally right now with: npm run seed:cf -- --local)`
     );
@@ -318,8 +303,8 @@ function main() {
       fs.writeFileSync(batchFile, JSON.stringify(batch));
 
       const args = [...basePrefix, 'kv', 'bulk', 'put', batchFile];
-      if (opts.namespaceId) {
-        args.push('--namespace-id', opts.namespaceId);
+      if (effectiveNamespaceId) {
+        args.push('--namespace-id', effectiveNamespaceId);
       } else {
         args.push('--binding', opts.binding);
       }
