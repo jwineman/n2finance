@@ -4,7 +4,6 @@ import {
   classifyEventPin,
   classifyStrategyVisualKind,
   EMPTY_REBALANCE_FILTER,
-  extractRebalanceStrategyOptions,
   filterRebalanceEvents,
   type EventPinTone,
   type RebalanceEventFilter,
@@ -92,15 +91,6 @@ export function RebalanceHistory({
   const totalCount = portfolio.rebalance_count || events.length;
   const tickers = portfolio.allocations.map((a) => a.ticker);
 
-  const strategyOptions = useMemo(
-    () =>
-      extractRebalanceStrategyOptions(events, portfolio.strategies).filter((opt) => {
-        const kind = classifyStrategyVisualKind(opt.strategy);
-        return kind !== 'vol_targeting' && kind !== 'risk_parity';
-      }),
-    [events, portfolio.strategies]
-  );
-
   const filteredEvents = useMemo(
     () => filterRebalanceEvents(events, activeFilter, portfolio.strategies),
     [events, activeFilter, portfolio.strategies]
@@ -185,65 +175,6 @@ export function RebalanceHistory({
           ) : (
             <>
               <div className="space-y-2.5 border-b border-slate-800/80 bg-slate-950/35 px-5 py-3">
-                {strategyOptions.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-                        <Filter className="h-3 w-3 text-slate-500" aria-hidden="true" />
-                        Strategy
-                      </span>
-                      <div
-                        role="group"
-                        aria-label="Filter rebalance events by strategy"
-                        className="flex flex-wrap items-center gap-1.5"
-                      >
-                        <button
-                          type="button"
-                          aria-pressed={activeFilter.strategy === null}
-                          onClick={() => updateFilter({ strategy: null })}
-                          className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition ${
-                            activeFilter.strategy === null
-                              ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
-                              : 'border-slate-700/80 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
-                          }`}
-                        >
-                          All ({events.length})
-                        </button>
-                        {strategyOptions.map((opt) => {
-                          const isSelectedStrategy = activeFilter.strategy === opt.strategy;
-                          const visualKind = classifyStrategyVisualKind(opt.strategy);
-                          const hint =
-                            visualKind === 'trend_following'
-                              ? 'Pin Trend events on chart color-coded green (Full), yellow (Half), or red (Zero)'
-                              : `Filter log and pin all ${opt.strategy} rebalances on the graph`;
-                          return (
-                            <button
-                              key={opt.strategy}
-                              type="button"
-                              aria-pressed={isSelectedStrategy}
-                              onClick={() =>
-                                updateFilter({ strategy: isSelectedStrategy ? null : opt.strategy })
-                              }
-                              title={
-                                isSelectedStrategy
-                                  ? `Clear ${opt.strategy} chart overlay and filter`
-                                  : hint
-                              }
-                              className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition ${
-                                isSelectedStrategy
-                                  ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
-                                  : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-sky-500/40 hover:text-sky-200'
-                              }`}
-                            >
-                              {opt.strategy} ({opt.count})
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="flex items-center gap-2">

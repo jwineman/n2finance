@@ -1292,8 +1292,12 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       within(chartMarkers).getByRole('button', { name: /clear all pinned rebalances/i })
     ).toBeInTheDocument();
 
-    // Filtering by strategy filters the log table and plots all events of that strategy on the chart
-    const filterGroup = within(logSection).getByRole('group', {
+    // Strategy filter pills live inside the growth graph (not inside Rebalance Event Log)
+    // and filter both the chart overlay and the log table below
+    expect(
+      within(logSection).queryByRole('group', { name: /filter rebalance events by strategy/i })
+    ).not.toBeInTheDocument();
+    const filterGroup = within(growthSection!).getByRole('group', {
       name: /filter rebalance events by strategy/i,
     });
     await user.click(within(filterGroup).getByRole('button', { name: /drift band ±3%/i }));
@@ -1621,11 +1625,14 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     ).toBeTruthy();
     expect(within(growthSection).queryByText(/gross exposure & leverage/i)).not.toBeInTheDocument();
 
-    // Vol Target and Risk Parity toggles are omitted from Rebalance Event Log's strategy filter row
+    // Vol Target and Risk Parity toggles are omitted from strategy filter pills on both graph and log
     const logSection = screen.getByRole('region', { name: /rebalance event log/i });
     expect(
       drawdownToggle.compareDocumentPosition(logSection) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+    expect(
+      within(growthSection).queryByRole('group', { name: /filter rebalance events by strategy/i })
+    ).not.toBeInTheDocument();
     expect(
       within(logSection).queryByRole('group', { name: /filter rebalance events by strategy/i })
     ).not.toBeInTheDocument();

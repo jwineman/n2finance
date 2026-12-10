@@ -556,6 +556,17 @@ export default function App() {
     [selectedRebalanceEvents]
   );
 
+  const chartStrategyFilterOptions = useMemo(() => {
+    if (!selectedRebalancePortfolio) return [];
+    return extractRebalanceStrategyOptions(
+      selectedRebalancePortfolio.rebalance_events,
+      selectedRebalancePortfolio.strategies
+    ).filter((opt) => {
+      const kind = classifyStrategyVisualKind(opt.strategy);
+      return kind !== 'vol_targeting' && kind !== 'risk_parity';
+    });
+  }, [selectedRebalancePortfolio]);
+
   const rebalanceChartMarkers: RebalanceChartMarkers = useMemo(() => {
     if (!selectedRebalancePortfolio) {
       return {
@@ -1112,6 +1123,20 @@ export default function App() {
                             dateRange={chartDateRange}
                             availableDateBounds={availableDateBounds}
                             onChangeDateRange={setChartDateRange}
+                            strategyFilter={
+                              selectedRebalancePortfolio && chartStrategyFilterOptions.length > 0
+                                ? {
+                                    options: chartStrategyFilterOptions,
+                                    totalEvents: selectedRebalancePortfolio.rebalance_events.length,
+                                    selected: activeRebalanceFilter.strategy,
+                                    onSelect: (strategy) =>
+                                      handleChangeRebalanceFilter({
+                                        ...activeRebalanceFilter,
+                                        strategy,
+                                      }),
+                                  }
+                                : undefined
+                            }
                             rebalanceMarkers={rebalanceChartMarkers}
                             onRemoveSelectedEvent={handleRemovePinnedRebalance}
                             onClearSelectedEvents={() => setPinnedRebalancesState(null)}

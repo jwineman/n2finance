@@ -371,4 +371,64 @@ describe('EquityChart screenshot camera button', () => {
     expect(onRemoveBenchmark).toHaveBeenCalledWith('VT');
     expect(onToggleSeries).not.toHaveBeenCalled();
   });
+
+  it('renders the strategy filter pills inside the growth graph and toggles strategy selection', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+
+    const { rerender } = render(
+      <EquityChart
+        data={makeView()}
+        hidden={{}}
+        onToggleSeries={vi.fn()}
+        scale="linear"
+        onChangeScale={vi.fn()}
+        showRebalances
+        onToggleRebalances={vi.fn()}
+        strategyFilter={{
+          options: [
+            { strategy: 'Drift Band ±3%', count: 4 },
+            { strategy: 'Trend 21/126d Weekly', count: 2 },
+          ],
+          totalEvents: 6,
+          selected: null,
+          onSelect,
+        }}
+      />
+    );
+
+    const filterGroup = screen.getByRole('group', { name: /filter rebalance events by strategy/i });
+    expect(within(filterGroup).getByRole('button', { name: /all \(6\)/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await user.click(within(filterGroup).getByRole('button', { name: /trend 21\/126d weekly \(2\)/i }));
+    expect(onSelect).toHaveBeenLastCalledWith('Trend 21/126d Weekly');
+
+    // Clicking the already-selected strategy pill clears it back to null
+    rerender(
+      <EquityChart
+        data={makeView()}
+        hidden={{}}
+        onToggleSeries={vi.fn()}
+        scale="linear"
+        onChangeScale={vi.fn()}
+        showRebalances
+        onToggleRebalances={vi.fn()}
+        strategyFilter={{
+          options: [
+            { strategy: 'Drift Band ±3%', count: 4 },
+            { strategy: 'Trend 21/126d Weekly', count: 2 },
+          ],
+          totalEvents: 6,
+          selected: 'Trend 21/126d Weekly',
+          onSelect,
+        }}
+      />
+    );
+    const activeBtn = within(filterGroup).getByRole('button', { name: /trend 21\/126d weekly \(2\)/i });
+    expect(activeBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(activeBtn);
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
 });
