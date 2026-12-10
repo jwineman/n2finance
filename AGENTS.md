@@ -30,7 +30,7 @@
 - **GitHub PR & CI/CD deploy workflow**: Never push feature work directly to `main` or deploy locally from `npm run deploy:cf` unless the user explicitly asks. For each feature or fix:
   1. Create a focused feature branch off `main`, commit changes with clear messages, and open a Pull Request against `main` via `/opt/homebrew/bin/gh pr create`.
   2. GitHub Actions (`.github/workflows/ci-deploy.yml`) runs the full gate on every PR (`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, Worker `wasm32-unknown-unknown` check, `cargo test --locked`, `npm --prefix frontend test`, and `npm --prefix frontend run build`) and automatically deploys to Cloudflare Workers (`npm run deploy:cf`) when merged to `main`.
-  3. Before opening a PR ready for merge, run the local pre-PR checks (`cargo fmt --all -- --check`, `cargo clippy --offline --all-targets -- -D warnings`, WASM check, `cargo test --offline`, `npm run test:frontend`, `npm run build:frontend`) so CI stays green.
+  3. Locally before opening or updating a PR, run only targeted tests for the changed area (plus `cargo fmt` when editing Rust); do **not** duplicate the full CI suite (`clippy`, WASM check, full `cargo test`, full frontend Vitest suite, `vite build`) locally — let GitHub Actions serve as the single full gate.
 - **Security audit suite**: Never run the Cloudflare / security audit suite automatically—only run it with explicit user permission (it is slow and token-heavy). Proactively ask the user whether they want to run it before merging/deploying when recent changes warrant a security review (e.g., Worker endpoints, upstream fetch/cache logic, input/URL parsing, or headers), and don't add it to deploy checklists automatically.
 
 ## Coding Style Preferences
