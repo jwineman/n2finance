@@ -15,7 +15,7 @@ use crate::portfolio::{
 use crate::strategy::{MarketContext, apply_strategies_recursive};
 use crate::tax;
 use chrono::NaiveDate;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Named output of [`compute_metrics`], pairing summary statistics with the daily drawdown series.
 #[derive(Debug, Clone)]
@@ -117,7 +117,7 @@ pub const MAX_PORTFOLIO_ALLOCATIONS: usize = 20;
 pub const MIN_INITIAL_CAPITAL: f64 = 1.0;
 pub const MAX_INITIAL_CAPITAL: f64 = 1e12;
 pub const MIN_REBALANCE_THRESHOLD_PCT: f64 = 0.1;
-pub const MAX_REBALANCE_EVENTS: usize = 500;
+pub const MAX_REBALANCE_EVENTS: usize = 1_500;
 pub const MAX_TELEMETRY_POINTS: usize = 600;
 /// Standard number of stock-market trading days in a calendar year, used to convert daily
 /// interest rates and daily volatility into annual numbers.
@@ -887,7 +887,7 @@ pub fn run_portfolio_backtest(
         vec![(common_dates[0].as_str(), req.initial_capital)];
 
     let mut rebalance_count = 0usize;
-    let mut rebalance_events = Vec::new();
+    let mut rebalance_events: VecDeque<RebalanceEvent> = VecDeque::new();
     let mut rebalanced_dates = HashSet::new();
     let collect_telemetry = spec.has_telemetry_strategy();
     let collect_ticker_trend = spec.has_trend_strategy();
@@ -999,11 +999,6 @@ pub fn run_portfolio_backtest(
         twr_values.push(twr_val);
 
         portfolio = if day_idx > 0 || plan.needs_rebalance() {
-            let weights_before = if rebalance_events.len() < MAX_REBALANCE_EVENTS {
-                Some(account.leaf_weights_pct(&day_prices, date)?)
-            } else {
-                None
-            };
             let triggers = if current_val > DOLLAR_EPSILON {
                 plan.rebalance_triggers()
             } else {
@@ -1011,13 +1006,23 @@ pub fn run_portfolio_backtest(
             };
             let next_account = plan.execute(&account, &day_prices, date)?;
             let trades = Account::diff_trades(&account, &next_account, &day_prices, date)?;
-            let mut event_trades = None;
             if !triggers.is_empty() && !trades.is_empty() {
                 rebalance_count += 1;
                 rebalanced_dates.insert(date.clone());
-                if weights_before.is_some() {
-                    event_trades = Some(trades.clone());
+                let before = account.leaf_weights_pct(&day_prices, date)?;
+                let after = next_account.leaf_weights_pct(&day_prices, date)?;
+                if rebalance_events.len() == MAX_REBALANCE_EVENTS {
+                    rebalance_events.pop_front();
                 }
+                rebalance_events.push_back(RebalanceEvent {
+                    date: date.clone(),
+                    portfolio_value: current_val,
+                    triggers,
+                    weights_before: before,
+                    weights_after: after,
+                    trades: trades.clone(),
+                    realized_gains: None,
+                });
             }
             if !trades.is_empty() {
                 let step_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
@@ -1026,20 +1031,7 @@ pub fn run_portfolio_backtest(
                         value: date.clone(),
                     }
                 })?;
-                // Move `trades` without cloning once the event log reaches `MAX_REBALANCE_EVENTS`.
                 daily_trades.push((date.clone(), step_date, trades));
-            }
-            if let (Some(before), Some(ev_trades)) = (weights_before, event_trades) {
-                let after = next_account.leaf_weights_pct(&day_prices, date)?;
-                rebalance_events.push(RebalanceEvent {
-                    date: date.clone(),
-                    portfolio_value: current_val,
-                    triggers,
-                    weights_before: before,
-                    weights_after: after,
-                    trades: ev_trades,
-                    realized_gains: None,
-                });
             }
             next_account
         } else {
@@ -1862,7 +1854,7 @@ mod tests {
     #[test]
     fn caps_serialized_rebalance_events_while_preserving_true_rebalance_count() {
         let start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
-        let days = 520;
+        let days = MAX_REBALANCE_EVENTS + 20;
         let mut a_bars = Vec::with_capacity(days);
         let mut b_bars = Vec::with_capacity(days);
         for i in 0..days {
@@ -1882,6 +1874,7 @@ mod tests {
                 adj_close: 100.0,
             });
         }
+        let expected_last_date = a_bars.last().unwrap().date.clone();
         let req = BacktestRequest {
             portfolio: flat_portfolio(&[("A", 50.0), ("B", 50.0)], Some(0.1)),
             initial_capital: 10_000.0,
@@ -1902,6 +1895,11 @@ mod tests {
         .unwrap();
         assert_eq!(resp.portfolio.rebalance_count, days - 1);
         assert_eq!(resp.portfolio.rebalance_events.len(), MAX_REBALANCE_EVENTS);
+        assert_eq!(
+            resp.portfolio.rebalance_events.last().unwrap().date,
+            expected_last_date,
+            "when capped, rebalance_events must retain the most recent events"
+        );
     }
 
     #[test]

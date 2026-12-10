@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RebalanceEvent, StrategyTelemetryPoint } from '../types';
 import {
+  buildTrendRegimeBands,
   classifyEventPin,
   classifyStrategyVisualKind,
   extractRebalanceStrategyOptions,
@@ -205,5 +206,59 @@ describe('rebalanceEvents helpers', () => {
     expect(
       classifyEventPin(evHalf, { strategy: null, tradeSide: 'sell', ticker: null }, telemetry)
     ).toEqual({ tone: 'red', outcomeLabel: 'Sell' });
+  });
+
+  it('builds contiguous green/yellow/red trend shading bands across visible dates for portfolio or ticker', () => {
+    const telemetry: StrategyTelemetryPoint[] = [
+      {
+        date: '2024-01-02',
+        gross_exposure_pct: 100,
+        trend_exposure: 1.0,
+        ticker_trend_exposure: { VT: 1.0, IBIT: 1.0 },
+        weights: { VT: 60, IBIT: 40 },
+      },
+      {
+        date: '2024-01-04',
+        gross_exposure_pct: 50,
+        trend_exposure: 0.5,
+        ticker_trend_exposure: { VT: 1.0, IBIT: 0.0 },
+        weights: { VT: 50, CASH: 50 },
+      },
+      {
+        date: '2024-01-08',
+        gross_exposure_pct: 0,
+        trend_exposure: 0.0,
+        ticker_trend_exposure: { VT: 0.0, IBIT: 0.0 },
+        weights: { CASH: 100 },
+      },
+    ];
+    const visibleDates = ['2024-01-02', '2024-01-03', '2024-01-04', '2024-01-05', '2024-01-08'];
+
+    const portfolioBands = buildTrendRegimeBands(telemetry, visibleDates, null);
+    expect(portfolioBands.bands).toEqual([
+      { startDate: '2024-01-02', endDate: '2024-01-04', regime: 'full', days: 2 },
+      { startDate: '2024-01-04', endDate: '2024-01-08', regime: 'half', days: 2 },
+      { startDate: '2024-01-08', endDate: '2024-01-08', regime: 'cash', days: 1 },
+    ]);
+    expect(portfolioBands.fullPct).toBe(40);
+    expect(portfolioBands.halfPct).toBe(40);
+    expect(portfolioBands.cashPct).toBe(20);
+
+    // Per-ticker shading uses IBIT's exact exposure (full on Jan 2-3, cash from Jan 4 onward)
+    const ibitBands = buildTrendRegimeBands(telemetry, visibleDates, 'IBIT');
+    expect(ibitBands.bands).toEqual([
+      { startDate: '2024-01-02', endDate: '2024-01-04', regime: 'full', days: 2 },
+      { startDate: '2024-01-04', endDate: '2024-01-08', regime: 'cash', days: 3 },
+    ]);
+    expect(ibitBands.fullPct).toBe(40);
+    expect(ibitBands.halfPct).toBe(0);
+    expect(ibitBands.cashPct).toBe(60);
+
+    // Zoomed-in window starting mid-regime inherits the latest prior telemetry snapshot
+    const zoomed = buildTrendRegimeBands(telemetry, ['2024-01-05', '2024-01-08'], null);
+    expect(zoomed.bands).toEqual([
+      { startDate: '2024-01-05', endDate: '2024-01-08', regime: 'half', days: 1 },
+      { startDate: '2024-01-08', endDate: '2024-01-08', regime: 'cash', days: 1 },
+    ]);
   });
 });

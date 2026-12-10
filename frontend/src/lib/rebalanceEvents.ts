@@ -29,6 +29,26 @@ export const EVENT_PIN_HEX: Readonly<Record<EventPinTone, string>> = {
   sky: '#38bdf8',
 };
 
+export const TREND_REGIME_HEX: Readonly<Record<TrendRegime, string>> = {
+  full: '#10b981',
+  half: '#eab308',
+  cash: '#f43f5e',
+};
+
+export interface TrendRegimeBand {
+  readonly startDate: string;
+  readonly endDate: string;
+  readonly regime: TrendRegime;
+  readonly days: number;
+}
+
+export interface TrendRegimeSummary {
+  readonly bands: readonly TrendRegimeBand[];
+  readonly fullPct: number;
+  readonly halfPct: number;
+  readonly cashPct: number;
+}
+
 export interface RebalanceEventFilter {
   readonly strategy: string | null;
   readonly tradeSide: TradeSideFilter;
@@ -203,6 +223,71 @@ export function classifyTrendRegime(exposure: number): TrendRegime {
   if (exposure >= 0.85) return 'full';
   if (exposure <= 0.15) return 'cash';
   return 'half';
+}
+
+/**
+ * Builds contiguous green/yellow/red trend allocation bands spanning `visibleDates` from
+ * chronologically ordered `telemetry` snapshots (portfolio-wide or per-ticker when `ticker` is set).
+ *
+ * Each band's `endDate` connects seamlessly to the next band's `startDate` so Recharts
+ * `<ReferenceArea>` renders gap-free background shading at any zoom level.
+ */
+export function buildTrendRegimeBands(
+  telemetry: readonly StrategyTelemetryPoint[],
+  visibleDates: readonly string[],
+  ticker: string | null = null
+): TrendRegimeSummary {
+  if (telemetry.length === 0 || visibleDates.length === 0) {
+    return { bands: [], fullPct: 0, halfPct: 0, cashPct: 0 };
+  }
+
+  const rawBands: { startDate: string; endDate: string; regime: TrendRegime; days: number }[] = [];
+  let tIdx = 0;
+  let fullDays = 0;
+  let halfDays = 0;
+  let cashDays = 0;
+
+  for (const date of visibleDates) {
+    while (tIdx + 1 < telemetry.length && telemetry[tIdx + 1].date <= date) {
+      tIdx += 1;
+    }
+    const pt = telemetry[tIdx];
+    if (pt.date > date) continue;
+
+    const exposure =
+      ticker && pt.ticker_trend_exposure && pt.ticker_trend_exposure[ticker] !== undefined
+        ? pt.ticker_trend_exposure[ticker]
+        : pt.trend_exposure;
+    const regime = classifyTrendRegime(exposure);
+
+    if (regime === 'full') fullDays += 1;
+    else if (regime === 'half') halfDays += 1;
+    else cashDays += 1;
+
+    const prev = rawBands[rawBands.length - 1];
+    if (prev && prev.regime === regime) {
+      prev.endDate = date;
+      prev.days += 1;
+    } else {
+      if (prev) {
+        // Connect adjacent bands cleanly at the transition date so there is no unshaded gap.
+        prev.endDate = date;
+      }
+      rawBands.push({ startDate: date, endDate: date, regime, days: 1 });
+    }
+  }
+
+  const totalDays = fullDays + halfDays + cashDays;
+  if (totalDays === 0) {
+    return { bands: [], fullPct: 0, halfPct: 0, cashPct: 0 };
+  }
+
+  return {
+    bands: rawBands,
+    fullPct: Math.round((fullDays / totalDays) * 100),
+    halfPct: Math.round((halfDays / totalDays) * 100),
+    cashPct: Math.round((cashDays / totalDays) * 100),
+  };
 }
 
 /** Looks up the telemetry snapshot effective on `date` (exact match or latest snapshot `<= date`). */
