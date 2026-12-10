@@ -675,7 +675,20 @@ describe('strategyStore', () => {
     expect(imported.portfolio.slices).toHaveLength(2);
   });
 
-  it('validates, keys, and formats Dividend Reinvestment (DRIP) strategies deterministically', () => {
+  it('validates, keys, and formats Dividend Reinvestment (Water-Fill and DRIP) strategies deterministically', () => {
+    const waterFill: Strategy = {
+      kind: 'dividend_reinvestment',
+      name: 'Custom Ignored',
+      mode: 'water_fill',
+    };
+    expect(isValidStrategy(waterFill)).toBe(true);
+    expect(strategyKey(waterFill)).toBe('dividend_reinvestment:water_fill');
+    expect(formatStrategyName(waterFill)).toBe('Dividend Reinvestment (Water-Fill)');
+    expect(formatStrategySummary(waterFill)).toMatch(/water-fill underweight slices/i);
+    expect(formatPortfolioDisplayName('Slow & Steady', [waterFill])).toBe(
+      'Slow & Steady Div Water-Fill'
+    );
+
     const drip: Strategy = {
       kind: 'dividend_reinvestment',
       name: 'Custom Ignored',

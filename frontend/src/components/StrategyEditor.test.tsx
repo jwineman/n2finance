@@ -215,33 +215,49 @@ describe('StrategyEditor deterministic strategy names', () => {
     expect(screen.getByText(/fast lookback must be positive/i)).toBeInTheDocument();
   });
 
-  it('creates a Dividend Reinvestment (DRIP) strategy and disables saving when already saved', async () => {
+  it('toggles between Water-Fill (Default) and DRIP dividend strategies and disables duplicates independently', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
     const { rerender } = render(<StrategyEditor strategies={[]} onSaveStrategy={onSave} />);
 
     await user.selectOptions(screen.getByLabelText(/strategy type/i), 'dividend_reinvestment');
-    expect(screen.getByText('Dividend Reinvestment (DRIP)')).toBeInTheDocument();
-    expect(screen.getByText(/water-filled into underweight slices/i)).toBeInTheDocument();
+    expect(screen.getByText('Dividend Reinvestment (Water-Fill)')).toBeInTheDocument();
+    expect(screen.getByText(/water-fills cash dividends into underweight slices/i)).toBeInTheDocument();
 
     const saveBtn = screen.getByRole('button', { name: /save strategy/i });
     expect(saveBtn).toBeEnabled();
     await user.click(saveBtn);
     expect(onSave).toHaveBeenCalledWith({
       kind: 'dividend_reinvestment',
-      name: 'Dividend Reinvestment (DRIP)',
-      mode: 'drip',
+      name: 'Dividend Reinvestment (Water-Fill)',
+      mode: 'water_fill',
     });
 
+    // After saving Water-Fill, switching to DRIP should still allow saving DRIP
     rerender(
       <StrategyEditor
         strategies={[
-          { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
+          {
+            kind: 'dividend_reinvestment',
+            name: 'Dividend Reinvestment (Water-Fill)',
+            mode: 'water_fill',
+          },
         ]}
         onSaveStrategy={onSave}
       />
     );
     await user.selectOptions(screen.getByLabelText(/strategy type/i), 'dividend_reinvestment');
     expect(screen.getByRole('button', { name: /already saved/i })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /same equity \(drip\)/i }));
+    expect(screen.getByText('Dividend Reinvestment (DRIP)')).toBeInTheDocument();
+    const saveDripBtn = screen.getByRole('button', { name: /save strategy/i });
+    expect(saveDripBtn).toBeEnabled();
+    await user.click(saveDripBtn);
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'dividend_reinvestment',
+      name: 'Dividend Reinvestment (DRIP)',
+      mode: 'drip',
+    });
   });
 });
