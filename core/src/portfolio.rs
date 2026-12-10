@@ -20,10 +20,13 @@ pub const MAX_TOTAL_STRATEGIES: usize = 24;
 /// an entire recursive portfolio tree to bound per-day rolling covariance/volatility CPU cost.
 pub const MAX_VOL_STRATEGIES: usize = 6;
 
-/// Floating-point dust threshold (in USD) below which cash amounts, slice deltas, or portfolio
-/// values are treated as zero.
+/// "Close enough to zero" for dollar amounts ($0.000000001 — one billionth of a dollar).
+///
+/// Computers store decimals (`f64`) with tiny rounding leftovers (for example, `0.1 + 0.2 - 0.3`
+/// leaves `0.000000000000000055` instead of exact `0.0`). Checking `amount > DOLLAR_EPSILON`
+/// instead of `amount > 0.0` ignores that math dust so we never place fake $0.00 trades.
 const DOLLAR_EPSILON: f64 = 1e-9;
-/// Floating-point dust threshold (in shares) below which share counts or deltas are treated as zero.
+/// Same "close enough to zero" rounding-dust cutoff as [`DOLLAR_EPSILON`], but for share counts.
 const SHARE_EPSILON: f64 = 1e-12;
 
 /// Target of a slice inside a [`Portfolio`]: a leaf market ticker or a nested sub-portfolio.
