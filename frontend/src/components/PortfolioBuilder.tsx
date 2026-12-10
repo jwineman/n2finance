@@ -479,7 +479,7 @@ export function PortfolioBuilder({
                     <input
                       id="benchmark-ticker-input"
                       type="text"
-                      placeholder="VT"
+                      placeholder="None"
                       value={config.benchmarkTicker}
                       onChange={(e) =>
                         onChange({
