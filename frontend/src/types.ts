@@ -16,7 +16,7 @@ export interface Trade {
 export type CashFlowDirection = 'contribute' | 'withdraw';
 export type DcaFrequency = 'weekly' | 'biweekly' | 'monthly' | 'quarterly';
 export type RebalanceCadence = 'daily' | 'monthly' | 'quarterly' | 'yearly';
-export type DividendMode = 'drip';
+export type DividendPolicy = 'water_fill' | 'drip';
 
 export type RebalanceSchedule =
   | { mode: 'calendar'; cadence: RebalanceCadence }
@@ -66,7 +66,7 @@ export type Strategy =
   | {
       kind: 'dividend_reinvestment';
       name: string;
-      mode: DividendMode;
+      policy: DividendPolicy;
     };
 
 export type PortfolioSlice =

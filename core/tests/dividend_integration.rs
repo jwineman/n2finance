@@ -2,7 +2,7 @@ mod common;
 
 use backtester_core::models::RiskFreeRate;
 use backtester_core::portfolio::Portfolio;
-use backtester_core::strategy::{DividendMode, Strategy};
+use backtester_core::strategy::{DividendPolicy, Strategy};
 use common::{
     bars_from_prices, bars_with_dividends, market_data_from, portfolio_slice, run_bt, ticker_slice,
     trading_dates,
@@ -39,7 +39,7 @@ fn default_dividends_water_fill_underweight_slices_and_differ_from_drip_on_rebou
         slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
         strategies: vec![Strategy::DividendReinvestment {
             name: "Dividend Reinvestment (DRIP)".to_string(),
-            mode: DividendMode::Drip,
+            policy: DividendPolicy::Drip,
         }],
     };
 
@@ -113,7 +113,7 @@ fn dividend_water_fill_heals_drift_and_avoids_taxable_drift_rebalance() {
                 drift,
                 Strategy::DividendReinvestment {
                     name: "Dividend Reinvestment (DRIP)".to_string(),
-                    mode: DividendMode::Drip,
+                    policy: DividendPolicy::Drip,
                 },
             ],
         },
@@ -167,7 +167,7 @@ fn dividend_reinvestment_creates_new_cost_basis_tax_lots_and_prevents_double_tax
                 },
                 Strategy::DividendReinvestment {
                     name: "Dividend Reinvestment (DRIP)".to_string(),
-                    mode: DividendMode::Drip,
+                    policy: DividendPolicy::Drip,
                 },
             ],
         },
@@ -218,7 +218,7 @@ fn dividend_reinvestment_creates_new_cost_basis_tax_lots_and_prevents_double_tax
                 },
                 Strategy::DividendReinvestment {
                     name: "Dividend Reinvestment (DRIP)".to_string(),
-                    mode: DividendMode::Drip,
+                    policy: DividendPolicy::Drip,
                 },
             ],
         },
@@ -272,7 +272,7 @@ fn nested_portfolio_supports_default_water_fill_and_scoped_or_root_drip() {
         slices: vec![ticker_slice("DIVP", 100.0)],
         strategies: vec![Strategy::DividendReinvestment {
             name: "Dividend Reinvestment (DRIP)".to_string(),
-            mode: DividendMode::Drip,
+            policy: DividendPolicy::Drip,
         }],
     };
 
@@ -311,7 +311,7 @@ fn nested_portfolio_supports_default_water_fill_and_scoped_or_root_drip() {
             ],
             strategies: vec![Strategy::DividendReinvestment {
                 name: "Dividend Reinvestment (DRIP)".to_string(),
-                mode: DividendMode::Drip,
+                policy: DividendPolicy::Drip,
             }],
         },
         &md,
@@ -333,5 +333,86 @@ fn nested_portfolio_supports_default_water_fill_and_scoped_or_root_drip() {
         (nested_root_drip.portfolio.metrics.final_value - 11_000.0).abs() < 1e-4,
         "nested root DRIP should apply recursively ($11,000), got {}",
         nested_root_drip.portfolio.metrics.final_value
+    );
+}
+
+#[test]
+fn explicit_water_fill_strategy_matches_default_dividend_behavior_and_overrides_parent_drip() {
+    let dates = trading_dates("2024-01-02", 5);
+    let divp_bars = bars_with_dividends(&dates, &[100.0, 100.0, 100.0, 100.0, 100.0], &[(2, 0.10)]);
+    let grow_bars = bars_from_prices(&dates, &[100.0, 80.0, 80.0, 120.0, 120.0]);
+    let md = market_data_from(vec![("DIVP", divp_bars), ("GROW", grow_bars)]);
+
+    // 1. Explicit WaterFill at root must be bit-for-bit equivalent to default (no dividend strategy).
+    let implicit_default = run_bt(
+        Portfolio {
+            name: "Implicit Default".to_string(),
+            slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
+            strategies: vec![],
+        },
+        &md,
+        10_000.0,
+        RiskFreeRate::Fixed { rate_pct: 0.0 },
+    );
+    let explicit_wf = run_bt(
+        Portfolio {
+            name: "Explicit WaterFill".to_string(),
+            slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
+            strategies: vec![Strategy::DividendReinvestment {
+                name: "Dividend Reinvestment (Water-Fill)".to_string(),
+                policy: DividendPolicy::WaterFill,
+            }],
+        },
+        &md,
+        10_000.0,
+        RiskFreeRate::Fixed { rate_pct: 0.0 },
+    );
+    assert!(
+        (explicit_wf.portfolio.metrics.final_value
+            - implicit_default.portfolio.metrics.final_value)
+            .abs()
+            < 1e-9,
+        "explicit WaterFill ({}) must match implicit default ({})",
+        explicit_wf.portfolio.metrics.final_value,
+        implicit_default.portfolio.metrics.final_value
+    );
+
+    // 2. Nested child with explicit WaterFill overrides a DRIP parent:
+    //    - Parent ($10,000, DRIP): 50% Sleeve (50/50 DIVP + GROW, explicit WaterFill) + 50% DIVP (inherits DRIP)
+    //    - Outer DIVP ($5,000): DRIPs its $500 dividend into DIVP -> stays $5,000
+    //    - Inner Sleeve ($5,000): $2,500 DIVP + $2,500 GROW; GROW drops to $2,000 on day 2,
+    //      inner DIVP pays $250 dividend which water-fills inner GROW (+3.125 sh @ $80 -> +$375 @ $120).
+    //      Inner final = $2,500 (DIVP) + $3,000 (initial GROW) + $375 (reinvested GROW) = $5,875?
+    //      Wait: inner DIVP post-div is $2,250, inner GROW is $3,000 + $375 = $3,375 -> inner = $5,625.
+    //      Total = $5,000 (outer DRIP DIVP) + $5,625 (inner WaterFill sleeve) = $10,625.
+    //      (If parent DRIP had not been overridden, inner would be $5,500 -> total $10,500.)
+    let child_wf_sleeve = Portfolio {
+        name: "WaterFill Sleeve".to_string(),
+        slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
+        strategies: vec![Strategy::DividendReinvestment {
+            name: "Dividend Reinvestment (Water-Fill)".to_string(),
+            policy: DividendPolicy::WaterFill,
+        }],
+    };
+    let parent_drip_child_wf = run_bt(
+        Portfolio {
+            name: "Parent DRIP + Child WaterFill".to_string(),
+            slices: vec![
+                portfolio_slice(child_wf_sleeve, 50.0),
+                ticker_slice("DIVP", 50.0),
+            ],
+            strategies: vec![Strategy::DividendReinvestment {
+                name: "Dividend Reinvestment (DRIP)".to_string(),
+                policy: DividendPolicy::Drip,
+            }],
+        },
+        &md,
+        10_000.0,
+        RiskFreeRate::Fixed { rate_pct: 0.0 },
+    );
+    assert!(
+        (parent_drip_child_wf.portfolio.metrics.final_value - 10_625.0).abs() < 1e-4,
+        "child explicit WaterFill should override parent DRIP within its sleeve ($10,625), got {}",
+        parent_drip_child_wf.portfolio.metrics.final_value
     );
 }

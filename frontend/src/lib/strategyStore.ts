@@ -154,7 +154,8 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
   }
 
   if (c.kind === 'dividend_reinvestment') {
-    return c.mode === 'drip';
+    const policy = c.policy ?? c.mode;
+    return policy === 'water_fill' || policy === 'drip';
   }
 
   return false;
@@ -188,7 +189,7 @@ export function strategyKey(strategy: Strategy): string {
     case 'dca':
       return `dca:${norm.direction}:${norm.amount}:${norm.frequency}`;
     case 'dividend_reinvestment':
-      return `dividend_reinvestment:${norm.mode}`;
+      return `dividend_reinvestment:${norm.policy}`;
   }
 }
 
@@ -310,7 +311,9 @@ export function formatStrategyName(strategy: Strategy): string {
       return `DCA ${sign}$${formattedAmt} ${capitalizeWord(strategy.frequency)}`;
     }
     case 'dividend_reinvestment':
-      return 'Dividend Reinvestment (DRIP)';
+      return strategy.policy === 'water_fill'
+        ? 'Dividend Reinvestment (Water-Fill)'
+        : 'Dividend Reinvestment (DRIP)';
   }
 }
 
@@ -341,6 +344,19 @@ export function normalizeStrategy(strategy: Strategy): Strategy {
               start_date: schedule.start_date.trim(),
               interval_days: schedule.interval_days,
             },
+    };
+    return {
+      ...cleaned,
+      name: formatStrategyName(cleaned).slice(0, 48),
+    };
+  }
+  if (strategy.kind === 'dividend_reinvestment') {
+    const raw = strategy as unknown as { policy?: unknown; mode?: unknown };
+    const policy = raw.policy === 'drip' || raw.mode === 'drip' ? 'drip' : 'water_fill';
+    const cleaned: Strategy = {
+      kind: 'dividend_reinvestment',
+      name: '',
+      policy,
     };
     return {
       ...cleaned,
@@ -577,7 +593,9 @@ export function formatStrategySummary(strategy: Strategy): string {
     return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · max ${strategy.max_leverage}x${breadth}`;
   }
   if (strategy.kind === 'dividend_reinvestment') {
-    return 'Dividends · Reinvest in same equity (DRIP)';
+    return strategy.policy === 'water_fill'
+      ? 'Dividends · Water-fill underweight slices (Default)'
+      : 'Dividends · Reinvest in same equity (DRIP)';
   }
   const sign = strategy.direction === 'contribute' ? '+' : '-';
   const formattedAmt = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
@@ -632,7 +650,7 @@ export function formatShortStrategyTag(strategy: Strategy): string {
     return `Trend ${strategy.fast_lookback_days}/${strategy.slow_lookback_days}${dest}`;
   }
   if (strategy.kind === 'dividend_reinvestment') {
-    return 'DRIP';
+    return strategy.policy === 'water_fill' ? 'Div Water-Fill' : 'DRIP';
   }
   const lev = strategy.max_leverage !== 1 ? ` ${strategy.max_leverage}x` : '';
   return `${strategy.target_vol_pct}% vol${lev}`;
