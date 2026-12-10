@@ -611,7 +611,7 @@ describe('buildChartSearchParams', () => {
         ],
       },
       overlay_strategies: [
-        { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
+        { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', policy: 'drip' },
       ],
       initial_capital: 10000,
       risk_free_rate: { kind: 'historical' },
@@ -624,7 +624,7 @@ describe('buildChartSearchParams', () => {
     const parsed = parseChartUrlState(`?${params.toString()}`);
     expect(parsed.portfolios).toHaveLength(1);
     expect(parsed.portfolios[0].overlay_strategies).toEqual([
-      { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', mode: 'drip' },
+      { kind: 'dividend_reinvestment', name: 'Dividend Reinvestment (DRIP)', policy: 'drip' },
     ]);
 
     const wfBt: Backtest = {
@@ -633,7 +633,7 @@ describe('buildChartSearchParams', () => {
         {
           kind: 'dividend_reinvestment',
           name: 'Dividend Reinvestment (Water-Fill)',
-          mode: 'water_fill',
+          policy: 'water_fill',
         },
       ],
     };
@@ -645,7 +645,7 @@ describe('buildChartSearchParams', () => {
       {
         kind: 'dividend_reinvestment',
         name: 'Dividend Reinvestment (Water-Fill)',
-        mode: 'water_fill',
+        policy: 'water_fill',
       },
     ]);
   });

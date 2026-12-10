@@ -230,7 +230,7 @@ describe('StrategyEditor deterministic strategy names', () => {
     expect(onSave).toHaveBeenCalledWith({
       kind: 'dividend_reinvestment',
       name: 'Dividend Reinvestment (Water-Fill)',
-      mode: 'water_fill',
+      policy: 'water_fill',
     });
 
     // After saving Water-Fill, switching to DRIP should still allow saving DRIP
@@ -240,7 +240,7 @@ describe('StrategyEditor deterministic strategy names', () => {
           {
             kind: 'dividend_reinvestment',
             name: 'Dividend Reinvestment (Water-Fill)',
-            mode: 'water_fill',
+            policy: 'water_fill',
           },
         ]}
         onSaveStrategy={onSave}
@@ -257,7 +257,7 @@ describe('StrategyEditor deterministic strategy names', () => {
     expect(onSave).toHaveBeenLastCalledWith({
       kind: 'dividend_reinvestment',
       name: 'Dividend Reinvestment (DRIP)',
-      mode: 'drip',
+      policy: 'drip',
     });
   });
 });

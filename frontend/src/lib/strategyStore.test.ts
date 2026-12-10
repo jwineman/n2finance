@@ -679,7 +679,7 @@ describe('strategyStore', () => {
     const waterFill: Strategy = {
       kind: 'dividend_reinvestment',
       name: 'Custom Ignored',
-      mode: 'water_fill',
+      policy: 'water_fill',
     };
     expect(isValidStrategy(waterFill)).toBe(true);
     expect(strategyKey(waterFill)).toBe('dividend_reinvestment:water_fill');
@@ -692,7 +692,7 @@ describe('strategyStore', () => {
     const drip: Strategy = {
       kind: 'dividend_reinvestment',
       name: 'Custom Ignored',
-      mode: 'drip',
+      policy: 'drip',
     };
     expect(isValidStrategy(drip)).toBe(true);
     expect(strategyKey(drip)).toBe('dividend_reinvestment:drip');

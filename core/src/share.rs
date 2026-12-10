@@ -264,9 +264,9 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
                 format!("{vol} vol")
             }
         }
-        Strategy::DividendReinvestment { mode, .. } => match mode {
-            crate::strategy::DividendMode::WaterFill => "Div Water-Fill".to_string(),
-            crate::strategy::DividendMode::Drip => "DRIP".to_string(),
+        Strategy::DividendReinvestment { policy, .. } => match policy {
+            crate::strategy::DividendPolicy::WaterFill => "Div Water-Fill".to_string(),
+            crate::strategy::DividendPolicy::Drip => "DRIP".to_string(),
         },
     }
 }
