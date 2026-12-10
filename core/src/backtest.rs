@@ -9,7 +9,9 @@ use crate::models::{
     BenchmarkResult, BenchmarksResponse, DailyBar, DcaSummary, PerformanceMetrics, PortfolioResult,
     RebalanceEvent, RiskFreeRate, StrategyTelemetryPoint,
 };
-use crate::portfolio::{Account, Portfolio, Trade};
+use crate::portfolio::{
+    Account, DOLLAR_EPSILON, Portfolio, REPORTABLE_DOLLAR_EPSILON, Trade, ZERO_DENOMINATOR_EPSILON,
+};
 use crate::strategy::{MarketContext, apply_strategies_recursive};
 use crate::tax;
 use chrono::NaiveDate;
@@ -117,7 +119,23 @@ pub const MAX_INITIAL_CAPITAL: f64 = 1e12;
 pub const MIN_REBALANCE_THRESHOLD_PCT: f64 = 0.1;
 pub const MAX_REBALANCE_EVENTS: usize = 500;
 pub const MAX_TELEMETRY_POINTS: usize = 600;
+/// Standard number of stock-market trading days in a calendar year, used to convert daily
+/// interest rates and daily volatility into annual numbers.
+pub(crate) const TRADING_DAYS_PER_YEAR: f64 = 252.0;
+/// Minimum daily dividend yield (0.001%, or 1 part in 100,000) required to count as a real payout.
+///
+/// Yahoo Finance's rounded daily prices occasionally wiggle by tiny fractions; ignoring anything
+/// below this cutoff prevents fake micro-dividends on normal non-dividend days.
 const MIN_DAILY_DIVIDEND_YIELD: f64 = 1e-5;
+/// Smallest change in trend exposure (0.0001%) that counts as a real shift when compressing
+/// telemetry points for the chart.
+const TELEMETRY_CHANGE_EPSILON: f64 = 1e-6;
+/// Relative dollar accuracy target (0.00001% of ending value) for the XIRR return solver —
+/// once our guessed return matches the ending portfolio value this closely, we stop searching.
+const XIRR_RELATIVE_TOLERANCE: f64 = 1e-7;
+/// Smallest bracket width (0.00000001% annualized return) for the XIRR solver — once the low
+/// and high guesses are this close together, we have pinned down the exact return.
+const XIRR_BRACKET_EPSILON: f64 = 1e-10;
 
 /// Derives sparse daily ex-dividend yields (`date -> fractional yield`) from Yahoo Finance's
 /// split-adjusted `close` and split+dividend-adjusted `adj_close`.
@@ -312,12 +330,12 @@ pub fn compute_metrics_with_rf(
     let mut best_day = f64::NEG_INFINITY;
     let mut worst_day = f64::INFINITY;
     for (idx, w) in values.windows(2).enumerate() {
-        let r = if w[0] > 1e-12 {
+        let r = if w[0] > ZERO_DENOMINATOR_EPSILON {
             (w[1] / w[0]) - 1.0
         } else {
             0.0
         };
-        let rf_daily = (daily_rf_pcts[idx] / 100.0) / 252.0;
+        let rf_daily = (daily_rf_pcts[idx] / 100.0) / TRADING_DAYS_PER_YEAR;
         if r > best_day {
             best_day = r;
         }
@@ -340,7 +358,7 @@ pub fn compute_metrics_with_rf(
         0.0
     };
     let daily_std = variance.sqrt();
-    let annualized_volatility = daily_std * 252.0_f64.sqrt();
+    let annualized_volatility = daily_std * TRADING_DAYS_PER_YEAR.sqrt();
 
     let mean_excess = excess_returns.iter().sum::<f64>() / n;
     let excess_variance = if excess_returns.len() > 1 {
@@ -353,8 +371,8 @@ pub fn compute_metrics_with_rf(
         0.0
     };
     let excess_std = excess_variance.sqrt();
-    let sharpe_ratio = if excess_std > 1e-12 {
-        (mean_excess / excess_std) * 252.0_f64.sqrt()
+    let sharpe_ratio = if excess_std > ZERO_DENOMINATOR_EPSILON {
+        (mean_excess / excess_std) * TRADING_DAYS_PER_YEAR.sqrt()
     } else {
         0.0
     };
@@ -362,7 +380,7 @@ pub fn compute_metrics_with_rf(
     // Drawdowns
     let mut peak_val = start_val;
     let mut peak_date = start_date.as_str();
-    let mut max_dd = 0.0_f64;
+    let mut max_dd = 0.0;
     let mut max_dd_peak_date = start_date.as_str();
     let mut max_dd_trough_date = start_date.as_str();
     let mut drawdowns = Vec::with_capacity(values.len());
@@ -406,7 +424,7 @@ fn compute_drawdown_series(dates: &[String], values: &[f64]) -> (Vec<f64>, f64, 
     };
     let mut peak_val = start_val.max(0.0);
     let mut peak_date = first_date.as_str();
-    let mut max_dd = 0.0_f64;
+    let mut max_dd = 0.0;
     let mut max_dd_peak_date = first_date.as_str();
     let mut max_dd_trough_date = first_date.as_str();
     let mut drawdowns = Vec::with_capacity(values.len());
@@ -416,7 +434,7 @@ fn compute_drawdown_series(dates: &[String], values: &[f64]) -> (Vec<f64>, f64, 
             peak_val = val;
             peak_date = date.as_str();
         }
-        let dd = if peak_val > 1e-12 {
+        let dd = if peak_val > ZERO_DENOMINATOR_EPSILON {
             (val / peak_val) - 1.0
         } else {
             0.0
@@ -450,7 +468,7 @@ pub fn compute_xirr(cashflows: &[(&str, f64)], end_date: &str, ending_value: f64
     let d_end = NaiveDate::parse_from_str(end_date, "%Y-%m-%d").ok()?;
     let mut terms: Vec<(f64, f64)> = Vec::with_capacity(cashflows.len());
     for &(date_str, flow) in cashflows {
-        if !flow.is_finite() || flow.abs() <= 1e-12 {
+        if !flow.is_finite() || flow.abs() <= DOLLAR_EPSILON {
             continue;
         }
         let d = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()?;
@@ -483,12 +501,12 @@ pub fn compute_xirr(cashflows: &[(&str, f64)], end_date: &str, ending_value: f64
     let mut bracket: Option<(f64, f64, f64, f64)> = None;
     let mut prev_r = GRID[0];
     let (mut prev_f, _) = eval(prev_r);
-    if prev_f.abs() <= 1e-9 {
+    if prev_f.abs() <= DOLLAR_EPSILON {
         return Some(prev_r);
     }
     for &r in &GRID[1..] {
         let (f, _) = eval(r);
-        if f.abs() <= 1e-9 {
+        if f.abs() <= DOLLAR_EPSILON {
             return Some(r);
         }
         if prev_f.is_finite() && f.is_finite() && prev_f.signum() != f.signum() {
@@ -501,7 +519,7 @@ pub fn compute_xirr(cashflows: &[(&str, f64)], end_date: &str, ending_value: f64
 
     let (mut lo, mut hi, mut f_lo, _f_hi) = bracket?;
     let mut r = 0.5 * (lo + hi);
-    let tol = 1e-7 * ending_value.max(1.0);
+    let tol = XIRR_RELATIVE_TOLERANCE * ending_value.max(1.0);
 
     for _ in 0..80 {
         let (f, df) = eval(r);
@@ -509,7 +527,7 @@ pub fn compute_xirr(cashflows: &[(&str, f64)], end_date: &str, ending_value: f64
             r = 0.5 * (lo + hi);
             continue;
         }
-        if f.abs() <= tol || (hi - lo) <= 1e-10 {
+        if f.abs() <= tol || (hi - lo) <= XIRR_BRACKET_EPSILON {
             return Some(r);
         }
         if f.signum() == f_lo.signum() {
@@ -519,7 +537,7 @@ pub fn compute_xirr(cashflows: &[(&str, f64)], end_date: &str, ending_value: f64
             hi = r;
         }
 
-        let newton = if df.is_finite() && df.abs() > 1e-12 {
+        let newton = if df.is_finite() && df.abs() > ZERO_DENOMINATOR_EPSILON {
             let cand = r - f / df;
             if cand > lo && cand < hi {
                 Some(cand)
@@ -542,7 +560,10 @@ pub fn compute_xirr(cashflows: &[(&str, f64)], end_date: &str, ending_value: f64
 /// lockstep with timing alpha (`xirr - twr_cagr`) without penalizing late-window compounding.
 #[must_use]
 fn compute_xirr_adjusted_sharpe(twr: &PerformanceMetrics, xirr: f64) -> f64 {
-    if twr.annualized_volatility > 1e-12 && xirr.is_finite() && twr.cagr.is_finite() {
+    if twr.annualized_volatility > ZERO_DENOMINATOR_EPSILON
+        && xirr.is_finite()
+        && twr.cagr.is_finite()
+    {
         twr.sharpe_ratio + (xirr - twr.cagr) / twr.annualized_volatility
     } else {
         twr.sharpe_ratio
@@ -791,7 +812,7 @@ pub fn run_portfolio_backtest(
             BacktestError::InsufficientData(format!("No price data loaded for '{ticker}'"))
         })?;
         let div_map = ticker_div_yields.get(ticker.as_str());
-        let mut ex_div_factor = 1.0_f64;
+        let mut ex_div_factor = 1.0;
         for (idx, date) in all_dates.iter().enumerate() {
             if idx < sim_start_idx {
                 vec.push(map.get(date.as_str()).copied().unwrap_or(f64::NAN));
@@ -859,8 +880,8 @@ pub fn run_portfolio_backtest(
     let mut net_invested_series: Vec<f64> = Vec::with_capacity(common_dates.len());
     let mut cash_flow_by_date: HashMap<String, f64> = HashMap::new();
 
-    let mut total_contributed = 0.0_f64;
-    let mut total_withdrawn = 0.0_f64;
+    let mut total_contributed = 0.0;
+    let mut total_withdrawn = 0.0;
     let mut running_net_invested = req.initial_capital;
     let mut dated_cashflows: Vec<(&str, f64)> =
         vec![(common_dates[0].as_str(), req.initial_capital)];
@@ -888,7 +909,7 @@ pub fn run_portfolio_backtest(
             let prev_prices = day_prices_at(full_idx - 1);
             let prev_date = &common_dates[day_idx - 1];
             let prev_equity = portfolio.total_value(&prev_prices, prev_date)?;
-            if prev_equity > 1e-9 {
+            if prev_equity > DOLLAR_EPSILON {
                 portfolio
                     .leaf_shares()
                     .iter()
@@ -909,7 +930,7 @@ pub fn run_portfolio_backtest(
 
         if day_idx > 0 {
             let overnight_rf_pct = daily_rf_pcts[day_idx - 1];
-            let daily_rf = (overnight_rf_pct / 100.0) / 252.0;
+            let daily_rf = (overnight_rf_pct / 100.0) / TRADING_DAYS_PER_YEAR;
             portfolio = portfolio.accrue_cash(daily_rf);
 
             let day_div_yields: BTreeMap<String, f64> = ticker_div_yields
@@ -967,7 +988,7 @@ pub fn run_portfolio_backtest(
         } else {
             let prev_dollar = dollar_values[day_idx - 1];
             let prev_twr = twr_values[day_idx - 1];
-            if prev_dollar > 1e-9 {
+            if prev_dollar > DOLLAR_EPSILON {
                 let pre_flow_val = (current_val - cash_flow).max(0.0);
                 let daily_ret = (pre_flow_val / prev_dollar) - 1.0;
                 (prev_twr * (1.0 + daily_ret)).max(0.0)
@@ -983,7 +1004,7 @@ pub fn run_portfolio_backtest(
             } else {
                 None
             };
-            let triggers = if current_val > 1e-9 {
+            let triggers = if current_val > DOLLAR_EPSILON {
                 plan.rebalance_triggers()
             } else {
                 Vec::new()
@@ -1090,9 +1111,9 @@ pub fn run_portfolio_backtest(
         let xirr =
             compute_xirr(&dated_cashflows, &actual_end, ending_value).unwrap_or(port_metrics.cagr);
         let total_invested = req.initial_capital + total_contributed;
-        let total_return = if running_net_invested > 1e-6 {
+        let total_return = if running_net_invested > REPORTABLE_DOLLAR_EPSILON {
             dollar_gain / running_net_invested
-        } else if total_invested > 1e-6 {
+        } else if total_invested > REPORTABLE_DOLLAR_EPSILON {
             dollar_gain / total_invested
         } else {
             0.0
@@ -1397,7 +1418,8 @@ fn compact_strategy_telemetry(
     for i in 1..n {
         let prev = &points[i - 1];
         let cur = &points[i];
-        let trend_changed = (cur.trend_exposure - prev.trend_exposure).abs() > 1e-6
+        let trend_changed = (cur.trend_exposure - prev.trend_exposure).abs()
+            > TELEMETRY_CHANGE_EPSILON
             || cur.ticker_trend_exposure != prev.ticker_trend_exposure;
         if trend_changed {
             keep[i - 1] = true;
