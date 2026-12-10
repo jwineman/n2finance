@@ -33,7 +33,7 @@ import {
   formatRebalanceTriggersSummary,
   TREND_REGIME_HEX,
   type RebalanceChartMarkers,
-  type RebalanceStrategyOption,
+  type RebalanceStrategyFilterOption,
 } from '../lib/rebalanceEvents';
 import type { CommonBacktestView, DcaSummary, RebalanceEvent } from '../types';
 import { formatCurrency, formatPct, SERIES_COLORS } from '../utils';
@@ -46,7 +46,7 @@ export interface ChartDateRangeValue {
 }
 
 export interface ChartStrategyFilter {
-  options: readonly RebalanceStrategyOption[];
+  options: readonly RebalanceStrategyFilterOption[];
   totalEvents: number;
   selected: string | null;
   onSelect: (strategy: string | null) => void;
