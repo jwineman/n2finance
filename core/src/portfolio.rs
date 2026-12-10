@@ -788,30 +788,33 @@ impl Account {
         Ok((invested / total) * 100.0)
     }
 
-    /// Computes weighted portfolio-wide trend exposure (`0.0..=1.0`) and per-leaf-ticker
+    /// Computes equal-weighted portfolio-wide trend breadth (`0.0..=1.0`) and per-leaf-ticker
     /// effective trend exposure (`0.0..=1.0`) by propagating `exposure_scale` down the tree.
+    ///
+    /// Equal-weighting across eligible tickers matches Volatility Targeting's breadth signal and
+    /// prevents a high-Risk-Parity-weight low-volatility asset (such as `USFR`) from pinning the
+    /// portfolio trend reading at `1.0` while risky sleeves are out of the market.
     #[must_use]
     pub fn trend_exposure_summary(&self) -> (f64, BTreeMap<String, f64>) {
         let mut by_ticker: BTreeMap<String, (f64, f64)> = BTreeMap::new();
         self.accumulate_trend_exposure(1.0, 1.0, &mut by_ticker);
 
-        let mut total_weight = 0.0;
-        let mut weighted_exposure = 0.0;
         let mut per_ticker = BTreeMap::new();
+        let mut breadth_sum = 0.0;
 
         for (ticker, (w_sum, w_exp_sum)) in by_ticker {
             if w_sum > ZERO_DENOMINATOR_EPSILON {
                 let avg = (w_exp_sum / w_sum).clamp(0.0, 1.0);
-                per_ticker.insert(ticker, (avg * 10_000.0).round() / 10_000.0);
-                total_weight += w_sum;
-                weighted_exposure += w_exp_sum;
+                let rounded = (avg * 10_000.0).round() / 10_000.0;
+                per_ticker.insert(ticker, rounded);
+                breadth_sum += avg;
             }
         }
 
-        let portfolio_exposure = if total_weight > ZERO_DENOMINATOR_EPSILON {
-            (weighted_exposure / total_weight).clamp(0.0, 1.0)
-        } else {
+        let portfolio_exposure = if per_ticker.is_empty() {
             1.0
+        } else {
+            (breadth_sum / (per_ticker.len() as f64)).clamp(0.0, 1.0)
         };
         (
             (portfolio_exposure * 10_000.0).round() / 10_000.0,
@@ -1640,5 +1643,60 @@ mod tests {
             err.to_string().contains("volatility targeting"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn trend_exposure_summary_uses_equal_weighted_breadth_across_tickers() {
+        let acct = Account {
+            name: "Risk Parity + Trend".to_string(),
+            cash: 0.0,
+            cash_target_weight: 0.0,
+            strategies: vec![],
+            holdings: vec![
+                Holding {
+                    base_target_weight: 0.87,
+                    exposure_scale: 1.0,
+                    active_target_weight: 0.87,
+                    position: Position::Leaf {
+                        ticker: "USFR".to_string(),
+                        shares: 87.0,
+                    },
+                },
+                Holding {
+                    base_target_weight: 0.05,
+                    exposure_scale: 0.0,
+                    active_target_weight: 0.0,
+                    position: Position::Leaf {
+                        ticker: "VT".to_string(),
+                        shares: 0.0,
+                    },
+                },
+                Holding {
+                    base_target_weight: 0.05,
+                    exposure_scale: 0.5,
+                    active_target_weight: 0.025,
+                    position: Position::Leaf {
+                        ticker: "GLDM".to_string(),
+                        shares: 0.25,
+                    },
+                },
+                Holding {
+                    base_target_weight: 0.03,
+                    exposure_scale: 0.0,
+                    active_target_weight: 0.0,
+                    position: Position::Leaf {
+                        ticker: "IBIT".to_string(),
+                        shares: 0.0,
+                    },
+                },
+            ],
+        };
+        let (portfolio_breadth, per_ticker) = acct.trend_exposure_summary();
+        // Equal-weighted breadth = (1.0 + 0.0 + 0.5 + 0.0) / 4 = 0.375 (NOT 0.895 dominated by USFR)
+        assert!((portfolio_breadth - 0.375).abs() < 1e-6);
+        assert!((per_ticker["USFR"] - 1.0).abs() < 1e-6);
+        assert!((per_ticker["GLDM"] - 0.5).abs() < 1e-6);
+        assert!(per_ticker["VT"].abs() < 1e-6);
+        assert!(per_ticker["IBIT"].abs() < 1e-6);
     }
 }
