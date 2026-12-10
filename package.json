@@ -13,10 +13,10 @@
     "build:frontend": "npm --prefix frontend run build",
     "build:worker": "cd worker && worker-build --release",
     "build:cf": "npm run build:frontend && npm run build:worker",
-    "dev:cf": "npm run build:frontend && wrangler dev",
+    "dev:cf": "npm run build:frontend && node scripts/run-wrangler.mjs dev",
     "import:indexes": "node --no-warnings=ExperimentalWarning scripts/import-indexes.mjs",
     "seed:cf": "node --no-warnings=ExperimentalWarning scripts/seed-kv.mjs",
-    "deploy:cf": "npm run build:frontend && wrangler deploy"
+    "deploy:cf": "npm run build:frontend && node scripts/run-wrangler.mjs deploy"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

@@ -7,7 +7,7 @@ Full-stack portfolio & composable strategy backtesting web application written i
 - **`core/` (`backtester-core`)**: Pure, I/O-free Rust quant engine (`portfolio`, `strategy`, `backtest`, `tax`, `market_data`, `yahoo_parse`, `benchmarks`, `share`, `og_chart`). Compiles to both native targets (for fast tests) and `wasm32-unknown-unknown`. All side effects (HTTP, KV, clocks) live outside `core/`.
 - **`worker/` (`portfolio-backtester-worker`)**: Cloudflare Workers WASM adapter (`workers-rs`) serving `/api/*`, server-side Open Graph metadata/PNG chart thumbnails (`/api/og-chart.png`), and SPA routes (`/`, `/backtest/chart`, `/backtest/data`, `/portfolios`, `/strategies`) backed by **Cloudflare KV** (`MARKET_CACHE`) and native Workers `Fetch`.
 - **`frontend/`**: React 19 + TypeScript + Vite 6 + Tailwind v4 SPA served via Cloudflare Workers Static Assets (`wrangler.jsonc`).
-- **`data/indexes/` & `scripts/`**: Pre-inception historical index CSVs (e.g., Ken French factor series) and KV import scripts (`scripts/import-indexes.mjs`) for extending ETF backtests prior to fund inception.
+- **`data/indexes/` & `scripts/`**: Optional pre-inception historical index manifest (`data/indexes/manifest.json`) and KV import scripts (`scripts/import-indexes.mjs`) for extending ETF backtests prior to fund inception when you provide local CSVs.
 
 ## Key Features
 
@@ -36,14 +36,14 @@ Everything runs locally on Cloudflare's `workerd` runtime (with local KV persist
 npm ci
 npm --prefix frontend ci
 
-# Optional: import pre-inception historical index CSVs into local KV
+# Optional: import any local pre-inception historical index CSVs placed in data/indexes/
 npm run import:indexes
 
 # Build React UI + compile Rust WASM Worker + start local server
 npm run dev:cf
 ```
 
-Wrangler serves both the React SPA and `/api/*` endpoints at `http://localhost:8787`.
+Wrangler serves both the React SPA and `/api/*` endpoints at `http://localhost:8787`. Local development works out of the box without any Cloudflare account or env vars (using a local placeholder KV namespace); copy `.env.example` to `.env` and set `CLOUDFLARE_KV_NAMESPACE_ID` when connecting to your own Cloudflare KV namespace.
 
 ---
 
@@ -68,4 +68,4 @@ npm run build:frontend
 Production deployments are automated via GitHub Actions ([`.github/workflows/ci-deploy.yml`](.github/workflows/ci-deploy.yml)):
 
 - **On every Pull Request to `main`**: Runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, Worker `wasm32-unknown-unknown` check, `cargo test --locked`, `npm --prefix frontend test`, and `npm --prefix frontend run build`.
-- **On merge to `main`**: Runs all checks above, then builds and deploys the Rust WASM Worker and frontend static assets to Cloudflare Workers (`npm run deploy:cf`) using repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+- **On merge to `main`**: Runs all checks above, then builds and deploys the Rust WASM Worker and frontend static assets to Cloudflare Workers (`npm run deploy:cf`) using Actions secrets `CLOUDFLARE_API_TOKEN` & `CLOUDFLARE_ACCOUNT_ID` and variable/secret `CLOUDFLARE_KV_NAMESPACE_ID` (created via `npx wrangler kv namespace create MARKET_CACHE`).
