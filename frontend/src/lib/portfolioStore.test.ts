@@ -13,6 +13,8 @@ import {
 import {
   backtestKey,
   buildBaseViewFromBenchmarks,
+  buildBenchmarksResponseFromSingleBacktest,
+  buildEmptyBaseView,
   dedupePortfolios,
   loadPortfolios,
   mergeBacktestsIntoView,
@@ -789,5 +791,49 @@ describe('portfolioStore persistence', () => {
     const slicedVt = sliced.entries.find((b) => b.ticker === 'VT')!;
     expect(slicedBt.metrics.dividend_yield).toBeCloseTo(0.06, 3);
     expect(slicedVt.metrics.dividend_yield).toBeCloseTo(0.03, 3);
+  });
+
+  it('builds a single-benchmark response from any backtest ticker and merges backtests with zero benchmarks', () => {
+    const vtResp = makeBacktestResponse({
+      portfolio: {
+        label: '100% VT',
+        allocations: [{ ticker: 'VT', weight: 100 }],
+        rebalance_count: 0,
+        rebalance_events: [],
+        expense_ratio_pct: 0.06,
+        metrics: makeMetrics({ sharpe_ratio: 1.05 }),
+      },
+      ticker_coverage: [
+        {
+          ticker: 'VT',
+          proxy_ticker: null,
+          name: 'Vanguard Total World Stock ETF',
+          first_date: '2024-01-02',
+          last_date: '2024-01-04',
+          total_rows: 3,
+          origin: 'cache',
+        },
+      ],
+    });
+    const vtBench = buildBenchmarksResponseFromSingleBacktest('vt', vtResp);
+    expect(vtBench.benchmarks).toHaveLength(1);
+    expect(vtBench.benchmarks[0].ticker).toBe('VT');
+    expect(vtBench.benchmarks[0].label).toBe('Global Stock Market');
+    expect(vtBench.series[1].benchmarks['VT']).toBeCloseTo(10500, 6);
+
+    const customBench = buildBenchmarksResponseFromSingleBacktest('vti', vtResp);
+    expect(customBench.benchmarks[0].ticker).toBe('VTI');
+    expect(customBench.benchmarks[0].label).toBe('VTI');
+
+    // Merging a backtest onto an empty benchmark base view still builds a complete CommonBacktestView
+    const portfolio = makePortfolio('Solo Portfolio', [['VTI', 100]]);
+    const bt = makeBacktest({ portfolio });
+    const btKey = backtestKey(bt);
+    const snap = snapshotFromResponse(vtResp, portfolio.name);
+    const soloView = mergeBacktestsIntoView(buildEmptyBaseView(), [bt], { [btKey]: snap });
+    expect(soloView.entries.map((e) => e.ticker)).toEqual([btKey]);
+    expect(soloView.start_date).toBe('2024-01-02');
+    expect(soloView.end_date).toBe('2024-01-04');
+    expect(soloView.series).toHaveLength(3);
   });
 });

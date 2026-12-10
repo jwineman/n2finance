@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { DEFAULT_RISK_FREE_RATE_PCT } from './App';
-import { fetchBenchmarks, runBacktest } from './api';
+import { runBacktest } from './api';
 import { encodeCustomPortfolioParam, parseChartUrlState } from './lib/chartUrlState';
 import {
   BACKTESTS_STORAGE_KEY,
@@ -13,70 +13,11 @@ import {
   STRATEGIES_STORAGE_KEY,
 } from './lib/strategyStore';
 import { makeMetrics } from './test/fixtures';
-import type {
-  BacktestRequest,
-  BacktestResponse,
-  BenchmarksResponse,
-} from './types';
+import type { BacktestRequest, BacktestResponse } from './types';
 
 vi.mock('./api', () => ({
   runBacktest: vi.fn(),
-  fetchBenchmarks: vi.fn(),
 }));
-
-function makeBenchmarksResponse(
-  overrides: Partial<BenchmarksResponse> = {}
-): BenchmarksResponse {
-  return {
-    start_date: '2024-01-02',
-    end_date: '2024-01-04',
-    initial_capital: 10000,
-    risk_free_rate: { kind: 'historical' },
-    risk_free_rate_pct: DEFAULT_RISK_FREE_RATE_PCT,
-    benchmarks: [
-      {
-        ticker: 'VT',
-        label: 'Global Stock Market',
-        description: 'VT · Vanguard Total World Stock ETF',
-        start_date: '2024-01-02',
-        end_date: '2024-01-04',
-        same_window: true,
-        expense_ratio_pct: 0.06,
-        metrics: makeMetrics({ sharpe_ratio: 0.8 }),
-        allocations: [{ ticker: 'VT', weight: 100 }],
-      },
-      {
-        ticker: 'SPY',
-        label: 'S&P 500',
-        description: 'SPY · SPDR S&P 500 ETF Trust',
-        start_date: '2024-01-02',
-        end_date: '2024-01-04',
-        same_window: true,
-        expense_ratio_pct: 0.09,
-        metrics: makeMetrics({ sharpe_ratio: 1.5 }),
-        allocations: [{ ticker: 'SPY', weight: 100 }],
-      },
-    ],
-    series: [
-      {
-        date: '2024-01-02',
-        benchmarks: { VT: 10000, SPY: 10000 },
-        benchmark_dds: { VT: 0, SPY: 0 },
-      },
-      {
-        date: '2024-01-03',
-        benchmarks: { VT: 10100, SPY: 10200 },
-        benchmark_dds: { VT: 0, SPY: 0 },
-      },
-      {
-        date: '2024-01-04',
-        benchmarks: { VT: 10150, SPY: 10300 },
-        benchmark_dds: { VT: 0, SPY: 0 },
-      },
-    ],
-    ...overrides,
-  };
-}
 
 function makeResponseFor(req: BacktestRequest): BacktestResponse {
   const allocations = computePortfolioLeafAllocations(req.portfolio);
@@ -158,33 +99,47 @@ function makeResponseFor(req: BacktestRequest): BacktestResponse {
 
 describe('App navigation, portfolios, strategies, and chart workflows', () => {
   const mockedRunBacktest = vi.mocked(runBacktest);
-  const mockedFetchBenchmarks = vi.mocked(fetchBenchmarks);
 
   beforeEach(() => {
     window.localStorage.clear();
     // Default isolated workflow tests to a benchmark-only URL so they start with a clean slate;
     // the empty-URL starter-prepopulation test explicitly resets to '/'.
-    window.history.replaceState(null, '', '/?data=VT,SPY');
+    window.history.replaceState(null, '', '/?data=VT');
     mockedRunBacktest.mockReset();
     mockedRunBacktest.mockImplementation(async (req) => makeResponseFor(req));
-    mockedFetchBenchmarks.mockReset();
-    mockedFetchBenchmarks.mockImplementation(async () => makeBenchmarksResponse());
   });
 
-  it('bootstraps benchmarks via /api/benchmarks without a phantom portfolio backtest and defaults RF to historical ^IRX', async () => {
+  it('bootstraps the default VT benchmark via POST /api/backtest without hardcoded AOR/SPY/QQQ and defaults RF to historical ^IRX', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await screen.findByRole('group', { name: /chart series toggles/i });
+    const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
+    expect(within(toggleGroup).getByRole('button', { name: 'Global Stock Market' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(within(toggleGroup).queryByRole('button', { name: 'S&P 500' })).not.toBeInTheDocument();
+    expect(
+      within(toggleGroup).queryByRole('button', { name: /AOR|Nasdaq/i })
+    ).not.toBeInTheDocument();
     expect(screen.getByText(/risk-free rate:/i)).toBeInTheDocument();
     expect(screen.queryByText(/\bRf:/i)).not.toBeInTheDocument();
-    expect(mockedFetchBenchmarks).toHaveBeenCalledWith({
-      initial_capital: 10000,
-      risk_free_rate: { kind: 'historical' },
-    });
-    expect(mockedRunBacktest).not.toHaveBeenCalled();
+    expect(mockedRunBacktest).toHaveBeenCalledTimes(1);
+    expect(mockedRunBacktest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        portfolio: {
+          name: 'VT',
+          slices: [{ kind: 'ticker', symbol: 'VT', weight: 100 }],
+          strategies: [],
+        },
+        initial_capital: 10000,
+        risk_free_rate: { kind: 'historical' },
+        include_benchmarks: false,
+      })
+    );
 
     await user.click(screen.getByRole('button', { name: /^create backtest$/i }));
+    expect(screen.getByLabelText(/^benchmark ticker$/i)).toHaveValue('VT');
     const rfInput = screen.getByLabelText(/risk-free rate/i);
     expect(rfInput).toHaveValue(DEFAULT_RISK_FREE_RATE_PCT);
     expect(rfInput).toBeDisabled();
@@ -328,13 +283,13 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
 
     render(<App />);
 
-    // Empty URL -> ONLY built-in benchmarks appear in the chart toggles (no localStorage portfolios)
+    // Benchmark-only URL -> ONLY the active benchmark appears in the chart toggles (no localStorage portfolios or extra benchmarks)
     const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
     expect(
       within(toggleGroup).queryByRole('button', { name: /saved cash cushion/i })
     ).not.toBeInTheDocument();
     expect(within(toggleGroup).getByRole('button', { name: 'Global Stock Market' })).toBeInTheDocument();
-    expect(within(toggleGroup).getByRole('button', { name: 'S&P 500' })).toBeInTheDocument();
+    expect(within(toggleGroup).queryByRole('button', { name: 'S&P 500' })).not.toBeInTheDocument();
 
     // Base portfolio preset in Create Backtest still shows the saved portfolio cleanly (no strategies, no delete X)
     await user.click(screen.getByRole('button', { name: /^create backtest$/i }));
@@ -402,7 +357,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       expect(dParam).toMatch(/^[A-Za-z0-9_-]+$/);
       expect(params.get('series')).toBeNull();
       const parsed = parseChartUrlState(window.location.search);
-      expect(parsed.hidden.SPY).toBeFalsy();
+      expect(parsed.benchmarkTicker).toBe('VT');
       expect(parsed.hidden.VT).toBeFalsy();
       expect(parsed.portfolios).toHaveLength(1);
       expect(parsed.portfolios[0].name).toBe('Bogle 3-Fund');
@@ -421,11 +376,17 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     await user.click(within(nav).getByRole('link', { name: /backtest/i }));
     const togglesBack = await screen.findByRole('group', { name: /chart series toggles/i });
     await user.click(within(togglesBack).getByRole('button', { name: 'Global Stock Market' }));
-    await user.click(within(togglesBack).getByRole('button', { name: 'Bogle 3-Fund' }));
 
     await waitFor(() => {
       const parsed = parseChartUrlState(window.location.search);
       expect(parsed.hidden.VT).toBe(true);
+      expect(parsed.benchmarkTicker).toBeNull();
+      expect(parsed.portfolios).toHaveLength(1);
+    });
+
+    await user.click(within(togglesBack).getByRole('button', { name: 'Bogle 3-Fund' }));
+    await waitFor(() => {
+      const parsed = parseChartUrlState(window.location.search);
       expect(parsed.portfolios).toHaveLength(0);
     });
 
@@ -480,10 +441,11 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       expect(sharedBtn).toBeInTheDocument();
       expect(sharedBtn).toHaveAttribute('aria-pressed', 'true');
     });
-    expect(within(freshToggles).getByRole('button', { name: 'S&P 500' })).toHaveAttribute(
+    expect(within(freshToggles).getByRole('button', { name: 'Global Stock Market' })).toHaveAttribute(
       'aria-pressed',
-      'false'
+      'true'
     );
+    expect(within(freshToggles).queryByRole('button', { name: 'S&P 500' })).not.toBeInTheDocument();
   });
 
   it('selects the highest-Sharpe visible portfolio (not hidden Bogle 3-Fund) on custom-only ?series URLs', async () => {
@@ -541,49 +503,41 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(within(metricsTable).queryByText('Bogle 3-Fund')).not.toBeInTheDocument();
   });
 
-  it('filters the graph date range client-side via EquityChart presets without re-calling /api/backtest or /api/benchmarks', async () => {
+  it('filters the graph date range client-side via EquityChart presets without re-calling /api/backtest', async () => {
     const user = userEvent.setup();
-    const wideBench = makeBenchmarksResponse({
+    const wideVtResp: BacktestResponse = {
+      ...makeResponseFor({
+        portfolio: {
+          name: 'VT',
+          slices: [{ kind: 'ticker', symbol: 'VT', weight: 100 }],
+          strategies: [],
+        },
+        initial_capital: 10000,
+        risk_free_rate: { kind: 'historical' },
+        align_to_benchmarks: false,
+        include_benchmarks: false,
+        start_date: null,
+        end_date: null,
+      }),
       start_date: '2020-01-02',
       end_date: '2024-01-04',
-    });
-    wideBench.benchmarks = wideBench.benchmarks.map((b) => ({
-      ...b,
-      start_date: '2020-01-02',
-      end_date: '2024-01-04',
-    }));
-    wideBench.series = [
-      {
-        date: '2020-01-02',
-        benchmarks: { VT: 10000, SPY: 10000 },
-        benchmark_dds: { VT: 0, SPY: 0 },
-      },
-      {
-        date: '2022-01-03',
-        benchmarks: { VT: 12000, SPY: 14000 },
-        benchmark_dds: { VT: 0, SPY: 0 },
-      },
-      {
-        date: '2023-01-04',
-        benchmarks: { VT: 11000, SPY: 12600 },
-        benchmark_dds: { VT: -0.083, SPY: -0.1 },
-      },
-      {
-        date: '2024-01-04',
-        benchmarks: { VT: 13500, SPY: 16800 },
-        benchmark_dds: { VT: 0, SPY: 0 },
-      },
-    ];
-    mockedFetchBenchmarks.mockResolvedValueOnce(wideBench);
+      trading_days: 4,
+      years: 4,
+      series: [
+        { date: '2020-01-02', value: 10000, dd: 0 },
+        { date: '2022-01-03', value: 12000, dd: 0 },
+        { date: '2023-01-04', value: 11000, dd: -0.083 },
+        { date: '2024-01-04', value: 13500, dd: 0 },
+      ],
+    };
+    mockedRunBacktest.mockResolvedValueOnce(wideVtResp);
 
     render(<App />);
     await screen.findByRole('group', { name: /chart date range/i });
     const backtestCallsAfterMount = mockedRunBacktest.mock.calls.length;
-    const benchCallsAfterMount = mockedFetchBenchmarks.mock.calls.length;
 
     await user.click(screen.getByRole('button', { name: '1Y' }));
     expect(mockedRunBacktest).toHaveBeenCalledTimes(backtestCallsAfterMount);
-    expect(mockedFetchBenchmarks).toHaveBeenCalledTimes(benchCallsAfterMount);
 
     await waitFor(() => {
       const parsed = parseChartUrlState(window.location.search);
@@ -1081,10 +1035,10 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       expect(
         within(toggleGroup).getByRole('button', { name: 'Global Stock Market' })
       ).toHaveAttribute('aria-pressed', 'true');
-      expect(within(toggleGroup).getByRole('button', { name: 'S&P 500' })).toHaveAttribute(
-        'aria-pressed',
-        'false'
-      );
+      expect(within(toggleGroup).queryByRole('button', { name: 'S&P 500' })).not.toBeInTheDocument();
+      expect(
+        within(toggleGroup).queryByRole('button', { name: /AOR|Nasdaq/i })
+      ).not.toBeInTheDocument();
       expect(
         within(toggleGroup).getByRole('button', { name: 'Slow & Steady ±3% rebalance' })
       ).toHaveAttribute('aria-pressed', 'true');
@@ -1685,5 +1639,47 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     await user.click(exposureToggle);
     expect(exposureToggle).toHaveAttribute('aria-expanded', 'false');
     expect(within(growthSection).queryByText(/gross exposure & leverage/i)).not.toBeInTheDocument();
+  });
+
+  it('replaces the single active chart benchmark when running a backtest with a custom ticker and removes it cleanly via ×', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
+    expect(within(toggleGroup).getByRole('button', { name: 'Global Stock Market' })).toBeInTheDocument();
+
+    // Change Benchmark Ticker to custom ticker VTI and run Test
+    await user.click(screen.getByRole('button', { name: /^create backtest$/i }));
+    const benchInput = screen.getByLabelText(/^benchmark ticker$/i);
+    expect(benchInput).toHaveValue('VT');
+    await user.clear(benchInput);
+    await user.type(benchInput, 'vti');
+    expect(benchInput).toHaveValue('VTI');
+    await user.click(screen.getByRole('button', { name: /^test$/i }));
+
+    // Single benchmark slot: VTI replaces Global Stock Market alongside the new Bogle 3-Fund backtest
+    await waitFor(() => {
+      expect(within(toggleGroup).getByRole('button', { name: 'VTI' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(within(toggleGroup).getByRole('button', { name: 'Bogle 3-Fund' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    expect(
+      within(toggleGroup).queryByRole('button', { name: 'Global Stock Market' })
+    ).not.toBeInTheDocument();
+    expect(parseChartUrlState(window.location.search).benchmarkTicker).toBe('VTI');
+
+    // Clicking × on the VTI benchmark pill removes it while keeping Bogle 3-Fund plotted and clearing the form input
+    await user.click(within(toggleGroup).getByRole('button', { name: /remove benchmark vti/i }));
+    expect(within(toggleGroup).queryByRole('button', { name: 'VTI' })).not.toBeInTheDocument();
+    expect(within(toggleGroup).getByRole('button', { name: 'Bogle 3-Fund' })).toBeInTheDocument();
+    expect(benchInput).toHaveValue('');
+    await waitFor(() => {
+      expect(parseChartUrlState(window.location.search).benchmarkTicker).toBeNull();
+    });
   });
 });

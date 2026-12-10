@@ -649,6 +649,37 @@ describe('buildChartSearchParams', () => {
       },
     ]);
   });
+
+  it('round-trips arbitrary custom benchmark tickers and supports zero benchmarks in ?d=', () => {
+    const withCustomBench = buildChartSearchParams(['VTI'], { VTI: false }, 'linear', true);
+    const parsedCustom = parseChartUrlState(`?${withCustomBench.toString()}`);
+    expect(parsedCustom.benchmarkTicker).toBe('VTI');
+    expect(parsedCustom.hidden.VTI).toBeFalsy();
+
+    const withHyphenTicker = buildChartSearchParams(['BRK-B'], { 'BRK-B': false }, 'linear', true);
+    const parsedHyphen = parseChartUrlState(`?${withHyphenTicker.toString()}`);
+    expect(parsedHyphen.benchmarkTicker).toBe('BRK-B');
+
+    const emptyDefaults = parseChartUrlState('');
+    expect(emptyDefaults.benchmarkTicker).toBe('VT');
+
+    const customOnlyBt: Backtest = {
+      portfolio: {
+        name: 'No Benchmark Mix',
+        slices: [{ kind: 'ticker', symbol: 'SPY', weight: 100 }],
+      },
+      overlay_strategies: [],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+    const noBenchParams = buildChartSearchParams([], {}, 'linear', true, undefined, [customOnlyBt]);
+    const parsedNoBench = parseChartUrlState(`?${noBenchParams.toString()}`);
+    expect(parsedNoBench.benchmarkTicker).toBeNull();
+    expect(parsedNoBench.portfolios).toHaveLength(1);
+  });
 });
 
 describe('pickHighestSharpeVisible', () => {

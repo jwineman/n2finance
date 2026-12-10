@@ -5,13 +5,14 @@
 //! link-preview `<meta>` tags without executing client JavaScript.
 
 use crate::backtest::{self, RISK_FREE_RATE_TICKER};
-use crate::benchmarks::{benchmark_label, default_benchmark_tickers, is_known_benchmark};
+use crate::benchmarks::{benchmark_label, default_benchmark_tickers};
 use crate::error::BacktestError;
 use crate::models::{AllocationInput, BacktestRequest, RiskFreeRate};
 use crate::portfolio::{MAX_PORTFOLIO_STRATEGIES, Portfolio};
 use crate::strategy::{
     CashFlowDirection, DcaFrequency, RebalanceCadence, RebalanceSchedule, Strategy,
 };
+use crate::yahoo_parse::normalize_ticker;
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
@@ -24,6 +25,8 @@ pub const MAX_OG_QUERY_BYTES: usize = 16 * 1024;
 pub const MAX_DECOMPRESSED_SHARE_BYTES: usize = 32 * 1024;
 /// Maximum number of custom portfolios decoded from a single shared URL for OG rendering.
 pub const MAX_OG_CUSTOM_PORTFOLIOS: usize = 6;
+/// Maximum number of benchmark tickers decoded from a single shared URL for OG rendering.
+const MAX_OG_BENCHMARKS: usize = 4;
 /// Maximum length of one `c:<base64url>` token.
 const MAX_CUSTOM_TOKEN_CHARS: usize = 8192;
 const CUSTOM_TOKEN_PREFIX: &str = "c:";
@@ -446,9 +449,14 @@ fn decode_compressed_share(encoded: &str) -> Option<ChartQuery> {
 
     let mut built_in_benchmarks = Vec::new();
     for ticker in envelope.b {
-        let upper = ticker.trim().to_ascii_uppercase();
-        if is_known_benchmark(&upper) && !built_in_benchmarks.contains(&upper) {
-            built_in_benchmarks.push(upper);
+        if built_in_benchmarks.len() >= MAX_OG_BENCHMARKS {
+            break;
+        }
+        if let Ok(norm) = normalize_ticker(&ticker)
+            && norm != "PORTFOLIO"
+            && !built_in_benchmarks.contains(&norm)
+        {
+            built_in_benchmarks.push(norm);
         }
     }
 
@@ -613,11 +621,12 @@ impl ChartQuery {
                     {
                         custom_backtests.push(bt);
                     }
-                } else {
-                    let upper = trimmed.to_ascii_uppercase();
-                    if is_known_benchmark(&upper) && !built_in_benchmarks.contains(&upper) {
-                        built_in_benchmarks.push(upper);
-                    }
+                } else if built_in_benchmarks.len() < MAX_OG_BENCHMARKS
+                    && let Ok(norm) = normalize_ticker(trimmed)
+                    && norm != "PORTFOLIO"
+                    && !built_in_benchmarks.contains(&norm)
+                {
+                    built_in_benchmarks.push(norm);
                 }
             }
         }
@@ -976,5 +985,15 @@ mod tests {
             og.image_url,
             "https://example.com/api/og-chart.png?series=VT&scale=log"
         );
+    }
+
+    #[test]
+    fn accepts_arbitrary_valid_benchmark_ticker_in_compressed_share_links() {
+        let envelope = r#"{"v":1,"b":["VTI"],"c":[]}"#;
+        let deflated = miniz_oxide::deflate::compress_to_vec(envelope.as_bytes(), 9);
+        let encoded = URL_SAFE_NO_PAD.encode(&deflated);
+
+        let parsed = ChartQuery::parse(&format!("?d={encoded}"));
+        assert_eq!(parsed.built_in_benchmarks, vec!["VTI"]);
     }
 }

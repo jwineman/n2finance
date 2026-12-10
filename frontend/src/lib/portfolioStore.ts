@@ -564,8 +564,95 @@ export function snapshotFromResponse(
   };
 }
 
+const KNOWN_BENCHMARK_META: Readonly<Record<string, { label: string; description: string }>> = {
+  VT: {
+    label: 'Global Stock Market',
+    description: 'Vanguard Total World Stock ETF (VT)',
+  },
+  AOR: {
+    label: 'AOR (60/40)',
+    description: 'iShares Core Growth Allocation ETF (AOR)',
+  },
+  SPY: {
+    label: 'S&P 500',
+    description: 'SPDR S&P 500 ETF Trust (SPY)',
+  },
+  QQQ: {
+    label: 'Nasdaq',
+    description: 'Invesco QQQ Trust (QQQ)',
+  },
+};
+
 /**
- * Builds a clean benchmark-only `CommonBacktestView` directly from `GET /api/benchmarks`
+ * Converts a single-ticker buy-and-hold `BacktestResponse` into a single-entry `BenchmarksResponse`
+ * so any user-chosen Yahoo ticker (`VT`, `SPY`, `VTI`, `GLD`, etc.) flows through the exact same
+ * chart merging, rebasing, and comparison pipeline.
+ */
+export function buildBenchmarksResponseFromSingleBacktest(
+  ticker: string,
+  resp: BacktestResponse
+): BenchmarksResponse {
+  const cleanTicker = ticker.trim().toUpperCase();
+  const known = KNOWN_BENCHMARK_META[cleanTicker];
+  const label = known ? known.label : cleanTicker;
+  const description =
+    known?.description ??
+    resp.ticker_coverage.find((c) => c.ticker === cleanTicker)?.name ??
+    `${cleanTicker} (100% Buy & Hold Benchmark)`;
+
+  return {
+    start_date: resp.start_date,
+    end_date: resp.end_date,
+    initial_capital: resp.initial_capital,
+    risk_free_rate_pct: resp.risk_free_rate_pct,
+    risk_free_rate: resp.risk_free_rate,
+    benchmarks: [
+      {
+        ticker: cleanTicker,
+        label,
+        description,
+        start_date: resp.start_date,
+        end_date: resp.end_date,
+        same_window: true,
+        expense_ratio_pct: resp.portfolio.expense_ratio_pct,
+        metrics: resp.portfolio.metrics,
+      },
+    ],
+    series: resp.series
+      .filter((pt) => Number.isFinite(pt.value) && Number.isFinite(pt.dd))
+      .map((pt) => ({
+        date: pt.date,
+        benchmarks: { [cleanTicker]: pt.value },
+        benchmark_dds: { [cleanTicker]: pt.dd },
+        ...(typeof pt.rf_pct === 'number' ? { rf_pct: pt.rf_pct } : {}),
+        ...(typeof pt.div_yield === 'number' && pt.div_yield > 0
+          ? { benchmark_divs: { [cleanTicker]: pt.div_yield } }
+          : {}),
+      })),
+  };
+}
+
+/**
+ * Builds an empty base `CommonBacktestView` when no benchmark ticker is active on the graph,
+ * letting `mergeBacktestsIntoView` plot only the user's backtests cleanly.
+ */
+export function buildEmptyBaseView(
+  initialCapital = 10000,
+  riskFreeRatePct = 4.36
+): CommonBacktestView {
+  return {
+    start_date: '',
+    end_date: '',
+    years: 0,
+    initial_capital: initialCapital,
+    risk_free_rate_pct: riskFreeRatePct,
+    entries: [],
+    series: [],
+  };
+}
+
+/**
+ * Builds a clean benchmark-only `CommonBacktestView` directly from `BenchmarksResponse`
  * with no vestigial hidden `portfolio` slot.
  */
 export function buildBaseViewFromBenchmarks(resp: BenchmarksResponse): CommonBacktestView {
@@ -1279,7 +1366,10 @@ export function mergeBacktestsIntoView(
     ...baseView,
     start_date: activeStart,
     end_date: activeEnd,
-    years: windowChanged ? calendarYearsBetween(activeStart, activeEnd) : baseView.years,
+    years:
+      windowChanged || baseView.years <= 0
+        ? calendarYearsBetween(activeStart, activeEnd)
+        : baseView.years,
     entries: [...customBacktests, ...updatedBuiltIns],
     series: mergedSeries,
   };
