@@ -7,6 +7,7 @@
       "format": "ken_french_daily",
       "column": "SMALL HiBM",
       "minDate": "1970-01-01",
+      "optional": true,
       "linkedEtfs": ["AVUV"],
       "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/6_Portfolios_2x3_daily_CSV.zip"
     },
@@ -17,6 +18,7 @@
       "format": "ken_french_daily",
       "column": "SMALL HiBM",
       "minDate": "1970-01-01",
+      "optional": true,
       "linkedEtfs": ["AVDV"],
       "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/Developed_ex_US_6_Portfolios_ME_BE-ME_Daily_CSV.zip"
     },
@@ -27,6 +29,7 @@
       "format": "ken_french_daily",
       "column": "Hi PRIOR",
       "minDate": "1970-01-01",
+      "optional": true,
       "linkedEtfs": ["SPMO"],
       "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/10_Portfolios_Prior_12_2_Daily_CSV.zip"
     },
