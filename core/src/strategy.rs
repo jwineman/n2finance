@@ -1,9 +1,12 @@
 //! Stateless portfolio strategy trait and built-in Trend Following and DCA strategies.
 
-use crate::backtest::MIN_REBALANCE_THRESHOLD_PCT;
+use crate::backtest::{MIN_REBALANCE_THRESHOLD_PCT, TRADING_DAYS_PER_YEAR};
 use crate::error::BacktestError;
 use crate::models::TrendRebalanceFreq;
-use crate::portfolio::{Account, DayTradePlan, Holding, Position, RebalanceTrigger};
+use crate::portfolio::{
+    Account, DOLLAR_EPSILON, DayTradePlan, Holding, Position, REPORTABLE_DOLLAR_EPSILON,
+    RebalanceTrigger, ZERO_DENOMINATOR_EPSILON,
+};
 use crate::yahoo_parse::normalize_ticker;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -24,6 +27,22 @@ pub const MIN_VOL_LOOKBACK_DAYS: usize = 5;
 pub const MIN_VOL_TARGET_LEVERAGE: f64 = 0.1;
 /// Maximum allowed leverage cap for volatility targeting.
 pub const MAX_VOL_TARGET_LEVERAGE: f64 = 5.0;
+
+/// "Close enough to zero" for portfolio target weights (one billionth of the portfolio).
+///
+/// Decimal math leaves tiny rounding leftovers (for example, splitting 100% into thirds), so
+/// checking whether a weight changed by more than `WEIGHT_EPSILON` avoids firing fake rebalances
+/// when nothing really moved.
+const WEIGHT_EPSILON: f64 = 1e-9;
+
+/// Tiny tie-breaker margin (one trillionth) used when comparing which holding drifted farthest
+/// from its target weight so decimal rounding noise does not flip ties at random.
+const DRIFT_TIE_EPSILON: f64 = 1e-12;
+
+/// Minimum non-zero annualized volatility (0.0001%) required before Volatility Targeting scales
+/// exposure up or down — below this, the portfolio is essentially flat cash and scaling would
+/// blow up toward infinity.
+const MIN_ANNUALIZED_VOL_EPSILON: f64 = 1e-6;
 
 /// Direction of a scheduled DCA cashflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -558,7 +577,7 @@ fn apply_trend_node(
     cash_ticker: Option<&str>,
 ) -> bool {
     let mut changed = false;
-    let mut active_sum = 0.0_f64;
+    let mut active_sum = 0.0;
 
     for holding in &mut portfolio.holdings {
         match &mut holding.position {
@@ -573,7 +592,7 @@ fn apply_trend_node(
                     trend_signal_multiplier(ticker, fast_lookback_days, slow_lookback_days, ctx);
                 holding.exposure_scale = mult;
                 let next_weight = holding.base_target_weight * mult;
-                if (next_weight - holding.active_target_weight).abs() > 1e-9 {
+                if (next_weight - holding.active_target_weight).abs() > WEIGHT_EPSILON {
                     holding.active_target_weight = next_weight;
                     changed = true;
                 }
@@ -604,7 +623,7 @@ fn apply_trend_node(
     let unallocated = (1.0 - active_sum).clamp(0.0, 1.0);
 
     if let Some(cash_sym) = cash_ticker {
-        if portfolio.cash_target_weight.abs() > 1e-9 {
+        if portfolio.cash_target_weight.abs() > WEIGHT_EPSILON {
             portfolio.cash_target_weight = 0.0;
             changed = true;
         }
@@ -618,11 +637,11 @@ fn apply_trend_node(
             } else {
                 existing.active_target_weight + unallocated
             };
-            if (target_for_cash - existing.active_target_weight).abs() > 1e-9 {
+            if (target_for_cash - existing.active_target_weight).abs() > WEIGHT_EPSILON {
                 existing.active_target_weight = target_for_cash;
                 changed = true;
             }
-        } else if unallocated > 1e-9 {
+        } else if unallocated > WEIGHT_EPSILON {
             portfolio.holdings.push(Holding {
                 base_target_weight: 0.0,
                 exposure_scale: 1.0,
@@ -634,7 +653,7 @@ fn apply_trend_node(
             });
             changed = true;
         }
-    } else if (unallocated - portfolio.cash_target_weight).abs() > 1e-9 {
+    } else if (unallocated - portfolio.cash_target_weight).abs() > WEIGHT_EPSILON {
         portfolio.cash_target_weight = unallocated;
         changed = true;
     }
@@ -688,15 +707,19 @@ pub(crate) fn water_fill_slice_deltas(
     deployable: f64,
 ) -> Vec<f64> {
     let n = slice_values.len();
-    let mut deltas = vec![0.0_f64; n];
-    if n == 0 || !deployable.is_finite() || deployable.abs() <= 1e-9 {
+    let mut deltas = vec![0.0; n];
+    if n == 0 || !deployable.is_finite() || deployable.abs() <= DOLLAR_EPSILON {
         return deltas;
     }
 
-    let active_sum: f64 = active_weights.iter().copied().filter(|w| *w > 1e-12).sum();
+    let active_sum: f64 = active_weights
+        .iter()
+        .copied()
+        .filter(|w| *w > ZERO_DENOMINATOR_EPSILON)
+        .sum();
 
     if deployable > 0.0 {
-        if active_sum <= 1e-12 {
+        if active_sum <= ZERO_DENOMINATOR_EPSILON {
             return deltas;
         }
         // `(idx, normalized_weight, current_value, fullness_ratio = value / norm_weight)`
@@ -705,7 +728,7 @@ pub(crate) fn water_fill_slice_deltas(
             .zip(active_weights.iter())
             .enumerate()
             .filter_map(|(idx, (&val, &w))| {
-                if w > 1e-12 {
+                if w > ZERO_DENOMINATOR_EPSILON {
                     let p = w / active_sum;
                     let v = val.max(0.0);
                     Some((idx, p, v, v / p))
@@ -721,7 +744,7 @@ pub(crate) fn water_fill_slice_deltas(
 
         let mut remaining = deployable;
         let mut cur_r = items[0].3;
-        let mut cum_p = 0.0_f64;
+        let mut cum_p = 0.0;
         let mut final_r = cur_r;
 
         for k in 0..items.len() {
@@ -753,13 +776,13 @@ pub(crate) fn water_fill_slice_deltas(
     // Withdrawal (`deployable < 0`): drain zero-target holdings first, then most overweight active slices.
     let mut remaining = -deployable;
     for (idx, (&val, &w)) in slice_values.iter().zip(active_weights.iter()).enumerate() {
-        if w <= 1e-12 && val > 1e-9 && remaining > 1e-9 {
+        if w <= ZERO_DENOMINATOR_EPSILON && val > DOLLAR_EPSILON && remaining > DOLLAR_EPSILON {
             let take = val.min(remaining);
             deltas[idx] = -take;
             remaining -= take;
         }
     }
-    if remaining <= 1e-9 || active_sum <= 1e-12 {
+    if remaining <= DOLLAR_EPSILON || active_sum <= ZERO_DENOMINATOR_EPSILON {
         return deltas;
     }
 
@@ -768,7 +791,7 @@ pub(crate) fn water_fill_slice_deltas(
         .zip(active_weights.iter())
         .enumerate()
         .filter_map(|(idx, (&val, &w))| {
-            if w > 1e-12 {
+            if w > ZERO_DENOMINATOR_EPSILON {
                 let p = w / active_sum;
                 let v = val.max(0.0);
                 Some((idx, p, v, v / p))
@@ -784,7 +807,7 @@ pub(crate) fn water_fill_slice_deltas(
     items.sort_by(|a, b| b.3.total_cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
 
     let mut cur_r = items[0].3;
-    let mut cum_p = 0.0_f64;
+    let mut cum_p = 0.0;
     let mut final_r = cur_r;
 
     for k in 0..items.len() {
@@ -839,7 +862,7 @@ fn apply_dca(
         CashFlowDirection::Withdraw => -amount.min(current_val),
     };
 
-    if signed_flow.abs() <= 1e-9 {
+    if signed_flow.abs() <= DOLLAR_EPSILON {
         return (account, plan);
     }
 
@@ -852,7 +875,7 @@ fn apply_dca(
     let queued_deployed: f64 = existing_deltas.iter().sum();
     let deployable = (account.cash - queued_deployed) - target_cash;
 
-    if deployable.abs() > 1e-9 {
+    if deployable.abs() > DOLLAR_EPSILON {
         let slice_values: Vec<f64> = account
             .holdings
             .iter()
@@ -888,15 +911,15 @@ fn worst_slice_drift(
     ctx: &MarketContext<'_>,
 ) -> Option<(String, f64)> {
     let total_value = ctx.portfolio_value(portfolio);
-    if total_value <= 1e-9 {
+    if total_value <= DOLLAR_EPSILON {
         return None;
     }
 
     let pending_deltas = plan.slice_adjustments();
     let deployed_sum: f64 = pending_deltas.iter().sum();
 
-    let mut max_abs_drift = -1.0_f64;
-    let mut worst_signed_drift = 0.0_f64;
+    let mut max_abs_drift = -1.0;
+    let mut worst_signed_drift = 0.0;
     let mut worst_label = portfolio.name.clone();
 
     for (i, holding) in portfolio.holdings.iter().enumerate() {
@@ -910,7 +933,8 @@ fn worst_slice_drift(
         let current_w = child_val / total_value;
         let drift = current_w - holding.active_target_weight;
         let abs_d = drift.abs();
-        if abs_d > max_abs_drift + 1e-12 || ((abs_d - max_abs_drift).abs() <= 1e-12 && drift > 0.0)
+        if abs_d > max_abs_drift + DRIFT_TIE_EPSILON
+            || ((abs_d - max_abs_drift).abs() <= DRIFT_TIE_EPSILON && drift > 0.0)
         {
             max_abs_drift = abs_d;
             worst_signed_drift = drift;
@@ -919,11 +943,13 @@ fn worst_slice_drift(
     }
 
     let effective_cash = portfolio.cash - deployed_sum;
-    if portfolio.cash_target_weight.abs() > 1e-9 || effective_cash.abs() > 1e-6 {
+    if portfolio.cash_target_weight.abs() > WEIGHT_EPSILON
+        || effective_cash.abs() > REPORTABLE_DOLLAR_EPSILON
+    {
         let cash_w = effective_cash / total_value;
         let drift = cash_w - portfolio.cash_target_weight;
         let abs_d = drift.abs();
-        if abs_d > max_abs_drift + 1e-12 {
+        if abs_d > max_abs_drift + DRIFT_TIE_EPSILON {
             worst_signed_drift = drift;
             worst_label = "CASH".to_string();
         }
@@ -943,7 +969,7 @@ fn apply_drift_band_rebalance(
     }
     let band = threshold_pct / 100.0;
     if let Some((worst_label, signed_drift)) = worst_slice_drift(&account, &plan, ctx)
-        && signed_drift.abs() >= band - 1e-9
+        && signed_drift.abs() >= band - WEIGHT_EPSILON
     {
         plan.request_rebalance(RebalanceTrigger::DriftBand {
             ticker: worst_label,
@@ -988,13 +1014,13 @@ fn apply_time_based_rebalance(
 fn compute_annualized_vols(window_returns: &[&[f64]]) -> Vec<f64> {
     let m = window_returns.first().map_or(0, |row| row.len());
     let denom = (m as f64 - 1.0).max(1.0);
-    let m_f64 = m.max(1) as f64;
-    let ann_scale = 252.0_f64.sqrt();
+    let sample_count = m.max(1) as f64;
+    let ann_scale = TRADING_DAYS_PER_YEAR.sqrt();
 
     window_returns
         .iter()
         .map(|row| {
-            let mean = row.iter().sum::<f64>() / m_f64;
+            let mean = row.iter().sum::<f64>() / sample_count;
             let var = row
                 .iter()
                 .map(|&r| {
@@ -1016,7 +1042,7 @@ fn portfolio_ann_vol_from_returns(weights: &[f64], window_returns: &[&[f64]]) ->
         return 0.0;
     }
 
-    let mut weighted_series = vec![0.0_f64; m];
+    let mut weighted_series = vec![0.0; m];
     for (&wi, row) in weights.iter().zip(window_returns.iter()) {
         if wi == 0.0 {
             continue;
@@ -1036,7 +1062,7 @@ fn portfolio_ann_vol_from_returns(weights: &[f64], window_returns: &[&[f64]]) ->
         })
         .sum::<f64>()
         / denom;
-    daily_var.max(0.0).sqrt() * 252.0_f64.sqrt()
+    daily_var.max(0.0).sqrt() * TRADING_DAYS_PER_YEAR.sqrt()
 }
 
 /// Computes trailing daily returns of length `win` ending at `ctx.day_index` for one [`Holding`].
@@ -1109,23 +1135,23 @@ fn assign_residual_cash(portfolio: &mut Account, gross_active: f64) -> bool {
         .find(|h| h.base_target_weight == 0.0 && matches!(h.position, Position::Leaf { .. }))
     {
         if residual > 0.0 {
-            if (parking.active_target_weight - residual).abs() > 1e-9 {
+            if (parking.active_target_weight - residual).abs() > WEIGHT_EPSILON {
                 parking.active_target_weight = residual;
                 changed = true;
             }
-            if portfolio.cash_target_weight.abs() > 1e-9 {
+            if portfolio.cash_target_weight.abs() > WEIGHT_EPSILON {
                 portfolio.cash_target_weight = 0.0;
                 changed = true;
             }
             return changed;
         }
-        if parking.active_target_weight.abs() > 1e-9 {
+        if parking.active_target_weight.abs() > WEIGHT_EPSILON {
             parking.active_target_weight = 0.0;
             changed = true;
         }
     }
 
-    if (portfolio.cash_target_weight - residual).abs() > 1e-9 {
+    if (portfolio.cash_target_weight - residual).abs() > WEIGHT_EPSILON {
         portfolio.cash_target_weight = residual;
         changed = true;
     }
@@ -1183,21 +1209,21 @@ fn apply_risk_parity(
 
     let inv_vols: Vec<f64> = vols.iter().map(|&v| 1.0 / v.max(0.01)).collect();
     let inv_sum: f64 = inv_vols.iter().sum();
-    if !inv_sum.is_finite() || inv_sum <= 1e-12 {
+    if !inv_sum.is_finite() || inv_sum <= ZERO_DENOMINATOR_EPSILON {
         return (account, plan);
     }
 
     let mut changed = false;
-    let mut gross_active = 0.0_f64;
+    let mut gross_active = 0.0;
     for (&idx, &inv_v) in eligible_indices.iter().zip(inv_vols.iter()) {
         let rp_weight = inv_v / inv_sum;
         let holding = &mut account.holdings[idx];
-        if (holding.base_target_weight - rp_weight).abs() > 1e-9 {
+        if (holding.base_target_weight - rp_weight).abs() > WEIGHT_EPSILON {
             holding.base_target_weight = rp_weight;
             changed = true;
         }
         let next_active = rp_weight * holding.exposure_scale;
-        if (holding.active_target_weight - next_active).abs() > 1e-9 {
+        if (holding.active_target_weight - next_active).abs() > WEIGHT_EPSILON {
             holding.active_target_weight = next_active;
             changed = true;
         }
@@ -1261,7 +1287,7 @@ fn apply_volatility_targeting(
 
     let mut return_rows = Vec::with_capacity(eligible_indices.len());
     let mut unscaled = Vec::with_capacity(eligible_indices.len());
-    let mut breadth_sum = 0.0_f64;
+    let mut breadth_sum = 0.0;
 
     for &idx in &eligible_indices {
         let holding = &account.holdings[idx];
@@ -1289,11 +1315,11 @@ fn apply_volatility_targeting(
         max_vol
     };
 
-    let mut final_weights = if effective_target_vol <= 1e-9 {
+    let mut final_weights = if effective_target_vol <= WEIGHT_EPSILON {
         vec![0.0; eligible_indices.len()]
     } else {
         let unscaled_vol = portfolio_ann_vol_from_returns(&unscaled, &slices);
-        if unscaled_vol > 1e-6 {
+        if unscaled_vol > MIN_ANNUALIZED_VOL_EPSILON {
             let scale = effective_target_vol / unscaled_vol;
             unscaled.iter().map(|&w| w * scale).collect()
         } else {
@@ -1302,7 +1328,7 @@ fn apply_volatility_targeting(
     };
 
     let gross: f64 = final_weights.iter().map(|w| w.abs()).sum();
-    if gross > max_leverage && gross > 1e-9 {
+    if gross > max_leverage && gross > WEIGHT_EPSILON {
         let cap_scale = max_leverage / gross;
         for w in &mut final_weights {
             *w *= cap_scale;
@@ -1310,10 +1336,10 @@ fn apply_volatility_targeting(
     }
 
     let mut changed = false;
-    let mut gross_active = 0.0_f64;
+    let mut gross_active = 0.0;
     for (&idx, &w) in eligible_indices.iter().zip(final_weights.iter()) {
         let holding = &mut account.holdings[idx];
-        if (holding.active_target_weight - w).abs() > 1e-9 {
+        if (holding.active_target_weight - w).abs() > WEIGHT_EPSILON {
             holding.active_target_weight = w;
             changed = true;
         }
@@ -1535,10 +1561,10 @@ pub fn apply_strategies_recursive(
             // If a parent risk-scaling strategy previously zeroed this sleeve while it was in cash,
             // restore its base allocation when the sleeve's own strategy turns exposure back on
             // between parent VolTarget checks.
-            if holding.active_target_weight <= 1e-9
+            if holding.active_target_weight <= WEIGHT_EPSILON
                 && holding.base_target_weight > 0.0
                 && holding.exposure_scale > 0.0
-                && sub.effective_exposure() > 1e-9
+                && sub.effective_exposure() > WEIGHT_EPSILON
             {
                 holding.active_target_weight = holding.base_target_weight * holding.exposure_scale;
                 let trigger = match &child_plan.action {

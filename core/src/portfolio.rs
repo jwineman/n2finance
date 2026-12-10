@@ -25,9 +25,24 @@ pub const MAX_VOL_STRATEGIES: usize = 6;
 /// Computers store decimals (`f64`) with tiny rounding leftovers (for example, `0.1 + 0.2 - 0.3`
 /// leaves `0.000000000000000055` instead of exact `0.0`). Checking `amount > DOLLAR_EPSILON`
 /// instead of `amount > 0.0` ignores that math dust so we never place fake $0.00 trades.
-const DOLLAR_EPSILON: f64 = 1e-9;
-/// Same "close enough to zero" rounding-dust cutoff as [`DOLLAR_EPSILON`], but for share counts.
+pub(crate) const DOLLAR_EPSILON: f64 = 1e-9;
+
+/// Smallest dollar amount ($0.000001 — one millionth of a dollar) worth showing as a `CASH`
+/// holding or recording as a real buy/sell trade.
+///
+/// Anything smaller than this is invisible rounding dust left over after splitting money across
+/// holdings, so ignoring it keeps trade logs and cash balances clean.
+pub(crate) const REPORTABLE_DOLLAR_EPSILON: f64 = 1e-6;
+
+/// Same "close enough to zero" rounding-dust cutoff as [`DOLLAR_EPSILON`], but for share counts
+/// (one trillionth of a share).
 const SHARE_EPSILON: f64 = 1e-12;
+
+/// Smallest positive number (one trillionth) we consider safe to divide by.
+///
+/// Dividing by zero (or by floating-point dust like `0.0000000000000001`) explodes into infinity
+/// or `NaN`, so we check `denominator > ZERO_DENOMINATOR_EPSILON` before dividing.
+pub(crate) const ZERO_DENOMINATOR_EPSILON: f64 = 1e-12;
 
 /// Target of a slice inside a [`Portfolio`]: a leaf market ticker or a nested sub-portfolio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -430,7 +445,7 @@ impl Portfolio {
 
         let mut seen_sibling_tickers = HashSet::new();
         let mut normalized_slices = Vec::with_capacity(self.slices.len());
-        let mut weight_sum = 0.0_f64;
+        let mut weight_sum = 0.0;
 
         for slice in &self.slices {
             if !slice.weight.is_finite() || slice.weight <= 0.0 {
@@ -698,7 +713,7 @@ impl Account {
         date: &str,
         out: &mut BTreeMap<String, f64>,
     ) -> Result<(), BacktestError> {
-        if self.cash.abs() > 1e-6 {
+        if self.cash.abs() > REPORTABLE_DOLLAR_EPSILON {
             *out.entry("CASH".to_string()).or_insert(0.0) += self.cash;
         }
         for holding in &self.holdings {
@@ -740,7 +755,7 @@ impl Account {
     ) -> Result<BTreeMap<String, f64>, BacktestError> {
         let total = self.total_value(prices, date)?;
         let values = self.leaf_values(prices, date)?;
-        if total <= 1e-12 {
+        if total <= ZERO_DENOMINATOR_EPSILON {
             return Ok(BTreeMap::new());
         }
         let mut pcts: BTreeMap<String, f64> = values
@@ -766,7 +781,7 @@ impl Account {
         date: &str,
     ) -> Result<f64, BacktestError> {
         let total = self.total_value(prices, date)?;
-        if total <= 1e-12 {
+        if total <= ZERO_DENOMINATOR_EPSILON {
             return Ok(0.0);
         }
         let invested = (total - self.total_cash()).max(0.0);
@@ -785,7 +800,7 @@ impl Account {
         let mut per_ticker = BTreeMap::new();
 
         for (ticker, (w_sum, w_exp_sum)) in by_ticker {
-            if w_sum > 1e-12 {
+            if w_sum > ZERO_DENOMINATOR_EPSILON {
                 let avg = (w_exp_sum / w_sum).clamp(0.0, 1.0);
                 per_ticker.insert(ticker, (avg * 10_000.0).round() / 10_000.0);
                 total_weight += w_sum;
@@ -793,7 +808,7 @@ impl Account {
             }
         }
 
-        let portfolio_exposure = if total_weight > 1e-12 {
+        let portfolio_exposure = if total_weight > ZERO_DENOMINATOR_EPSILON {
             (weighted_exposure / total_weight).clamp(0.0, 1.0)
         } else {
             1.0
@@ -830,7 +845,7 @@ impl Account {
     /// and financing cost accrued on negative cash (margin borrowing) balances across the tree.
     #[must_use]
     pub fn accrue_cash(self, daily_rf_rate: f64) -> Self {
-        let cash = if self.cash.abs() > 1e-12 {
+        let cash = if self.cash.abs() > DOLLAR_EPSILON {
             self.cash * (1.0 + daily_rf_rate)
         } else {
             self.cash
@@ -902,7 +917,7 @@ impl Account {
         date: &str,
     ) -> Result<(Self, f64), BacktestError> {
         let use_drip = ancestor_drip || self.has_drip_strategy();
-        let mut pooled_cash = 0.0_f64;
+        let mut pooled_cash = 0.0;
         let mut next_holdings = Vec::with_capacity(self.holdings.len());
 
         for holding in self.holdings {
@@ -969,7 +984,7 @@ impl Account {
         }
 
         let deltas = water_fill_slice_deltas(&slice_values, &active_weights, cash_amount);
-        let mut deployed = 0.0_f64;
+        let mut deployed = 0.0;
         let mut next_holdings = Vec::with_capacity(self.holdings.len());
 
         for (holding, delta) in self.holdings.into_iter().zip(deltas) {
@@ -1012,8 +1027,8 @@ impl Account {
     /// this portfolio tree (excluding cash and zero-base synthetic cash-parking slices).
     #[must_use]
     pub(crate) fn effective_exposure(&self) -> f64 {
-        let mut base_sum = 0.0_f64;
-        let mut active_sum = 0.0_f64;
+        let mut base_sum = 0.0;
+        let mut active_sum = 0.0;
         for holding in &self.holdings {
             if holding.base_target_weight <= 0.0 {
                 continue;
@@ -1027,7 +1042,7 @@ impl Account {
             };
             active_sum += holding.base_target_weight * child_exp;
         }
-        if base_sum <= 1e-12 {
+        if base_sum <= ZERO_DENOMINATOR_EPSILON {
             0.0
         } else {
             (active_sum / base_sum).clamp(0.0, 1.0)
@@ -1040,7 +1055,7 @@ impl Account {
         let mut totals = BTreeMap::new();
         self.accumulate_lookthrough_base_weights(1.0, &mut totals);
         let sum: f64 = totals.values().copied().sum();
-        if sum > 1e-12 {
+        if sum > ZERO_DENOMINATOR_EPSILON {
             for w in totals.values_mut() {
                 *w /= sum;
             }
@@ -1093,7 +1108,7 @@ impl Account {
             }
             let price = lookup_price(prices, ticker, date)?;
             let dollar_delta = share_delta * price;
-            if dollar_delta.abs() < 1e-6 {
+            if dollar_delta.abs() < REPORTABLE_DOLLAR_EPSILON {
                 continue;
             }
             let side = if share_delta > 0.0 {
@@ -1156,7 +1171,7 @@ impl Account {
                 return Ok(());
             }
             Some(Action::AdjustSlices(deltas)) => {
-                let mut applied_total = 0.0_f64;
+                let mut applied_total = 0.0;
                 for (holding, &delta_dollars) in self.holdings.iter_mut().zip(deltas.iter()) {
                     if delta_dollars.abs() > DOLLAR_EPSILON {
                         holding.adjust_by_dollars(delta_dollars, prices, date)?;
