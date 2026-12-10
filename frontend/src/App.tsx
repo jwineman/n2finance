@@ -39,6 +39,7 @@ import {
   type BacktestTab,
   buildChartSearchParams,
   type ChartScale,
+  DEFAULT_BENCHMARK_TICKER,
   parseBacktestTabFromPathname,
   parsePageFromPathname,
   pathForBacktestTab,
@@ -102,7 +103,7 @@ export default function App() {
   const [config, setConfig] = useState<TestRunConfig>(() => ({
     selectedPortfolioKey: initialStore.selectedPortfolioKey,
     strategies: [],
-    benchmarkTicker: initialStore.urlState.benchmarkTicker ?? '',
+    benchmarkTicker: initialStore.urlState.benchmarkTicker ?? DEFAULT_BENCHMARK_TICKER,
     alignToBenchmarks: true,
     initialCapital: '10000',
     riskFreeRate: { kind: 'historical' },
@@ -405,11 +406,6 @@ export default function App() {
   const handleRemoveBenchmark = useCallback(
     (ticker: string) => {
       removeBenchmark();
-      setConfig((prev) =>
-        prev.benchmarkTicker.trim().toUpperCase() === ticker
-          ? { ...prev, benchmarkTicker: '' }
-          : prev
-      );
       setHiddenSeries((prev) => {
         const next = { ...prev };
         delete next[ticker];
