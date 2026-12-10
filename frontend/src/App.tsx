@@ -1165,6 +1165,12 @@ export default function App() {
                                 ticker: null,
                               })
                             }
+                            onChangeTickerFilter={(ticker) =>
+                              handleChangeRebalanceFilter({
+                                ...activeRebalanceFilter,
+                                ticker,
+                              })
+                            }
                           >
                             {selectedRebalancePortfolio && (
                               <ExposureAllocationSection

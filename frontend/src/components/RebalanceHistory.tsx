@@ -342,7 +342,7 @@ export function RebalanceHistory({
               <div className="max-h-[340px] overflow-auto">
                 {totalCount > events.length && (
                   <div className="border-b border-slate-800/80 bg-slate-950/60 px-5 py-2 text-[11px] text-slate-400">
-                    Showing first {events.length} of {totalCount} rebalance events
+                    Showing latest {events.length} of {totalCount} rebalance events
                   </div>
                 )}
                 {hasAnyFilter && (

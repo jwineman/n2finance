@@ -66,6 +66,7 @@ interface EquityChartProps {
   onClearSelectedEvents?: () => void;
   onClearStrategyFilter?: () => void;
   onClearTradeFilter?: () => void;
+  onChangeTickerFilter?: (ticker: string | null) => void;
   className?: string;
   children?: ReactNode;
 }
@@ -205,6 +206,7 @@ export function EquityChart({
   onClearSelectedEvents,
   onClearStrategyFilter,
   onClearTradeFilter,
+  onChangeTickerFilter,
   className = 'rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-xl shadow-black/30',
   children,
 }: EquityChartProps) {
@@ -451,6 +453,16 @@ export function EquityChart({
     }
     return out;
   }, [data.series, showDcaDollars, dcaSeriesKey, pinnedDates, rebalanceEventByDate]);
+
+  const trendTickers = useMemo(() => {
+    const set = new Set<string>();
+    for (const pt of telemetry) {
+      for (const ticker of Object.keys(pt.ticker_trend_exposure ?? {})) {
+        set.add(ticker);
+      }
+    }
+    return [...set].sort();
+  }, [telemetry]);
 
   const trendRegimeSummary = useMemo(() => {
     if (!showTrendShading) {
@@ -912,10 +924,45 @@ export function EquityChart({
           )}
 
           {showTrendShading && trendRegimeSummary.bands.length > 0 ? (
-            <span className="inline-flex items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
+            <span className="inline-flex flex-wrap items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
               <span className="text-slate-400">
                 Trend shading ({tickerFilter ?? 'Portfolio'}):
               </span>
+              {trendTickers.length > 1 && onChangeTickerFilter && (
+                <span
+                  role="group"
+                  aria-label="Trend shading asset selector"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-slate-700/70 bg-slate-950/90 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={tickerFilter === null}
+                    onClick={() => onChangeTickerFilter(null)}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                      tickerFilter === null
+                        ? 'bg-sky-500/25 text-sky-200'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Portfolio
+                  </button>
+                  {trendTickers.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-pressed={tickerFilter === t}
+                      onClick={() => onChangeTickerFilter(t)}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                        tickerFilter === t
+                          ? 'bg-sky-500/25 text-sky-200'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 text-emerald-300">
                 <span className="h-2 w-2 rounded-sm bg-emerald-500/70" />
                 Full ({trendRegimeSummary.fullPct}%)

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { copyChartScreenshot } from '../lib/chartScreenshot';
@@ -244,6 +244,7 @@ describe('EquityChart screenshot camera button', () => {
     const onClearSelectedEvents = vi.fn();
     const onClearStrategyFilter = vi.fn();
     const onClearTradeFilter = vi.fn();
+    const onChangeTickerFilter = vi.fn();
     const ev1 = {
       date: '2024-01-03',
       portfolio_value: 10500,
@@ -265,21 +266,21 @@ describe('EquityChart screenshot camera button', () => {
         date: '2024-01-02',
         gross_exposure_pct: 140,
         trend_exposure: 1.0,
-        ticker_trend_exposure: { VT: 1.0 },
+        ticker_trend_exposure: { VT: 1.0, IBIT: 1.0 },
         weights: { VT: 60, SPY: 40 },
       },
       {
         date: '2024-01-03',
         gross_exposure_pct: 50,
         trend_exposure: 0.5,
-        ticker_trend_exposure: { VT: 0.5 },
+        ticker_trend_exposure: { VT: 0.5, IBIT: 0.0 },
         weights: { VT: 20, SPY: 30, CASH: 50 },
       },
       {
         date: '2024-01-04',
         gross_exposure_pct: 0,
         trend_exposure: 0.0,
-        ticker_trend_exposure: { VT: 0.0 },
+        ticker_trend_exposure: { VT: 0.0, IBIT: 0.0 },
         weights: { CASH: 100 },
       },
     ];
@@ -315,18 +316,25 @@ describe('EquityChart screenshot camera button', () => {
         onClearSelectedEvents={onClearSelectedEvents}
         onClearStrategyFilter={onClearStrategyFilter}
         onClearTradeFilter={onClearTradeFilter}
+        onChangeTickerFilter={onChangeTickerFilter}
       />
     );
 
     const overlayRegion = screen.getByRole('region', { name: /active chart rebalance markers/i });
     expect(overlayRegion).toHaveTextContent(/trend 21\/126d weekly/i);
-    // Green/yellow/red Trend background shading legend across visible days
+    // Green/yellow/red Trend background shading legend across visible days + inline asset switcher
     expect(overlayRegion).toHaveTextContent(/trend shading \(vt\):/i);
     expect(overlayRegion).toHaveTextContent(/full \(33%\)/i);
     expect(overlayRegion).toHaveTextContent(/half \(33%\)/i);
     expect(overlayRegion).toHaveTextContent(/zero \(33%\)/i);
     expect(overlayRegion).toHaveTextContent(/2024-01-03/);
     expect(overlayRegion).toHaveTextContent(/2024-01-04/);
+
+    const switcher = screen.getByRole('group', { name: /trend shading asset selector/i });
+    await user.click(within(switcher).getByRole('button', { name: 'IBIT' }));
+    expect(onChangeTickerFilter).toHaveBeenCalledWith('IBIT');
+    await user.click(within(switcher).getByRole('button', { name: 'Portfolio' }));
+    expect(onChangeTickerFilter).toHaveBeenCalledWith(null);
 
     await user.click(screen.getByRole('button', { name: /clear pinned rebalance 2024-01-03/i }));
     expect(onRemoveSelectedEvent).toHaveBeenCalledWith('2024-01-03');
