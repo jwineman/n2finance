@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Parses version-controlled historical index CSVs from `data/indexes/` (configured in
+ * Parses optional local historical index CSVs from `data/indexes/` (configured in
  * `data/indexes/manifest.json`) and imports them into local or remote Cloudflare KV
  * (`MARKET_CACHE`) using the exact `bars:<SYMBOL>` + `CachedTickerInfo` format expected
  * by `worker/src/cache.rs` (`CloudflareKvDataStore`).
@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { isValidRealKvNamespaceId, resolveKvNamespaceId } from './wrangler-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,7 +94,7 @@ Options:
   --dry-run             Parse, validate, and print summary without writing to KV
   --only <SYMBOL>       Import only the matching manifest symbol (e.g. IDX-SGCTA)
   --binding <name>      KV binding name in wrangler.jsonc (default: MARKET_CACHE)
-  --namespace-id <id>   Explicit KV namespace ID (overrides --binding)
+  --namespace-id <id>   Explicit KV namespace ID (defaults to CLOUDFLARE_KV_NAMESPACE_ID)
   --preview             Target the preview namespace
   -h, --help            Show this help message`);
 }
@@ -370,14 +371,13 @@ function main() {
   for (const entry of entries) {
     const csvPath = path.join(INDEXES_DIR, entry.file);
     if (!fs.existsSync(csvPath)) {
-      if (entry.optional) {
-        console.log(
-          `  [skip] ${entry.symbol.padEnd(14)} (${entry.file} not found — optional; ${entry.notes ?? 'drop CSV here to enable'})`
-        );
-        continue;
+      const hint = entry.sourceUrl ?? entry.notes ?? 'drop CSV in data/indexes/ to enable';
+      if (opts.only) {
+        console.error(`Missing CSV file for ${entry.symbol}: ${csvPath}\n  Source: ${hint}`);
+        process.exit(1);
       }
-      console.error(`Missing required CSV file: ${csvPath}`);
-      process.exit(1);
+      console.log(`  [skip] ${entry.symbol.padEnd(14)} (${entry.file} not found — ${hint})`);
+      continue;
     }
 
     const csvText = fs.readFileSync(csvPath, 'utf8');
@@ -435,6 +435,21 @@ function main() {
     return;
   }
 
+  const effectiveNamespaceId = resolveKvNamespaceId({
+    explicitId: opts.namespaceId,
+    binding: opts.binding,
+  });
+
+  if (opts.mode === 'remote' && !isValidRealKvNamespaceId(effectiveNamespaceId)) {
+    console.error(
+      `\nError: CLOUDFLARE_KV_NAMESPACE_ID is not set (and --namespace-id was not provided).\n` +
+        `Create your Cloudflare KV namespace first:\n\n` +
+        `  npx wrangler kv namespace create ${opts.binding}\n\n` +
+        `Then set CLOUDFLARE_KV_NAMESPACE_ID in .env (see .env.example) or pass --namespace-id <id>.`
+    );
+    process.exit(1);
+  }
+
   const batches = chunkForBulkPut(records);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-index-import-'));
   let exitCode = 0;
@@ -452,8 +467,8 @@ function main() {
       fs.writeFileSync(batchFile, JSON.stringify(batches[idx]));
 
       const args = [...basePrefix, 'kv', 'bulk', 'put', batchFile];
-      if (opts.namespaceId) {
-        args.push('--namespace-id', opts.namespaceId);
+      if (effectiveNamespaceId) {
+        args.push('--namespace-id', effectiveNamespaceId);
       } else {
         args.push('--binding', opts.binding);
       }
