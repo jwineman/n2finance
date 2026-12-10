@@ -290,19 +290,33 @@ describe('PortfolioBuilder (Home Test Panel)', () => {
     );
   });
 
-  it('defaults Benchmark Ticker to VT, uppercases custom input, and supports clearing via ×', async () => {
+  it('requires a valid Benchmark Ticker (defaults to VT, uppercases input, and disables Test when empty or invalid)', async () => {
     const user = userEvent.setup();
     render(<Harness />);
 
     await user.click(screen.getByRole('button', { name: /create backtest/i }));
-    const benchInput = screen.getByLabelText(/^benchmark ticker$/i);
+    const benchInput = screen.getByLabelText(/^benchmark ticker/i);
     expect(benchInput).toHaveValue('VT');
+    expect(benchInput).toBeRequired();
+    expect(
+      screen.queryByRole('button', { name: /clear benchmark ticker/i })
+    ).not.toBeInTheDocument();
+
+    await user.clear(benchInput);
+    expect(benchInput).toHaveValue('');
+    expect(screen.getByRole('button', { name: /^test$/i })).toBeDisabled();
+    expect(
+      screen
+        .getAllByRole('tooltip')
+        .some((el) => /enter a benchmark ticker/i.test(el.textContent ?? ''))
+    ).toBe(true);
+
+    await user.type(benchInput, '!!!');
+    expect(screen.getByRole('button', { name: /^test$/i })).toBeDisabled();
 
     await user.clear(benchInput);
     await user.type(benchInput, 'qqq');
     expect(benchInput).toHaveValue('QQQ');
-
-    await user.click(screen.getByRole('button', { name: /clear benchmark ticker/i }));
-    expect(benchInput).toHaveValue('');
+    expect(screen.getByRole('button', { name: /^test$/i })).toBeEnabled();
   });
 });

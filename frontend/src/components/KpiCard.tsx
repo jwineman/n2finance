@@ -59,9 +59,48 @@ function Footer({ children }: KpiCardFooterProps) {
   );
 }
 
+interface KpiCardComparisonProps {
+  benchmarkLabel: string;
+  benchmarkValue: string;
+  delta: string;
+  tone: ValueTone;
+  title?: string;
+}
+
+const DELTA_BADGE_CLASSES: Record<ValueTone, string> = {
+  neutral: 'bg-slate-800/80 text-slate-300',
+  positive: 'bg-emerald-500/15 text-emerald-400',
+  negative: 'bg-rose-500/15 text-rose-400',
+};
+
+function Comparison({
+  benchmarkLabel,
+  benchmarkValue,
+  delta,
+  tone,
+  title,
+}: KpiCardComparisonProps) {
+  return (
+    <div
+      title={title}
+      className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-800/70 pt-2 font-mono text-[11px]"
+    >
+      <span className="truncate text-slate-400">
+        vs {benchmarkLabel} {benchmarkValue}
+      </span>
+      <span
+        className={`tabular-nums shrink-0 rounded-md px-1.5 py-0.5 font-semibold ${DELTA_BADGE_CLASSES[tone]}`}
+      >
+        {delta}
+      </span>
+    </div>
+  );
+}
+
 export const KpiCard = {
   Root,
   Header,
   Value,
   Footer,
+  Comparison,
 };

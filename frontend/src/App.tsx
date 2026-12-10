@@ -88,7 +88,6 @@ export default function App() {
     loadingBacktest,
     error,
     runUserBacktest,
-    removeBenchmark,
     saveBasePortfolio,
     deleteBasePortfolio,
     removeActiveBacktest,
@@ -152,10 +151,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const allSeriesKeys = useMemo(
-    () => (benchmarkTicker ? [benchmarkTicker] : []),
-    [benchmarkTicker]
-  );
+  const allSeriesKeys = useMemo(() => [benchmarkTicker], [benchmarkTicker]);
 
   const currentSearch = useMemo(() => {
     const params = buildChartSearchParams(
@@ -274,7 +270,7 @@ export default function App() {
     setHiddenSeries((prev) => ({
       ...prev,
       [outcome.backtestKey]: false,
-      ...(outcome.benchmarkTicker ? { [outcome.benchmarkTicker]: false } : {}),
+      [outcome.benchmarkTicker]: false,
     }));
     setSelectedStrategyKey(outcome.backtestKey);
     if (backtestTab !== 'chart') {
@@ -401,19 +397,6 @@ export default function App() {
       setSelectedStrategyKey((prev) => (prev === targetKey ? null : prev));
     },
     [removeActiveBacktest]
-  );
-
-  const handleRemoveBenchmark = useCallback(
-    (ticker: string) => {
-      removeBenchmark();
-      setHiddenSeries((prev) => {
-        const next = { ...prev };
-        delete next[ticker];
-        return next;
-      });
-      setSelectedStrategyKey((prev) => (prev === ticker ? null : prev));
-    },
-    [removeBenchmark]
   );
 
   const handleSaveStrategy = useCallback(
@@ -761,23 +744,8 @@ export default function App() {
       ),
     [commonView]
   );
-  const visibleOtherBuiltIns = useMemo(
-    () =>
-      builtInBenchmarks.filter(
-        (b) => !hiddenSeries[b.ticker] && b.ticker !== selectedStrategy?.key
-      ),
-    [builtInBenchmarks, hiddenSeries, selectedStrategy?.key]
-  );
-  const refBenchmark =
-    visibleOtherBuiltIns.find((b) => b.ticker === 'SPY') ??
-    visibleOtherBuiltIns.find((b) => b.ticker === 'VT') ??
-    visibleOtherBuiltIns[0] ??
-    builtInBenchmarks.find((b) => b.ticker !== selectedStrategy?.key && b.ticker === 'SPY') ??
-    builtInBenchmarks.find((b) => b.ticker !== selectedStrategy?.key);
-  const refBenchLabel =
-    refBenchmark?.ticker === 'VT'
-      ? 'Global'
-      : (refBenchmark?.label ?? 'S&P 500');
+  const refBenchmark = builtInBenchmarks.find((b) => b.ticker !== selectedStrategy?.key);
+  const refBenchLabel = refBenchmark?.ticker ?? benchmarkTicker;
 
   return (
     <div className="min-h-screen bg-[#060a12] text-slate-100">
@@ -1138,7 +1106,6 @@ export default function App() {
                             onToggleRebalances={handleToggleRebalances}
                             activePortfolioKey={selectedStrategy?.key ?? activeBacktestKey ?? ''}
                             onRemoveBacktest={handleRemoveBacktest}
-                            onRemoveBenchmark={handleRemoveBenchmark}
                             dcaSummary={activeDcaSummary}
                             dcaMode={dcaChartMode}
                             onChangeDcaMode={setDcaChartMode}

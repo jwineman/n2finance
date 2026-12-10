@@ -1641,23 +1641,29 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(within(growthSection).queryByText(/gross exposure & leverage/i)).not.toBeInTheDocument();
   });
 
-  it('replaces the single active chart benchmark when running a backtest with a custom ticker and removes it cleanly via ×', async () => {
+  it('requires a benchmark ticker, replaces the active benchmark on submit, and updates all 4 KPI cards to compare against it', async () => {
     const user = userEvent.setup();
     render(<App />);
 
     const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
     expect(within(toggleGroup).getByRole('button', { name: 'Global Stock Market' })).toBeInTheDocument();
+    // Benchmark cannot be removed from the graph via an × button (only toggled or replaced)
+    expect(
+      within(toggleGroup).queryByRole('button', { name: /remove benchmark/i })
+    ).not.toBeInTheDocument();
 
-    // Change Benchmark Ticker to custom ticker VTI and run Test
+    // Open Create Backtest: clearing Benchmark Ticker disables Test
     await user.click(screen.getByRole('button', { name: /^create backtest$/i }));
-    const benchInput = screen.getByLabelText(/^benchmark ticker$/i);
+    const benchInput = screen.getByLabelText(/^benchmark ticker/i);
     expect(benchInput).toHaveValue('VT');
     await user.clear(benchInput);
+    expect(screen.getByRole('button', { name: /^test$/i })).toBeDisabled();
+
+    // Enter custom ticker VTI and run Test -> VTI replaces Global Stock Market on chart and in all 4 KPI boxes
     await user.type(benchInput, 'vti');
     expect(benchInput).toHaveValue('VTI');
     await user.click(screen.getByRole('button', { name: /^test$/i }));
 
-    // Single benchmark slot: VTI replaces Global Stock Market alongside the new Bogle 3-Fund backtest
     await waitFor(() => {
       expect(within(toggleGroup).getByRole('button', { name: 'VTI' })).toHaveAttribute(
         'aria-pressed',
@@ -1673,24 +1679,10 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     ).not.toBeInTheDocument();
     expect(parseChartUrlState(window.location.search).benchmarkTicker).toBe('VTI');
 
-    // Clicking × on the VTI benchmark pill removes it while keeping Bogle 3-Fund plotted;
-    // Create Backtest does not secretly blank out the form into a misleading placeholder
-    await user.click(within(toggleGroup).getByRole('button', { name: /remove benchmark vti/i }));
-    expect(within(toggleGroup).queryByRole('button', { name: 'VTI' })).not.toBeInTheDocument();
-    expect(within(toggleGroup).getByRole('button', { name: 'Bogle 3-Fund' })).toBeInTheDocument();
-    await waitFor(() => {
-      expect(parseChartUrlState(window.location.search).benchmarkTicker).toBeNull();
-    });
-
-    // Clearing the Benchmark Ticker input explicitly (placeholder "None") and submitting omits any benchmark
-    await user.click(screen.getByRole('button', { name: /clear benchmark ticker/i }));
-    expect(benchInput).toHaveValue('');
-    expect(benchInput).toHaveAttribute('placeholder', 'None');
-    await user.click(screen.getByRole('button', { name: /^test$/i }));
-    expect(within(toggleGroup).queryByRole('button', { name: 'VTI' })).not.toBeInTheDocument();
-    expect(
-      within(toggleGroup).queryByRole('button', { name: 'Global Stock Market' })
-    ).not.toBeInTheDocument();
+    // All 4 KPI boxes compare the selected strategy (Bogle 3-Fund) against VTI
+    const growthSection = document.getElementById('growth-chart-section')!;
+    expect(within(growthSection).getByText(/vs VTI$/i)).toBeInTheDocument();
+    expect(within(growthSection).getAllByText(/^vs VTI /i)).toHaveLength(4);
   });
 
   it('defaults Benchmark Ticker to VT even on a no-benchmark URL and adds VT to the graph on submit', async () => {
@@ -1710,16 +1702,20 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     render(<App />);
 
     const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
-    expect(
-      within(toggleGroup).queryByRole('button', { name: 'Global Stock Market' })
-    ).not.toBeInTheDocument();
+    // Even on a custom-only shared URL, VT is loaded (dimmed on chart) so the 4 KPI boxes compare against VT
+    await waitFor(() => {
+      expect(
+        within(toggleGroup).getByRole('button', { name: 'Global Stock Market' })
+      ).toHaveAttribute('aria-pressed', 'false');
+    });
+    const growthSection = document.getElementById('growth-chart-section')!;
+    expect(within(growthSection).getAllByText(/^vs VT /i)).toHaveLength(4);
 
-    // Open Create Backtest: Benchmark Ticker should already be pre-filled with real value "VT"
+    // Open Create Backtest: Benchmark Ticker is pre-filled with "VT", and submitting unhides VT on the graph
     await user.click(screen.getByRole('button', { name: /^create backtest$/i }));
-    const benchInput = screen.getByLabelText(/^benchmark ticker$/i);
+    const benchInput = screen.getByLabelText(/^benchmark ticker/i);
     expect(benchInput).toHaveValue('VT');
 
-    // Submitting without editing Benchmark Ticker adds Global Stock Market (VT) to the graph
     await user.click(screen.getByRole('button', { name: /^test$/i }));
     await waitFor(() => {
       expect(

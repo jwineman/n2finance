@@ -71,6 +71,10 @@ const MAX_SHARED_NESTING_DEPTH = 8;
 const TICKER_PATTERN = /^(?:\^[A-Z0-9]|[A-Z0-9])[A-Z0-9.\-^]{0,15}$/;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+export function isValidTickerSymbol(raw: string): boolean {
+  return TICKER_PATTERN.test(raw.trim().toUpperCase());
+}
+
 export interface UrlPortfolio {
   name: string;
   allocations: AllocationInput[];
