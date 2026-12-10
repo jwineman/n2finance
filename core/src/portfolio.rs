@@ -3,7 +3,7 @@
 use crate::backtest::MAX_PORTFOLIO_ALLOCATIONS;
 use crate::error::BacktestError;
 use crate::models::AllocationInput;
-use crate::strategy::{DividendMode, Strategy, water_fill_slice_deltas};
+use crate::strategy::{DividendPolicy, Strategy, water_fill_slice_deltas};
 use crate::yahoo_parse::normalize_ticker;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -870,21 +870,21 @@ impl Account {
         }
     }
 
-    /// Returns the explicit [`DividendMode`] attached directly to this node, if any.
-    fn explicit_dividend_mode(&self) -> Option<DividendMode> {
+    /// Returns the explicit [`DividendPolicy`] attached directly to this node, if any.
+    fn explicit_dividend_policy(&self) -> Option<DividendPolicy> {
         self.strategies.iter().find_map(|s| match s {
-            Strategy::DividendReinvestment { mode, .. } => Some(*mode),
+            Strategy::DividendReinvestment { policy, .. } => Some(*policy),
             _ => None,
         })
     }
 
     /// Processes ex-dividend cash payouts across the account tree, returning the updated
     /// [`Account`] value:
-    /// - The root starts with [`DividendMode::default`] (`WaterFill`), and any node carrying
-    ///   [`Strategy::DividendReinvestment`] sets the active [`DividendMode`] for its subtree.
-    /// - Under [`DividendMode::Drip`], each leaf reinvests its cash dividend back into the same
+    /// - The root starts with [`DividendPolicy::default`] (`WaterFill`), and any node carrying
+    ///   [`Strategy::DividendReinvestment`] sets the active [`DividendPolicy`] for its subtree.
+    /// - Under [`DividendPolicy::Drip`], each leaf reinvests its cash dividend back into the same
     ///   paying ticker.
-    /// - Under [`DividendMode::WaterFill`], cash dividends are pooled and deployed into the most
+    /// - Under [`DividendPolicy::WaterFill`], cash dividends are pooled and deployed into the most
     ///   underweight active slices via [`Self::water_fill_cash`].
     ///
     /// # Errors
@@ -899,8 +899,12 @@ impl Account {
         if day_div_yields.is_empty() {
             return Ok(self);
         }
-        let (mut next, pooled_cash) =
-            self.route_dividends(DividendMode::default(), ex_div_prices, day_div_yields, date)?;
+        let (mut next, pooled_cash) = self.route_dividends(
+            DividendPolicy::default(),
+            ex_div_prices,
+            day_div_yields,
+            date,
+        )?;
         if pooled_cash > DOLLAR_EPSILON {
             next = next.water_fill_cash(pooled_cash, ex_div_prices, date)?;
         }
@@ -909,13 +913,13 @@ impl Account {
 
     fn route_dividends(
         self,
-        inherited_mode: DividendMode,
+        inherited_policy: DividendPolicy,
         ex_div_prices: &BTreeMap<String, f64>,
         day_div_yields: &BTreeMap<String, f64>,
         date: &str,
     ) -> Result<(Self, f64), BacktestError> {
-        let own_mode = self.explicit_dividend_mode();
-        let effective_mode = own_mode.unwrap_or(inherited_mode);
+        let own_policy = self.explicit_dividend_policy();
+        let effective_policy = own_policy.unwrap_or(inherited_policy);
         let mut pooled_cash = 0.0;
         let mut next_holdings = Vec::with_capacity(self.holdings.len());
 
@@ -929,9 +933,9 @@ impl Account {
                     {
                         let price = lookup_price(ex_div_prices, &ticker, date)?;
                         let cash_div = shares * price * (y / (1.0 - y));
-                        match effective_mode {
-                            DividendMode::Drip => shares += cash_div / price,
-                            DividendMode::WaterFill => pooled_cash += cash_div,
+                        match effective_policy {
+                            DividendPolicy::Drip => shares += cash_div / price,
+                            DividendPolicy::WaterFill => pooled_cash += cash_div,
                         }
                     }
                     next_holdings.push(Holding {
@@ -941,7 +945,7 @@ impl Account {
                 }
                 Position::SubAccount(sub) => {
                     let (next_sub, child_pool) =
-                        sub.route_dividends(effective_mode, ex_div_prices, day_div_yields, date)?;
+                        sub.route_dividends(effective_policy, ex_div_prices, day_div_yields, date)?;
                     pooled_cash += child_pool;
                     next_holdings.push(Holding {
                         position: Position::SubAccount(Box::new(next_sub)),
@@ -957,8 +961,8 @@ impl Account {
         };
         // If a sub-account explicitly overrides an ancestor's DRIP policy with WaterFill,
         // deploy its pooled dividends across its own slices instead of pooling up to a DRIP parent.
-        if own_mode == Some(DividendMode::WaterFill)
-            && inherited_mode == DividendMode::Drip
+        if own_policy == Some(DividendPolicy::WaterFill)
+            && inherited_policy == DividendPolicy::Drip
             && pooled_cash > DOLLAR_EPSILON
         {
             next = next.water_fill_cash(pooled_cash, ex_div_prices, date)?;

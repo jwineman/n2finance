@@ -2,7 +2,7 @@ mod common;
 
 use backtester_core::models::RiskFreeRate;
 use backtester_core::portfolio::Portfolio;
-use backtester_core::strategy::{DividendMode, Strategy};
+use backtester_core::strategy::{DividendPolicy, Strategy};
 use common::{
     bars_from_prices, bars_with_dividends, market_data_from, portfolio_slice, run_bt, ticker_slice,
     trading_dates,
@@ -39,7 +39,7 @@ fn default_dividends_water_fill_underweight_slices_and_differ_from_drip_on_rebou
         slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
         strategies: vec![Strategy::DividendReinvestment {
             name: "Dividend Reinvestment (DRIP)".to_string(),
-            mode: DividendMode::Drip,
+            policy: DividendPolicy::Drip,
         }],
     };
 
@@ -113,7 +113,7 @@ fn dividend_water_fill_heals_drift_and_avoids_taxable_drift_rebalance() {
                 drift,
                 Strategy::DividendReinvestment {
                     name: "Dividend Reinvestment (DRIP)".to_string(),
-                    mode: DividendMode::Drip,
+                    policy: DividendPolicy::Drip,
                 },
             ],
         },
@@ -167,7 +167,7 @@ fn dividend_reinvestment_creates_new_cost_basis_tax_lots_and_prevents_double_tax
                 },
                 Strategy::DividendReinvestment {
                     name: "Dividend Reinvestment (DRIP)".to_string(),
-                    mode: DividendMode::Drip,
+                    policy: DividendPolicy::Drip,
                 },
             ],
         },
@@ -218,7 +218,7 @@ fn dividend_reinvestment_creates_new_cost_basis_tax_lots_and_prevents_double_tax
                 },
                 Strategy::DividendReinvestment {
                     name: "Dividend Reinvestment (DRIP)".to_string(),
-                    mode: DividendMode::Drip,
+                    policy: DividendPolicy::Drip,
                 },
             ],
         },
@@ -272,7 +272,7 @@ fn nested_portfolio_supports_default_water_fill_and_scoped_or_root_drip() {
         slices: vec![ticker_slice("DIVP", 100.0)],
         strategies: vec![Strategy::DividendReinvestment {
             name: "Dividend Reinvestment (DRIP)".to_string(),
-            mode: DividendMode::Drip,
+            policy: DividendPolicy::Drip,
         }],
     };
 
@@ -311,7 +311,7 @@ fn nested_portfolio_supports_default_water_fill_and_scoped_or_root_drip() {
             ],
             strategies: vec![Strategy::DividendReinvestment {
                 name: "Dividend Reinvestment (DRIP)".to_string(),
-                mode: DividendMode::Drip,
+                policy: DividendPolicy::Drip,
             }],
         },
         &md,
@@ -360,7 +360,7 @@ fn explicit_water_fill_strategy_matches_default_dividend_behavior_and_overrides_
             slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
             strategies: vec![Strategy::DividendReinvestment {
                 name: "Dividend Reinvestment (Water-Fill)".to_string(),
-                mode: DividendMode::WaterFill,
+                policy: DividendPolicy::WaterFill,
             }],
         },
         &md,
@@ -391,7 +391,7 @@ fn explicit_water_fill_strategy_matches_default_dividend_behavior_and_overrides_
         slices: vec![ticker_slice("DIVP", 50.0), ticker_slice("GROW", 50.0)],
         strategies: vec![Strategy::DividendReinvestment {
             name: "Dividend Reinvestment (Water-Fill)".to_string(),
-            mode: DividendMode::WaterFill,
+            policy: DividendPolicy::WaterFill,
         }],
     };
     let parent_drip_child_wf = run_bt(
@@ -403,7 +403,7 @@ fn explicit_water_fill_strategy_matches_default_dividend_behavior_and_overrides_
             ],
             strategies: vec![Strategy::DividendReinvestment {
                 name: "Dividend Reinvestment (DRIP)".to_string(),
-                mode: DividendMode::Drip,
+                policy: DividendPolicy::Drip,
             }],
         },
         &md,

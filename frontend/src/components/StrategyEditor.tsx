@@ -10,7 +10,7 @@ import {
 import type {
   CashFlowDirection,
   DcaFrequency,
-  DividendMode,
+  DividendPolicy,
   RebalanceCadence,
   Strategy,
   TrendRebalanceFreq,
@@ -78,7 +78,7 @@ export function StrategyEditor({
   const [dcaFrequency, setDcaFrequency] = useState<DcaFrequency>('monthly');
 
   // Dividend handling fields
-  const [dividendMode, setDividendMode] = useState<DividendMode>('water_fill');
+  const [dividendPolicy, setDividendPolicy] = useState<DividendPolicy>('water_fill');
 
   const driftNum = Number.parseFloat(driftThresholdPct);
   const rpVolNum = Number.parseInt(rpVolLookback, 10);
@@ -218,7 +218,7 @@ export function StrategyEditor({
       draft = {
         kind: 'dividend_reinvestment',
         name: '',
-        mode: dividendMode,
+        policy: dividendPolicy,
       };
     } else {
       const amt =
@@ -290,7 +290,7 @@ export function StrategyEditor({
     setDirection('contribute');
     setAmount('');
     setDcaFrequency('monthly');
-    setDividendMode('water_fill');
+    setDividendPolicy('water_fill');
   };
 
   const handleSave = () => {
@@ -870,13 +870,13 @@ export function StrategyEditor({
         {category === 'dividend_reinvestment' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-slate-400">Dividend Handling</span>
+              <span className="text-[11px] font-medium text-slate-400">Dividend Policy</span>
               <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950 p-0.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => setDividendMode('water_fill')}
+                  onClick={() => setDividendPolicy('water_fill')}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
-                    dividendMode === 'water_fill'
+                    dividendPolicy === 'water_fill'
                       ? 'bg-slate-800 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
@@ -885,9 +885,9 @@ export function StrategyEditor({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDividendMode('drip')}
+                  onClick={() => setDividendPolicy('drip')}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
-                    dividendMode === 'drip'
+                    dividendPolicy === 'drip'
                       ? 'bg-slate-800 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
@@ -897,7 +897,7 @@ export function StrategyEditor({
               </div>
             </div>
             <p className="text-[11px] leading-relaxed text-slate-400">
-              {dividendMode === 'water_fill'
+              {dividendPolicy === 'water_fill'
                 ? 'Water-fills cash dividends into underweight slices to heal portfolio drift (the system default when no dividend strategy is attached — attach explicitly to override a parent DRIP sleeve).'
                 : 'Reinvests each holding\u2019s cash dividends directly back into the same paying equity (DRIP), tracking each reinvestment as a new FIFO/HIFO cost-basis tax lot without counting as a rebalance.'}
             </p>
