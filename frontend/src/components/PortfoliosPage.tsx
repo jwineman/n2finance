@@ -2,7 +2,7 @@ import { Check, Layers, Pencil, Plus, Save, SlidersHorizontal, Trash2, X } from 
 import { useMemo, useState } from 'react';
 import type { Portfolio } from '../lib/portfolioStore';
 import {
-  collectInlineSliceStrategies,
+  collectNestedBuiltInStrategies,
   computeEffectiveLeafAllocations,
   computePortfolioLeafAllocations,
   formatStrategySummary,
@@ -407,7 +407,7 @@ export function PortfoliosPage({
               {portfolios.map((portfolio) => {
                 const pKey = portfolioKey(portfolio);
                 const nativeList = portfolio.strategies ?? [];
-                const sliceStrategies = collectInlineSliceStrategies(portfolio);
+                const nestedStrategies = collectNestedBuiltInStrategies(portfolio);
                 const usedBy = portfoliosUsingPortfolio(portfolios, pKey);
                 const isInUse = usedBy.length > 0;
                 const deleteDisabledReason = isInUse
@@ -427,7 +427,7 @@ export function PortfoliosPage({
                           .map((a) => `${formatWeightPct(a.weight)} ${a.ticker}`)
                           .join(' · ')}
                       </div>
-                      {(nativeList.length > 0 || sliceStrategies.length > 0) && (
+                      {(nativeList.length > 0 || nestedStrategies.length > 0) && (
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {nativeList.map((strat) => (
                             <span
@@ -438,13 +438,13 @@ export function PortfoliosPage({
                               {strat.name}
                             </span>
                           ))}
-                          {sliceStrategies.map(({ symbol, strategy }) => (
+                          {nestedStrategies.map(({ scope, strategy }, idx) => (
                             <span
-                              key={`${symbol}:${strategyKey(strategy)}`}
-                              title={`${symbol} slice strategy: ${formatStrategySummary(strategy)}`}
+                              key={`${scope}:${strategyKey(strategy)}:${idx}`}
+                              title={`${scope} built-in strategy: ${formatStrategySummary(strategy)}`}
                               className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 font-mono text-[10px] text-violet-200"
                             >
-                              {symbol}: {strategy.name}
+                              {scope}: {strategy.name}
                             </span>
                           ))}
                         </div>

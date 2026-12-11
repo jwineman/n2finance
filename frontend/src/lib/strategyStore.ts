@@ -892,6 +892,42 @@ export function collectInlineSliceStrategies(
   return out;
 }
 
+export interface NestedBuiltInStrategy {
+  /** Hierarchical sleeve path (e.g. `"KISS"`, `"VT"`, or `"KISS › IBIT"`). */
+  readonly scope: string;
+  readonly strategy: Strategy;
+}
+
+/**
+ * Recursively collects all built-in strategies attached to nested sub-portfolios and inline
+ * single-ticker sleeves inside `portfolio` (excluding `portfolio`'s own root `strategies`).
+ */
+export function collectNestedBuiltInStrategies(
+  portfolio: Pick<Portfolio, 'slices'>
+): NestedBuiltInStrategy[] {
+  const out: NestedBuiltInStrategy[] = [];
+
+  function walk(slices: readonly PortfolioSlice[], prefix: string, depth: number): void {
+    if (depth > MAX_RESOLVE_DEPTH) return;
+    for (const slice of slices) {
+      if (slice.kind !== 'portfolio') continue;
+      const child = slice.portfolio;
+      const label =
+        isInlineTickerPortfolio(child) && child.slices[0].kind === 'ticker'
+          ? child.slices[0].symbol
+          : child.name;
+      const scope = prefix ? `${prefix} › ${label}` : label;
+      for (const strategy of child.strategies ?? []) {
+        out.push({ scope, strategy });
+      }
+      walk(child.slices, scope, depth + 1);
+    }
+  }
+
+  walk(portfolio.slices, '', 0);
+  return out;
+}
+
 export function formatBacktestLabel(
   backtest: Pick<Backtest, 'portfolio' | 'overlay_strategies'>
 ): string {
