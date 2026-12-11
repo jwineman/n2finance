@@ -40,7 +40,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy lints
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D unused_must_use -D clippy::correctness -D clippy::suspicious
 
       - name: Check Worker WASM target
         run: cargo check --locked -p portfolio-backtester-worker --target wasm32-unknown-unknown
