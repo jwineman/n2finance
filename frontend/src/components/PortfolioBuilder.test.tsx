@@ -41,7 +41,6 @@ function Harness({
   onRun = vi.fn(),
   portfolios = DEFAULT_PORTFOLIOS,
   strategies = [],
-  onDeletePortfolio,
   onDeleteStrategy,
   onManagePortfolios,
   onManageStrategies,
@@ -50,7 +49,6 @@ function Harness({
   onRun?: () => void;
   portfolios?: Portfolio[];
   strategies?: Strategy[];
-  onDeletePortfolio?: (portfolio: Portfolio) => void;
   onDeleteStrategy?: (id: string) => void;
   onManagePortfolios?: () => void;
   onManageStrategies?: () => void;
@@ -64,7 +62,6 @@ function Harness({
       loading={false}
       portfolios={portfolios}
       strategies={strategies}
-      onDeletePortfolio={onDeletePortfolio}
       onDeleteStrategy={onDeleteStrategy}
       onManagePortfolios={onManagePortfolios}
       onManageStrategies={onManageStrategies}

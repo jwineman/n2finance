@@ -14,6 +14,7 @@ import type {
   TrendRebalanceFreq,
   VolTargetMode,
 } from '../types';
+import { getStorage, ISO_DATE_PATTERN, normalizeName } from '../utils';
 import {
   savePortfolioByAllocationKey,
   upsertPortfolio,
@@ -24,17 +25,9 @@ export type { Portfolio, PortfolioSlice, Strategy };
 
 export const STRATEGIES_STORAGE_KEY = 'portfolio-backtester:saved-strategies:v1';
 export const MAX_SAVED_STRATEGIES = 20;
+export const MIN_VOL_LOOKBACK_DAYS = 5;
+export const MAX_VOL_LOOKBACK_DAYS = 504;
 const MAX_RESOLVE_DEPTH = 8;
-
-function getStorage(storage?: Storage): Storage | null {
-  if (storage) return storage;
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
 
 export const DEFAULT_BORROW_SPREAD_PCT = 1.5;
 
@@ -53,7 +46,6 @@ const VALID_REBALANCE_CADENCES = new Set<RebalanceCadence>([
   'quarterly',
   'yearly',
 ]);
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function parseBorrowRate(raw: unknown): BorrowRate | null {
   if (raw === undefined) {
@@ -220,8 +212,8 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
     return (
       typeof c.vol_lookback_days === 'number' &&
       Number.isInteger(c.vol_lookback_days) &&
-      c.vol_lookback_days >= 5 &&
-      c.vol_lookback_days <= 504 &&
+      c.vol_lookback_days >= MIN_VOL_LOOKBACK_DAYS &&
+      c.vol_lookback_days <= MAX_VOL_LOOKBACK_DAYS &&
       typeof c.check_frequency === 'string' &&
       VALID_TREND_FREQS.has(c.check_frequency as TrendRebalanceFreq)
     );
@@ -235,8 +227,8 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
       c.target_vol_pct <= 100 &&
       typeof c.vol_lookback_days === 'number' &&
       Number.isInteger(c.vol_lookback_days) &&
-      c.vol_lookback_days >= 5 &&
-      c.vol_lookback_days <= 504 &&
+      c.vol_lookback_days >= MIN_VOL_LOOKBACK_DAYS &&
+      c.vol_lookback_days <= MAX_VOL_LOOKBACK_DAYS &&
       (c.target_mode === 'fixed' || c.target_mode === 'breadth_scaled') &&
       typeof c.check_frequency === 'string' &&
       VALID_TREND_FREQS.has(c.check_frequency as TrendRebalanceFreq)
@@ -762,51 +754,55 @@ export function computeEffectiveLeafAllocations(
 }
 
 export function formatStrategySummary(strategy: Strategy): string {
-  if (strategy.kind === 'trend_following') {
-    const dest = strategy.cash_ticker ? `→ ${strategy.cash_ticker}` : '→ Cash';
-    return `Trend ${strategy.fast_lookback_days}d/${strategy.slow_lookback_days}d · ${strategy.check_frequency} ${dest}`;
-  }
-  if (strategy.kind === 'drift_band_rebalance') {
-    return `Rebalance · Drift ±${strategy.threshold_pct}%`;
-  }
-  if (strategy.kind === 'time_based_rebalance') {
-    if (strategy.schedule.mode === 'calendar') {
-      const label =
-        strategy.schedule.cadence.charAt(0).toUpperCase() + strategy.schedule.cadence.slice(1);
-      return `Rebalance · ${label}`;
+  switch (strategy.kind) {
+    case 'trend_following': {
+      const dest = strategy.cash_ticker ? `→ ${strategy.cash_ticker}` : '→ Cash';
+      return `Trend ${strategy.fast_lookback_days}d/${strategy.slow_lookback_days}d · ${strategy.check_frequency} ${dest}`;
     }
-    return `Rebalance · every ${strategy.schedule.interval_days}d from ${strategy.schedule.start_date}`;
-  }
-  if (strategy.kind === 'risk_parity') {
-    return `Risk Parity · ${strategy.vol_lookback_days}d vol · ${strategy.check_frequency}`;
-  }
-  if (strategy.kind === 'volatility_targeting') {
-    const modeLabel = strategy.target_mode === 'breadth_scaled' ? ' · breadth-scaled' : ' · fixed';
-    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${modeLabel}`;
-  }
-  if (strategy.kind === 'leverage') {
-    const rate = formatBorrowRate(strategy.borrow_rate);
-    if (strategy.mode.mode === 'fixed_ratio') {
-      return `Fixed Leverage · ${strategy.mode.target_leverage}x · ${strategy.mode.check_frequency} · ${rate}`;
+    case 'drift_band_rebalance':
+      return `Rebalance · Drift ±${strategy.threshold_pct}%`;
+    case 'time_based_rebalance': {
+      if (strategy.schedule.mode === 'calendar') {
+        const label =
+          strategy.schedule.cadence.charAt(0).toUpperCase() + strategy.schedule.cadence.slice(1);
+        return `Rebalance · ${label}`;
+      }
+      return `Rebalance · every ${strategy.schedule.interval_days}d from ${strategy.schedule.start_date}`;
     }
-    if (strategy.mode.mode === 'fixed_debt') {
-      const amt = strategy.mode.debt_amount.toLocaleString('en-US', { maximumFractionDigits: 0 });
-      return `Fixed Debt · $${amt} · ${strategy.mode.check_frequency} · ${rate}`;
+    case 'risk_parity':
+      return `Risk Parity · ${strategy.vol_lookback_days}d vol · ${strategy.check_frequency}`;
+    case 'volatility_targeting': {
+      const modeLabel =
+        strategy.target_mode === 'breadth_scaled' ? ' · breadth-scaled' : ' · fixed';
+      return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${modeLabel}`;
     }
-    return `Max Leverage · up to ${strategy.mode.max_leverage}x · ${rate}`;
+    case 'leverage': {
+      const rate = formatBorrowRate(strategy.borrow_rate);
+      if (strategy.mode.mode === 'fixed_ratio') {
+        return `Fixed Leverage · ${strategy.mode.target_leverage}x · ${strategy.mode.check_frequency} · ${rate}`;
+      }
+      if (strategy.mode.mode === 'fixed_debt') {
+        const amt = strategy.mode.debt_amount.toLocaleString('en-US', {
+          maximumFractionDigits: 0,
+        });
+        return `Fixed Debt · $${amt} · ${strategy.mode.check_frequency} · ${rate}`;
+      }
+      return `Max Leverage · up to ${strategy.mode.max_leverage}x · ${rate}`;
+    }
+    case 'dividend_reinvestment':
+      return strategy.policy === 'water_fill'
+        ? 'Dividends · Water-fill underweight slices (Default)'
+        : 'Dividends · Reinvest in same equity (DRIP)';
+    case 'tax_drag': {
+      const methodLabel = strategy.lot_method === 'hifo' ? 'HIFO' : 'FIFO';
+      return `Annual Tax Drag · ${methodLabel} · ${strategy.short_term_rate_pct}% ST / ${strategy.long_term_rate_pct}% LT / ${strategy.dividend_rate_pct}% Div (paid Apr 15)`;
+    }
+    case 'dca': {
+      const sign = strategy.direction === 'contribute' ? '+' : '-';
+      const formattedAmt = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+      return `DCA ${sign}${formattedAmt} · ${strategy.frequency}`;
+    }
   }
-  if (strategy.kind === 'dividend_reinvestment') {
-    return strategy.policy === 'water_fill'
-      ? 'Dividends · Water-fill underweight slices (Default)'
-      : 'Dividends · Reinvest in same equity (DRIP)';
-  }
-  if (strategy.kind === 'tax_drag') {
-    const methodLabel = strategy.lot_method === 'hifo' ? 'HIFO' : 'FIFO';
-    return `Annual Tax Drag · ${methodLabel} · ${strategy.short_term_rate_pct}% ST / ${strategy.long_term_rate_pct}% LT / ${strategy.dividend_rate_pct}% Div (paid Apr 15)`;
-  }
-  const sign = strategy.direction === 'contribute' ? '+' : '-';
-  const formattedAmt = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
-  return `DCA ${sign}${formattedAmt} · ${strategy.frequency}`;
 }
 
 /** Matches Rust `StrategyPhase` execution order so portfolio display names are order-independent. */
@@ -838,43 +834,43 @@ const DCA_FREQ_UNIT: Record<DcaFrequency, string> = {
 
 /** Abbreviated human-readable tag appended after a portfolio's base name. */
 export function formatShortStrategyTag(strategy: Strategy): string {
-  if (strategy.kind === 'dca') {
-    const sign = strategy.direction === 'withdraw' ? '-' : '';
-    const amount = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
-    return `${sign}${amount}${DCA_FREQ_UNIT[strategy.frequency]}`;
-  }
-  if (strategy.kind === 'drift_band_rebalance') {
-    return `±${strategy.threshold_pct}% rebalance`;
-  }
-  if (strategy.kind === 'time_based_rebalance') {
-    return strategy.schedule.mode === 'calendar'
-      ? `${strategy.schedule.cadence} rebalance`
-      : `${strategy.schedule.interval_days}d rebalance`;
-  }
-  if (strategy.kind === 'risk_parity') {
-    return `RP ${strategy.vol_lookback_days}d`;
-  }
-  if (strategy.kind === 'trend_following') {
-    const dest = strategy.cash_ticker ? `→${strategy.cash_ticker}` : '';
-    return `Trend ${strategy.fast_lookback_days}/${strategy.slow_lookback_days}${dest}`;
-  }
-  if (strategy.kind === 'dividend_reinvestment') {
-    return strategy.policy === 'water_fill' ? 'Div Water-Fill' : 'DRIP';
-  }
-  if (strategy.kind === 'tax_drag') {
-    return `Tax ${strategy.short_term_rate_pct}/${strategy.long_term_rate_pct}/${strategy.dividend_rate_pct}%`;
-  }
-  if (strategy.kind === 'leverage') {
-    if (strategy.mode.mode === 'fixed_ratio') {
-      return `${strategy.mode.target_leverage}x lev`;
+  switch (strategy.kind) {
+    case 'dca': {
+      const sign = strategy.direction === 'withdraw' ? '-' : '';
+      const amount = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+      return `${sign}${amount}${DCA_FREQ_UNIT[strategy.frequency]}`;
     }
-    if (strategy.mode.mode === 'fixed_debt') {
-      const amt = strategy.mode.debt_amount.toLocaleString('en-US', { maximumFractionDigits: 0 });
-      return `$${amt} debt`;
+    case 'drift_band_rebalance':
+      return `±${strategy.threshold_pct}% rebalance`;
+    case 'time_based_rebalance':
+      return strategy.schedule.mode === 'calendar'
+        ? `${strategy.schedule.cadence} rebalance`
+        : `${strategy.schedule.interval_days}d rebalance`;
+    case 'risk_parity':
+      return `RP ${strategy.vol_lookback_days}d`;
+    case 'trend_following': {
+      const dest = strategy.cash_ticker ? `→${strategy.cash_ticker}` : '';
+      return `Trend ${strategy.fast_lookback_days}/${strategy.slow_lookback_days}${dest}`;
     }
-    return `max ${strategy.mode.max_leverage}x lev`;
+    case 'dividend_reinvestment':
+      return strategy.policy === 'water_fill' ? 'Div Water-Fill' : 'DRIP';
+    case 'tax_drag':
+      return `Tax ${strategy.short_term_rate_pct}/${strategy.long_term_rate_pct}/${strategy.dividend_rate_pct}%`;
+    case 'leverage': {
+      if (strategy.mode.mode === 'fixed_ratio') {
+        return `${strategy.mode.target_leverage}x lev`;
+      }
+      if (strategy.mode.mode === 'fixed_debt') {
+        const amt = strategy.mode.debt_amount.toLocaleString('en-US', {
+          maximumFractionDigits: 0,
+        });
+        return `$${amt} debt`;
+      }
+      return `max ${strategy.mode.max_leverage}x lev`;
+    }
+    case 'volatility_targeting':
+      return `${strategy.target_vol_pct}% vol`;
   }
-  return `${strategy.target_vol_pct}% vol`;
 }
 
 /** Formats `PORTFOLIO_NAME` + abbreviated strategy tags in canonical phase order. */
@@ -894,8 +890,8 @@ export function formatPortfolioDisplayName(
 
 /**
  * Formats a Backtest's display name as `PORTFOLIO_NAME` + short tags for **overlay strategies only**.
- * Native portfolio strategies (e.g. Prometheus Full Trend's built-in rules) are omitted from the suffix
- * because they are already part of the portfolio's identity.
+ * Native portfolio strategies (e.g. a portfolio's built-in trend/risk-parity rules) are omitted
+ * from the suffix because they are already part of the portfolio's identity.
  */
 export function formatBacktestDisplayName(
   portfolioName: string,
@@ -921,22 +917,37 @@ export function isInlineTickerPortfolio(portfolio: Portfolio): boolean {
 }
 
 /**
- * Collects human-readable slice-level strategy entries from inline single-ticker sleeves
- * (e.g. `{ symbol: 'VT', strategy }`) for display in portfolio summaries.
+ * Imports a portfolio into `existing`, returning any structurally identical portfolio verbatim,
+ * or appending a numeric suffix (`"Name 2"`, `"Name 3"`, ...) when the name conflicts with a
+ * different structure.
  */
-export function collectInlineSliceStrategies(
-  portfolio: Pick<Portfolio, 'slices'>
-): Array<{ symbol: string; strategy: Strategy }> {
-  const out: Array<{ symbol: string; strategy: Strategy }> = [];
-  for (const slice of portfolio.slices) {
-    if (slice.kind === 'portfolio' && isInlineTickerPortfolio(slice.portfolio)) {
-      const symbol = slice.portfolio.slices[0].kind === 'ticker' ? slice.portfolio.slices[0].symbol : slice.portfolio.name;
-      for (const strategy of slice.portfolio.strategies ?? []) {
-        out.push({ symbol, strategy });
-      }
-    }
+export function importOrDedupePortfolio(
+  existing: readonly Portfolio[],
+  candidate: Portfolio
+): { items: Portfolio[]; portfolio: Portfolio } {
+  const clean = normalizePortfolio(candidate);
+  const targetKey = portfolioKey(clean);
+  const identical = existing.find((p) => portfolioKey(p) === targetKey);
+  if (identical) {
+    return { items: [...existing], portfolio: identical };
   }
-  return out;
+
+  const saveAttempt = savePortfolioByAllocationKey(existing, clean);
+  if (saveAttempt.ok) {
+    return { items: saveAttempt.items, portfolio: saveAttempt.saved };
+  }
+
+  let suffix = 2;
+  let candidateName = `${clean.name} ${suffix}`;
+  while (existing.some((p) => normalizeName(p.name) === normalizeName(candidateName))) {
+    suffix += 1;
+    candidateName = `${clean.name} ${suffix}`;
+  }
+  const upserted = upsertPortfolio(existing, {
+    ...clean,
+    name: candidateName,
+  });
+  return { items: upserted.items, portfolio: upserted.saved };
 }
 
 export interface NestedBuiltInStrategy {
@@ -1030,7 +1041,7 @@ export function importSharedPortfolioSpec(
     // Sub-portfolio strategies are ALWAYS native. On the root node:
     // - If the shared URL includes explicit `overlay_strategies`, `node.strategies` are native strategies.
     // - If legacy URL (no `overlay_strategies` field), treat root `node.strategies` as overlays so
-    //   legacy links like "Kai Wealth + $100/wk DCA" keep their exact base portfolio + overlay split.
+    //   legacy links preserve their base portfolio + overlay split.
     const nativeStrategies = !isRoot || hasExplicitOverlayField ? nodeStrategies : [];
     const rootLegacyOverlays = isRoot && !hasExplicitOverlayField ? nodeStrategies : [];
 
@@ -1046,36 +1057,9 @@ export function importSharedPortfolioSpec(
       return { portfolio: candidate, rootLegacyOverlays };
     }
 
-    const targetKey = portfolioKey(candidate);
-    const identicalExisting = portfolios.find((p) => portfolioKey(p) === targetKey);
-
-    let importedPortfolio: Portfolio;
-    if (identicalExisting) {
-      importedPortfolio = identicalExisting;
-    } else {
-      const saveAttempt = savePortfolioByAllocationKey(portfolios, candidate);
-      if (saveAttempt.ok) {
-        portfolios = saveAttempt.items;
-        importedPortfolio = saveAttempt.saved;
-      } else {
-        let suffix = 2;
-        let candidateName = `${candidate.name} ${suffix}`;
-        while (
-          portfolios.some((p) => p.name.trim().toLowerCase() === candidateName.toLowerCase())
-        ) {
-          suffix += 1;
-          candidateName = `${candidate.name} ${suffix}`;
-        }
-        const upserted = upsertPortfolio(portfolios, {
-          ...candidate,
-          name: candidateName,
-        });
-        portfolios = upserted.items;
-        importedPortfolio = upserted.saved;
-      }
-    }
-
-    return { portfolio: importedPortfolio, rootLegacyOverlays };
+    const imported = importOrDedupePortfolio(portfolios, candidate);
+    portfolios = imported.items;
+    return { portfolio: imported.portfolio, rootLegacyOverlays };
   }
 
   const rootRes = importNode(spec, true);

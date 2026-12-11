@@ -13,10 +13,8 @@ import {
   backtestKey,
   buildBenchmarksResponseFromSingleBacktest,
   collectUniqueBenchmarkTickers,
-  combineBenchmarksResponses,
   dedupePortfolios,
   loadPortfoliosWithMigration,
-  persistBacktests,
   persistPortfolios,
   removeBacktest,
   removeBacktestsForPortfolio,
@@ -24,7 +22,6 @@ import {
   savePortfolioByAllocationKey,
   snapshotFromResponse,
   upsertBacktest,
-  upsertPortfolio,
   type Backtest,
   type BacktestSnapshot,
   type Portfolio,
@@ -34,6 +31,7 @@ import {
   compileBacktestToPortfolioSpec,
   computeBacktestSpecKey,
   formatBacktestLabel,
+  importOrDedupePortfolio,
   importSharedPortfolioSpec,
   loadStrategiesWithMigration,
   normalizePortfolio,
@@ -46,10 +44,26 @@ import {
   strategyKey,
   upsertStrategy,
 } from '../lib/strategyStore';
-import type { BenchmarksResponse, Strategy } from '../types';
+import type { BacktestResponse, BenchmarksResponse, Strategy } from '../types';
+import { DEFAULT_RISK_FREE_RATE_PCT } from '../utils';
 
-// Current 3-month U.S. Treasury bill yield (update manually as rates change)
-export const DEFAULT_RISK_FREE_RATE_PCT = 4.36;
+export { DEFAULT_RISK_FREE_RATE_PCT };
+
+function fetchSingleBenchmarkBacktest(ticker: string): Promise<BacktestResponse> {
+  return runBacktest({
+    portfolio: {
+      name: ticker,
+      slices: [{ kind: 'ticker', symbol: ticker, weight: 100 }],
+      strategies: [],
+    },
+    initial_capital: 10000,
+    risk_free_rate: { kind: 'historical' },
+    align_to_benchmarks: false,
+    include_benchmarks: false,
+    start_date: null,
+    end_date: null,
+  });
+}
 
 export const DEFAULT_BOGLE_PORTFOLIO: Portfolio = {
   name: 'Bogle 3-Fund',
@@ -121,15 +135,16 @@ export function portfolioStoreReducer(
   switch (action.type) {
     case 'APPLY_PORTFOLIO_SAVE': {
       const savedKey = portfolioKey(action.saved);
+      const replacedKey = action.replacedKey;
       const nextEphemeralPortfolioKeys = (state.ephemeralPortfolioKeys ?? []).filter(
-        (k) => k !== savedKey && k !== action.replacedKey
+        (k) => k !== savedKey && k !== replacedKey
       );
-      const nextBacktests = action.replacedKey
+      const nextBacktests = replacedKey
         ? dedupeBacktestsByKey(
             state.backtests.map((bt) => {
               const nextPortfolio = replacePortfolioInTree(
                 bt.portfolio,
-                action.replacedKey!,
+                replacedKey,
                 action.saved
               );
               return nextPortfolio === bt.portfolio ? bt : { ...bt, portfolio: nextPortfolio };
@@ -224,7 +239,6 @@ const EMPTY_BACKTEST_CACHE: BacktestCacheState = {
 
 /**
  * Pure immutable cache state transitions for backtest snapshots and in-flight / failed fetch status.
- * Replaces scattered `snapshotsBySpecKey` / `staleSnapshotsByKey` states and mutable `Set` refs.
  */
 export function backtestCacheReducer(
   state: BacktestCacheState,
@@ -300,16 +314,6 @@ export interface InitialStoreData {
   hidden: Record<string, boolean>;
 }
 
-function resolveUniquePortfolioName(existing: readonly Portfolio[], baseName: string): string {
-  let suffix = 2;
-  let candidate = `${baseName} ${suffix}`;
-  while (existing.some((p) => p.name.trim().toLowerCase() === candidate.toLowerCase())) {
-    suffix += 1;
-    candidate = `${baseName} ${suffix}`;
-  }
-  return candidate;
-}
-
 function importSingleUrlPortfolio(
   state: PortfolioStoreState,
   hidden: Record<string, boolean>,
@@ -339,41 +343,15 @@ function importSingleUrlPortfolio(
   } else {
     const candidatePortfolio = normalizePortfolio({
       name: urlPortfolio.name,
-      slices:
-        urlPortfolio.slices && urlPortfolio.slices.length > 0
-          ? urlPortfolio.slices
-          : urlPortfolio.allocations.map((a) => ({
-              kind: 'ticker' as const,
-              symbol: a.ticker.trim().toUpperCase(),
-              weight: a.weight,
-            })),
-      ...(urlPortfolio.native_strategies && urlPortfolio.native_strategies.length > 0
-        ? { strategies: urlPortfolio.native_strategies }
-        : {}),
+      slices: urlPortfolio.allocations.map((a) => ({
+        kind: 'ticker' as const,
+        symbol: a.ticker.trim().toUpperCase(),
+        weight: a.weight,
+      })),
     });
-    const targetKey = portfolioKey(candidatePortfolio);
-    const identicalExisting = nextPortfolios.find((p) => portfolioKey(p) === targetKey);
-    if (identicalExisting) {
-      importedPortfolio = identicalExisting;
-    } else {
-      const saveAttempt = savePortfolioByAllocationKey(nextPortfolios, candidatePortfolio);
-      if (saveAttempt.ok) {
-        nextPortfolios = saveAttempt.items;
-        importedPortfolio = saveAttempt.saved;
-      } else {
-        const upserted = upsertPortfolio(nextPortfolios, {
-          ...candidatePortfolio,
-          name: resolveUniquePortfolioName(nextPortfolios, urlPortfolio.name),
-        });
-        nextPortfolios = upserted.items;
-        importedPortfolio = upserted.saved;
-      }
-    }
-    if (urlPortfolio.native_strategies) {
-      for (const nativeStrat of urlPortfolio.native_strategies) {
-        nextStrategies = upsertStrategy(nextStrategies, nativeStrat).items;
-      }
-    }
+    const imported = importOrDedupePortfolio(nextPortfolios, candidatePortfolio);
+    nextPortfolios = imported.items;
+    importedPortfolio = imported.portfolio;
     if (urlPortfolio.overlay_strategies) {
       for (const overlay of urlPortfolio.overlay_strategies) {
         const res = upsertStrategy(nextStrategies, overlay);
@@ -563,16 +541,6 @@ export function usePortfolioStore() {
   );
   const benchmarkTicker = requiredBenchmarkTickers[0] ?? DEFAULT_BENCHMARK_TICKER;
 
-  const benchmarkData = useMemo(
-    () =>
-      combineBenchmarksResponses(
-        requiredBenchmarkTickers
-          .map((t) => benchmarkCacheByTicker[t])
-          .filter((resp): resp is BenchmarksResponse => resp !== undefined)
-      ),
-    [requiredBenchmarkTickers, benchmarkCacheByTicker]
-  );
-
   const [backtestCache, dispatchCache] = useReducer(backtestCacheReducer, EMPTY_BACKTEST_CACHE);
   const [loadingBenchmarks, setLoadingBenchmarks] = useState(true);
   const [loadingBacktest, setLoadingBacktest] = useState(false);
@@ -600,9 +568,6 @@ export function usePortfolioStore() {
       if (!initialStore.shouldPersist) return;
       persistPortfolios(persistablePortfolios);
       persistStrategies(strategies);
-      if (backtests.length > 0 && !initialStore.urlState.hasSeriesParam) {
-        persistBacktests(backtests);
-      }
       return;
     }
     persistPortfolios(persistablePortfolios);
@@ -610,7 +575,6 @@ export function usePortfolioStore() {
   }, [
     portfolios,
     strategies,
-    backtests,
     ephemeralPortfolioKeys,
     initialStore,
   ]);
@@ -641,19 +605,7 @@ export function usePortfolioStore() {
           const batch = missing.slice(i, i + MAX_CONCURRENCY);
           const settled = await Promise.allSettled(
             batch.map(async (ticker) => {
-              const resp = await runBacktest({
-                portfolio: {
-                  name: ticker,
-                  slices: [{ kind: 'ticker', symbol: ticker, weight: 100 }],
-                  strategies: [],
-                },
-                initial_capital: 10000,
-                risk_free_rate: { kind: 'historical' },
-                align_to_benchmarks: false,
-                include_benchmarks: false,
-                start_date: null,
-                end_date: null,
-              });
+              const resp = await fetchSingleBenchmarkBacktest(ticker);
               return { ticker, built: buildBenchmarksResponseFromSingleBacktest(ticker, resp) };
             })
           );
@@ -905,19 +857,7 @@ export function usePortfolioStore() {
               end_date: null,
             }),
             needsBenchmarkFetch
-              ? runBacktest({
-                  portfolio: {
-                    name: cleanBenchmark,
-                    slices: [{ kind: 'ticker', symbol: cleanBenchmark, weight: 100 }],
-                    strategies: [],
-                  },
-                  initial_capital: 10000,
-                  risk_free_rate: { kind: 'historical' },
-                  align_to_benchmarks: false,
-                  include_benchmarks: false,
-                  start_date: null,
-                  end_date: null,
-                })
+              ? fetchSingleBenchmarkBacktest(cleanBenchmark)
               : Promise.resolve(null),
           ]);
           resp = btOut;
@@ -1090,7 +1030,6 @@ export function usePortfolioStore() {
     benchmarkTicker,
     fallbackBenchmarkTickers,
     benchmarkCacheByTicker,
-    benchmarkData,
     portfolios,
     pickerPortfolios,
     backtests,

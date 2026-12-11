@@ -8,7 +8,7 @@ import {
   STRAT_DRIFT_3,
   STRAT_RP_63_WEEKLY,
   STRAT_TREND_21_126_WEEKLY,
-  STRAT_VOL_15_63_2X_WEEKLY,
+  STRAT_VOL_15_63_WEEKLY_BREADTH,
 } from '../test/fixtures';
 import {
   backtestKey,
@@ -563,7 +563,7 @@ describe('portfolioStore persistence', () => {
     // Different name + IDENTICAL allocations and built-in strategies -> errors (prevents "Trend Following 2" duplicates)
     const rpStrat = STRAT_RP_63_WEEKLY;
     const trendStrat = STRAT_TREND_21_126_WEEKLY;
-    const volStrat = STRAT_VOL_15_63_2X_WEEKLY;
+    const volStrat = STRAT_VOL_15_63_WEEKLY_BREADTH;
     const rTrend1 = savePortfolioByAllocationKey(
       [],
       makePortfolio(

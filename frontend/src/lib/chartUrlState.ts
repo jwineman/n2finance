@@ -1,17 +1,8 @@
 import { deflateSync, Inflate } from 'fflate';
-import type {
-  AllocationInput,
-  BacktestResponse,
-  Portfolio,
-  PortfolioSlice,
-  RiskFreeRate,
-  Strategy,
-} from '../types';
+import type { AllocationInput, Portfolio, PortfolioSlice, RiskFreeRate, Strategy } from '../types';
+import { ISO_DATE_PATTERN } from '../utils';
 import { backtestKey, type Backtest } from './portfolioStore';
-import {
-  computePortfolioLeafAllocations,
-  isValidStrategy,
-} from './strategyStore';
+import { computePortfolioLeafAllocations, isValidStrategy } from './strategyStore';
 
 export type ChartScale = 'linear' | 'log';
 export type AppPage = 'backtest' | 'portfolios' | 'strategies';
@@ -53,10 +44,7 @@ export const GRAPH_BENCHMARK_SERIES = [
 
 export type BenchmarkSeriesKey = (typeof GRAPH_BENCHMARK_SERIES)[number]['key'];
 
-export const ALL_KNOWN_SERIES = [
-  'portfolio',
-  ...GRAPH_BENCHMARK_SERIES.map((series) => series.key),
-] as const;
+export const ALL_KNOWN_SERIES = GRAPH_BENCHMARK_SERIES.map((series) => series.key);
 
 export const DEFAULT_BENCHMARK_TICKER = 'VT';
 
@@ -69,7 +57,6 @@ const MAX_COMPRESSED_TOKEN_CHARS = 16384;
 const MAX_DECOMPRESSED_SHARE_BYTES = 32768;
 const MAX_SHARED_NESTING_DEPTH = 8;
 const TICKER_PATTERN = /^(?:\^[A-Z0-9]|[A-Z0-9])[A-Z0-9.\-^]{0,15}$/;
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isValidTickerSymbol(raw: string): boolean {
   return TICKER_PATTERN.test(raw.trim().toUpperCase());
@@ -78,8 +65,6 @@ export function isValidTickerSymbol(raw: string): boolean {
 export interface UrlPortfolio {
   name: string;
   allocations: AllocationInput[];
-  slices?: PortfolioSlice[];
-  native_strategies?: Strategy[];
   rebalance_threshold_pct?: number | null;
   initial_capital: number;
   risk_free_rate: RiskFreeRate;
@@ -177,26 +162,6 @@ function fromBase64Url(encoded: string): string | null {
   } catch {
     return null;
   }
-}
-
-function flattenSpecAllocations(spec: Portfolio): AllocationInput[] {
-  const weights = new Map<string, number>();
-  const walk = (node: Portfolio, scale: number) => {
-    for (const slice of node.slices) {
-      const eff = scale * (slice.weight / 100);
-      if (slice.kind === 'ticker') {
-        const sym = slice.symbol.trim().toUpperCase();
-        weights.set(sym, (weights.get(sym) ?? 0) + eff * 100);
-      } else {
-        walk(slice.portfolio, eff);
-      }
-    }
-  };
-  walk(spec, 1);
-  return Array.from(weights.entries()).map(([ticker, weight]) => ({
-    ticker,
-    weight: Math.round(weight * 10_000) / 10_000,
-  }));
 }
 
 function hasNestedSubPortfolio(spec: Portfolio | undefined): boolean {
@@ -305,13 +270,9 @@ function sanitizePortfolioSpec(raw: unknown, depth = 0): Portfolio | null {
 }
 
 export function encodeCustomPortfolioParam(portfolio: UrlPortfolio): string {
-  const leafAllocations =
-    portfolio.slices && portfolio.slices.length > 0
-      ? computePortfolioLeafAllocations({ slices: portfolio.slices })
-      : portfolio.allocations;
   const payload: CompactCustomPortfolioPayload = {
     n: portfolio.name.trim().slice(0, 48),
-    a: leafAllocations.map((a) => [a.ticker.trim().toUpperCase(), a.weight]),
+    a: portfolio.allocations.map((a) => [a.ticker.trim().toUpperCase(), a.weight]),
     r: portfolio.rebalance_threshold_pct ?? null,
   };
   if (portfolio.initial_capital !== 10000) {
@@ -331,26 +292,6 @@ export function encodeCustomPortfolioParam(portfolio: UrlPortfolio): string {
   }
   if (portfolio.portfolio) {
     payload.p = portfolio.portfolio;
-  } else {
-    const slices = portfolio.slices;
-    const hasNested = slices?.some((s) => s.kind === 'portfolio') ?? false;
-    const nativeStrategies = portfolio.native_strategies ?? [];
-    const hasNative = nativeStrategies.length > 0;
-    if (hasNested || hasNative) {
-      const resolvedSlices: PortfolioSlice[] =
-        slices && slices.length > 0
-          ? slices
-          : portfolio.allocations.map((a) => ({
-              kind: 'ticker',
-              symbol: a.ticker.trim().toUpperCase(),
-              weight: a.weight,
-            }));
-      payload.p = {
-        name: portfolio.name,
-        slices: resolvedSlices,
-        ...(nativeStrategies.length > 0 ? { strategies: nativeStrategies } : {}),
-      };
-    }
   }
   if (portfolio.overlay_strategies !== undefined) {
     payload.o = portfolio.overlay_strategies;
@@ -358,69 +299,18 @@ export function encodeCustomPortfolioParam(portfolio: UrlPortfolio): string {
   return `${CUSTOM_TOKEN_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
 }
 
-export function encodeBacktestParam(backtest: Backtest): string {
-  const { portfolio } = backtest;
-  const nativeStrategies = portfolio.strategies ?? [];
-  const hasNested = portfolio.slices.some((s) => s.kind === 'portfolio');
-  const overlayStrategies = backtest.overlay_strategies;
-  const needsSpec = hasNested || nativeStrategies.length > 0 || overlayStrategies.length > 0;
-
-  return encodeCustomPortfolioParam({
-    name: portfolio.name,
-    allocations: computePortfolioLeafAllocations(portfolio),
-    rebalance_threshold_pct: null,
-    initial_capital: backtest.initial_capital,
-    risk_free_rate: backtest.risk_free_rate,
-    align_to_benchmarks: backtest.align_to_benchmarks,
-    start_date: backtest.start_date,
-    end_date: backtest.end_date,
-    ...(needsSpec ? { portfolio } : {}),
-    ...(nativeStrategies.length > 0 || overlayStrategies.length > 0
-      ? { overlay_strategies: overlayStrategies }
-      : {}),
-  });
-}
-
-function buildCompactV1FromUrlPortfolio(
-  portfolio: UrlPortfolio
-): CompactCustomPortfolioPayload {
+function buildCompactV1FromUrlPortfolio(portfolio: UrlPortfolio): CompactCustomPortfolioPayload {
   const payload: CompactCustomPortfolioPayload = {
     n: portfolio.name.trim().slice(0, 48),
   };
 
-  let resolvedSpec: Portfolio | undefined = portfolio.portfolio;
-  if (!resolvedSpec) {
-    const slices = portfolio.slices;
-    const hasNested = slices?.some((s) => s.kind === 'portfolio') ?? false;
-    const nativeStrategies = portfolio.native_strategies ?? [];
-    const hasNative = nativeStrategies.length > 0;
-    if (hasNested || hasNative) {
-      const resolvedSlices: PortfolioSlice[] =
-        slices && slices.length > 0
-          ? slices
-          : portfolio.allocations.map((a) => ({
-              kind: 'ticker',
-              symbol: a.ticker.trim().toUpperCase(),
-              weight: a.weight,
-            }));
-      resolvedSpec = {
-        name: portfolio.name,
-        slices: resolvedSlices,
-        ...(nativeStrategies.length > 0 ? { strategies: nativeStrategies } : {}),
-      };
-    }
-  }
-
+  const resolvedSpec = portfolio.portfolio;
   if (resolvedSpec && hasNestedSubPortfolio(resolvedSpec)) {
     // Nested portfolio: emit `p` only (omit duplicate flat `a`)
     payload.p = resolvedSpec;
   } else {
     // Flat portfolio: emit compact `a` + optional `ns` (omit verbose `p.slices`)
-    const leafAllocations =
-      portfolio.slices && portfolio.slices.length > 0
-        ? computePortfolioLeafAllocations({ slices: portfolio.slices })
-        : portfolio.allocations;
-    payload.a = leafAllocations.map((a) => [a.ticker.trim().toUpperCase(), a.weight]);
+    payload.a = portfolio.allocations.map((a) => [a.ticker.trim().toUpperCase(), a.weight]);
     const nativeStrategies = resolvedSpec?.strategies ?? [];
     if (nativeStrategies.length > 0) {
       payload.ns = nativeStrategies;
@@ -528,7 +418,7 @@ function decodeCompactPayloadObject(
     }
     if (Math.abs(totalWeight - 100) > 0.1) return null;
   } else if (isV1Compact && portfolioSpecRaw) {
-    allocations = flattenSpecAllocations(portfolioSpecRaw);
+    allocations = computePortfolioLeafAllocations(portfolioSpecRaw);
     if (allocations.length === 0) return null;
   } else {
     return null;
@@ -787,8 +677,8 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
   return {
     hasSeriesParam: hasSeries,
     hidden: hasSeries
-      ? { ...hiddenMapFromVisible(builtInVisible), portfolio: true }
-      : { ...hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES), portfolio: true },
+      ? hiddenMapFromVisible(builtInVisible)
+      : hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES),
     benchmarkTicker: hasSeries ? (builtInVisible[0] ?? null) : DEFAULT_BENCHMARK_TICKER,
     benchmarkTickers: hasSeries ? builtInVisible : [DEFAULT_BENCHMARK_TICKER],
     portfolios,
@@ -868,7 +758,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
     if (builtInVisible.length > 0 || portfolios.length > 0) {
       return {
         hasSeriesParam: true,
-        hidden: { ...hiddenMapFromVisible(builtInVisible), portfolio: true },
+        hidden: hiddenMapFromVisible(builtInVisible),
         benchmarkTicker: builtInVisible[0] ?? null,
         benchmarkTickers: builtInVisible,
         portfolios,
@@ -883,7 +773,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
 
   return {
     hasSeriesParam: false,
-    hidden: { ...hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES), portfolio: true },
+    hidden: hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES),
     benchmarkTicker: DEFAULT_BENCHMARK_TICKER,
     benchmarkTickers: [DEFAULT_BENCHMARK_TICKER],
     portfolios: [],
@@ -908,12 +798,7 @@ export function buildChartSearchParams(
   // Persist enabled built-in benchmarks and custom backtests in a single raw-deflated Base64url
   // `?d=` parameter so shared URLs stay compact and avoid `%3A`/`%2C` truncation in messengers.
   const visibleBuiltIns = allKeys.filter(
-    (k) =>
-      k !== 'portfolio' &&
-      !k.startsWith('saved-') &&
-      !k.startsWith('bt-') &&
-      !k.startsWith('shared-') &&
-      !hidden[k]
+    (k) => !k.startsWith('saved-') && !k.startsWith('bt-') && !k.startsWith('shared-') && !hidden[k]
   );
 
   const visibleCustomBacktests = (backtests ?? []).filter((bt) => !hidden[backtestKey(bt)]);
@@ -962,40 +847,4 @@ export function buildChartSearchParams(
 
   params.set('d', encodeCompressedShareEnvelope(envelope));
   return params;
-}
-
-export function syncChartUrlState(
-  allKeys: readonly string[],
-  hidden: Record<string, boolean>,
-  scale: ChartScale,
-  showRebalances: boolean,
-  dateRange?: { startDate?: string | null; endDate?: string | null },
-  backtests?: readonly Backtest[],
-  selectedKey?: string | null
-): void {
-  const url = new URL(window.location.href);
-  const nextParams = buildChartSearchParams(
-    allKeys,
-    hidden,
-    scale,
-    showRebalances,
-    dateRange,
-    backtests,
-    selectedKey
-  );
-  url.search = nextParams.toString();
-  window.history.replaceState(null, '', url.toString());
-}
-
-export function pickHighestSharpeVisible(
-  resp: BacktestResponse,
-  hidden: Record<string, boolean>
-): string {
-  const candidates: Array<{ key: string; sharpe: number }> = [
-    { key: 'portfolio', sharpe: resp.portfolio.metrics.sharpe_ratio },
-    ...resp.benchmarks.map((b) => ({ key: b.ticker, sharpe: b.metrics.sharpe_ratio })),
-  ];
-  const visible = candidates.filter((c) => !hidden[c.key]);
-  const pool = visible.length > 0 ? visible : candidates;
-  return pool.reduce((best, cur) => (cur.sharpe > best.sharpe ? cur : best)).key;
 }

@@ -36,7 +36,13 @@ import {
   type RebalanceStrategyFilterOption,
 } from '../lib/rebalanceEvents';
 import type { CommonBacktestView, DcaSummary, RebalanceEvent } from '../types';
-import { benchmarkSeriesColor, formatCurrency, formatPct } from '../utils';
+import {
+  downsampleSeries,
+  formatCurrency,
+  formatPct,
+  ISO_DATE_PATTERN,
+  resolveEntryColors,
+} from '../utils';
 
 export type DcaChartMode = 'dollar' | 'twr';
 
@@ -62,11 +68,9 @@ interface EquityChartProps {
   onToggleRebalances: () => void;
   activePortfolioKey?: string;
   onRemoveBacktest?: (id: string) => void;
-  onRemoveBenchmark?: (ticker: string) => void;
   dcaSummary?: DcaSummary;
   dcaMode?: DcaChartMode;
   onChangeDcaMode?: (mode: DcaChartMode) => void;
-  dcaSeriesKey?: string;
   dateRange?: ChartDateRangeValue;
   availableDateBounds?: { minDate: string; maxDate: string };
   onChangeDateRange?: (next: ChartDateRangeValue) => void;
@@ -83,7 +87,6 @@ interface EquityChartProps {
 
 interface EquityPlotRow {
   date: string;
-  portfolio?: number;
   rebalanced: boolean;
   [key: string]: string | number | boolean | undefined;
 }
@@ -93,7 +96,7 @@ type DateRangePreset = 'YTD' | '1Y' | '3Y' | '5Y' | '10Y' | 'MAX';
 const DATE_RANGE_PRESETS: readonly DateRangePreset[] = ['YTD', '1Y', '3Y', '5Y', '10Y', 'MAX'];
 
 function computePresetStartDate(preset: DateRangePreset, maxDate: string): string {
-  if (preset === 'MAX' || !/^\d{4}-\d{2}-\d{2}$/.test(maxDate)) return '';
+  if (preset === 'MAX' || !ISO_DATE_PATTERN.test(maxDate)) return '';
   const [yStr, mStr, dStr] = maxDate.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
@@ -203,11 +206,9 @@ export function EquityChart({
   onToggleRebalances,
   activePortfolioKey = '',
   onRemoveBacktest,
-  onRemoveBenchmark,
   dcaSummary,
   dcaMode = 'dollar',
   onChangeDcaMode,
-  dcaSeriesKey,
   dateRange,
   availableDateBounds,
   onChangeDateRange,
@@ -304,14 +305,11 @@ export function EquityChart({
   };
 
   const seriesMeta = useMemo(() => {
-    let customBenchIdx = 0;
+    const entryColors = resolveEntryColors(data.entries);
     return data.entries.map((entry) => ({
       key: entry.ticker,
       label: entry.label,
-      color:
-        entry.kind === 'backtest'
-          ? entry.color
-          : benchmarkSeriesColor(entry.ticker, customBenchIdx++),
+      color: entryColors.get(entry.ticker) ?? '#94a3b8',
       isCustomBacktest: entry.kind === 'backtest',
     }));
   }, [data]);
@@ -425,44 +423,28 @@ export function EquityChart({
 
   const chartData: EquityPlotRow[] = useMemo(() => {
     // Keep all points when <= 1400 trading days; otherwise preserve marker/rebalance dates + stride sample
-    const raw = data.series;
-    const stride = raw.length > 1400 ? Math.ceil(raw.length / 1000) : 1;
-    const out: EquityPlotRow[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      const p = raw[i];
-      if (
-        stride === 1 ||
-        i === 0 ||
-        i === raw.length - 1 ||
-        p.rebalanced ||
-        pinnedDates.has(p.date) ||
-        i % stride === 0
-      ) {
-        const row: EquityPlotRow = {
-          date: p.date,
-          rebalanced: p.rebalanced || rebalanceEventByDate.has(p.date),
-        };
-        if (showDcaDollars && p.net_invested !== undefined) {
-          row.__net_invested = p.net_invested;
-        }
-        for (const [k, v] of Object.entries(p.benchmarks)) {
-          if (showDcaDollars) {
-            if (dcaSeriesKey && k === dcaSeriesKey && p.portfolio_dca !== undefined) {
-              row[k] = p.portfolio_dca;
-            } else if (p.benchmarks_dca && p.benchmarks_dca[k] !== undefined) {
-              row[k] = p.benchmarks_dca[k];
-            } else {
-              row[k] = v;
-            }
-          } else {
-            row[k] = v;
-          }
-        }
-        out.push(row);
+    const sampled = downsampleSeries(
+      data.series,
+      (p) => p.rebalanced || pinnedDates.has(p.date)
+    );
+    return sampled.map((p) => {
+      const row: EquityPlotRow = {
+        date: p.date,
+        rebalanced: p.rebalanced || rebalanceEventByDate.has(p.date),
+      };
+      if (showDcaDollars && p.net_invested !== undefined) {
+        row.__net_invested = p.net_invested;
       }
-    }
-    return out;
-  }, [data.series, showDcaDollars, dcaSeriesKey, pinnedDates, rebalanceEventByDate]);
+      for (const [k, v] of Object.entries(p.benchmarks)) {
+        if (showDcaDollars && p.benchmarks_dca && p.benchmarks_dca[k] !== undefined) {
+          row[k] = p.benchmarks_dca[k];
+        } else {
+          row[k] = v;
+        }
+      }
+      return row;
+    });
+  }, [data.series, showDcaDollars, pinnedDates, rebalanceEventByDate]);
 
   const trendTickers = useMemo(() => {
     const set = new Set<string>();
@@ -626,7 +608,8 @@ export function EquityChart({
                 >
                   <strong className="font-semibold text-emerald-300">Time-Weighted:</strong> Strips
                   out external deposits and withdrawals to show pure per-dollar performance (Growth
-                  of $10,000), so every trading day counts equally regardless of account size.
+                  of {formatCurrency(data.initial_capital, 0)}), so every trading day counts equally
+                  regardless of account size.
                 </span>
               </div>
             </div>
@@ -695,43 +678,6 @@ export function EquityChart({
                   onClick={() => onRemoveBacktest(s.key)}
                   aria-label={`Remove ${s.label}`}
                   title={`Remove backtest ${s.label}`}
-                  className="mr-1 flex h-4 w-4 items-center justify-center rounded-full text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
-              </div>
-            );
-          }
-
-          if (!s.isCustomBacktest && onRemoveBenchmark) {
-            return (
-              <div
-                key={s.key}
-                className={`inline-flex items-center rounded-full border font-mono text-xs transition ${
-                  isHidden
-                    ? 'border-slate-800 bg-slate-950/40 text-slate-600'
-                    : 'border-slate-700/80 bg-slate-950/70 text-slate-200 hover:border-slate-600'
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-pressed={!isHidden}
-                  onClick={() => onToggleSeries(s.key)}
-                  className={`inline-flex items-center gap-1.5 py-1 pr-1.5 pl-2.5 ${
-                    isHidden ? 'line-through' : ''
-                  }`}
-                >
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: isHidden ? '#475569' : s.color }}
-                  />
-                  {s.label}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRemoveBenchmark(s.key)}
-                  aria-label={`Remove benchmark ${s.label}`}
-                  title={`Remove benchmark ${s.label} from chart`}
                   className="mr-1 flex h-4 w-4 items-center justify-center rounded-full text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
                 >
                   <X className="h-2.5 w-2.5" />

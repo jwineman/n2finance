@@ -9,7 +9,7 @@ import {
   Plus,
   TrendingUp,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from 'react';
 import {
   BacktestWindowStrip,
   resolveChartStartLimiter,
@@ -48,7 +48,6 @@ import {
   parsePageFromPathname,
   pathForBacktestTab,
   pathForPage,
-  syncChartUrlState,
 } from './lib/chartUrlState';
 import {
   backtestKey,
@@ -78,9 +77,27 @@ import type {
   SeriesEntry,
   Strategy,
 } from './types';
-import { benchmarkSeriesColor } from './utils';
+import { downsampleSeries, resolveEntryColors } from './utils';
 
 export { DEFAULT_RISK_FREE_RATE_PCT };
+
+interface AppLinkProps extends Omit<ComponentPropsWithoutRef<'a'>, 'onClick'> {
+  onNavigate: () => void;
+}
+
+function AppLink({ onNavigate, ...props }: AppLinkProps) {
+  return (
+    <a
+      {...props}
+      onClick={(e) => {
+        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          onNavigate();
+        }
+      }}
+    />
+  );
+}
 
 export default function App() {
   const {
@@ -248,26 +265,12 @@ export default function App() {
     });
   }, [activePage, navigateToPage]);
 
-  // Keep browser URL query parameters (?d=...) in sync across all pages
+  // Keep browser URL query parameters (?d=...) in sync across all pages without re-compressing
   useEffect(() => {
-    syncChartUrlState(
-      allSeriesKeys,
-      hiddenSeries,
-      scale,
-      showRebalances,
-      chartDateRange,
-      backtests,
-      selectedStrategyKey
-    );
-  }, [
-    allSeriesKeys,
-    hiddenSeries,
-    scale,
-    showRebalances,
-    chartDateRange,
-    backtests,
-    selectedStrategyKey,
-  ]);
+    const url = new URL(window.location.href);
+    url.search = currentSearch;
+    window.history.replaceState(null, '', url.toString());
+  }, [currentSearch]);
 
   const applyBacktestRekeys = useCallback((rekeyedBacktests: ReadonlyArray<[string, string]>) => {
     if (rekeyedBacktests.length === 0) return;
@@ -284,8 +287,8 @@ export default function App() {
       }
       return changed ? next : prev;
     });
-    setActiveBacktestKey((prev) => (prev && map.has(prev) ? map.get(prev)! : prev));
-    setSelectedStrategyKey((prev) => (prev && map.has(prev) ? map.get(prev)! : prev));
+    setActiveBacktestKey((prev) => (prev ? (map.get(prev) ?? prev) : prev));
+    setSelectedStrategyKey((prev) => (prev ? (map.get(prev) ?? prev) : prev));
   }, []);
 
   const handleRunBacktest = useCallback(async () => {
@@ -353,21 +356,15 @@ export default function App() {
 
   const strategyOptions: StrategySummary[] = useMemo(() => {
     if (!commonView) return [];
-    let customBenchIdx = 0;
-    return commonView.entries.map((entry) => {
-      const color =
-        entry.kind === 'backtest'
-          ? entry.color
-          : benchmarkSeriesColor(entry.ticker, customBenchIdx++);
-      return {
-        key: entry.ticker,
-        label: entry.label,
-        color,
-        metrics: entry.metrics,
-        rebalanceCount:
-          entry.kind === 'backtest' && entry.rebalance_count > 0 ? entry.rebalance_count : null,
-      };
-    });
+    const entryColors = resolveEntryColors(commonView.entries);
+    return commonView.entries.map((entry) => ({
+      key: entry.ticker,
+      label: entry.label,
+      color: entryColors.get(entry.ticker) ?? '#94a3b8',
+      metrics: entry.metrics,
+      rebalanceCount:
+        entry.kind === 'backtest' && entry.rebalance_count > 0 ? entry.rebalance_count : null,
+    }));
   }, [commonView]);
 
   const backtestKeys = useMemo(() => new Set(backtests.map(backtestKey)), [backtests]);
@@ -682,19 +679,10 @@ export default function App() {
     [activeRebalancePortfolioKey]
   );
 
-  const telemetryChartDates = useMemo(() => {
-    const raw = commonView?.series ?? [];
-    if (raw.length === 0) return [];
-    const stride = raw.length > 1400 ? Math.ceil(raw.length / 1000) : 1;
-    if (stride === 1) return raw.map((pt) => pt.date);
-    const out: string[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      if (i === 0 || i === raw.length - 1 || i % stride === 0) {
-        out.push(raw[i].date);
-      }
-    }
-    return out;
-  }, [commonView?.series]);
+  const telemetryChartDates = useMemo(
+    () => downsampleSeries(commonView?.series ?? []).map((pt) => pt.date),
+    [commonView?.series]
+  );
 
   const chartView: CommonBacktestView | null = useMemo(() => {
     if (!commonView) return null;
@@ -791,7 +779,6 @@ export default function App() {
         ),
         tickerCoverage: focusedSnap.ticker_coverage ?? [],
         historicalRfUsed: rfRate ? rfRate.kind === 'historical' : true,
-        showCoverage: true,
       };
     }
 
@@ -809,7 +796,6 @@ export default function App() {
       chartStartLimiter: null,
       tickerCoverage: [],
       historicalRfUsed: (benchmarkData?.risk_free_rate?.kind ?? 'historical') === 'historical',
-      showCoverage: false,
     };
   }, [
     selectedSnapshot,
@@ -850,14 +836,9 @@ export default function App() {
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#060a12]/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between px-4 py-3.5 sm:px-6">
-          <a
+          <AppLink
             href={`/${currentSearch}`}
-            onClick={(e) => {
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                navigateToPage('backtest', '/');
-              }
-            }}
+            onNavigate={() => navigateToPage('backtest', '/')}
             className="flex items-center gap-3 text-left transition hover:opacity-90"
           >
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 shadow-inner shadow-emerald-500/10">
@@ -871,7 +852,7 @@ export default function App() {
                 Rust Engine · Cached Yahoo Finance Data · Composable Portfolios &amp; Strategies
               </p>
             </div>
-          </a>
+          </AppLink>
 
           <div className="flex items-center gap-2.5">
             <button
@@ -916,15 +897,10 @@ export default function App() {
             aria-label="Main navigation"
             className="flex flex-row gap-1.5 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-2 shadow-xl shadow-black/30 backdrop-blur lg:flex-col"
           >
-            <a
+            <AppLink
               href={`${pathForPage('backtest')}${currentSearch}`}
               aria-current={activePage === 'backtest' ? 'page' : undefined}
-              onClick={(e) => {
-                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                  e.preventDefault();
-                  navigateToPage('backtest');
-                }
-              }}
+              onNavigate={() => navigateToPage('backtest')}
               className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'backtest'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
@@ -935,16 +911,11 @@ export default function App() {
                 <TrendingUp className="h-4 w-4" />
                 Backtest
               </span>
-            </a>
-            <a
+            </AppLink>
+            <AppLink
               href={`${pathForPage('portfolios')}${currentSearch}`}
               aria-current={activePage === 'portfolios' ? 'page' : undefined}
-              onClick={(e) => {
-                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                  e.preventDefault();
-                  navigateToPage('portfolios');
-                }
-              }}
+              onNavigate={() => navigateToPage('portfolios')}
               className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'portfolios'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
@@ -958,16 +929,11 @@ export default function App() {
               <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                 {portfolios.length}
               </span>
-            </a>
-            <a
+            </AppLink>
+            <AppLink
               href={`${pathForPage('strategies')}${currentSearch}`}
               aria-current={activePage === 'strategies' ? 'page' : undefined}
-              onClick={(e) => {
-                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                  e.preventDefault();
-                  navigateToPage('strategies');
-                }
-              }}
+              onNavigate={() => navigateToPage('strategies')}
               className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'strategies'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
@@ -981,7 +947,7 @@ export default function App() {
               <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
                 {strategies.length}
               </span>
-            </a>
+            </AppLink>
           </nav>
         </aside>
 
@@ -1123,18 +1089,13 @@ export default function App() {
                           aria-label="Backtest view"
                           className="grid w-full max-w-sm grid-cols-2 gap-1.5 justify-self-center rounded-2xl border border-slate-700/80 bg-slate-950/90 p-1.5 shadow-inner shadow-black/40 md:min-w-[260px]"
                         >
-                          <a
+                          <AppLink
                             href={`${pathForBacktestTab('chart')}${currentSearch}`}
                             role="tab"
                             id="backtest-tab-chart"
                             aria-selected={backtestTab === 'chart'}
                             aria-controls="backtest-panel-chart"
-                            onClick={(e) => {
-                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                                e.preventDefault();
-                                navigateToBacktestTab('chart');
-                              }
-                            }}
+                            onNavigate={() => navigateToBacktestTab('chart')}
                             className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition ${
                               backtestTab === 'chart'
                                 ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/25'
@@ -1143,19 +1104,14 @@ export default function App() {
                           >
                             <TrendingUp className="h-4 w-4" aria-hidden="true" />
                             Chart
-                          </a>
-                          <a
+                          </AppLink>
+                          <AppLink
                             href={`${pathForBacktestTab('data')}${currentSearch}`}
                             role="tab"
                             id="backtest-tab-data"
                             aria-selected={backtestTab === 'data'}
                             aria-controls="backtest-panel-data"
-                            onClick={(e) => {
-                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                                e.preventDefault();
-                                navigateToBacktestTab('data');
-                              }
-                            }}
+                            onNavigate={() => navigateToBacktestTab('data')}
                             className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition ${
                               backtestTab === 'data'
                                 ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/25'
@@ -1164,7 +1120,7 @@ export default function App() {
                           >
                             <BarChart3 className="h-4 w-4" aria-hidden="true" />
                             Data
-                          </a>
+                          </AppLink>
                         </div>
 
                         <div className="hidden md:block" aria-hidden="true" />
@@ -1260,7 +1216,6 @@ export default function App() {
                             )}
                             <DrawdownChart
                               className="mt-3"
-                              embedded
                               data={commonView}
                               hidden={hiddenSeries}
                             />
@@ -1272,7 +1227,6 @@ export default function App() {
                               focusedPortfolioLabel={windowStripMeta.focusedPortfolioLabel}
                               chartStartLimiter={windowStripMeta.chartStartLimiter}
                               tickerCoverage={windowStripMeta.tickerCoverage}
-                              showPortfolioCoverage={windowStripMeta.showCoverage}
                             />
                           </EquityChart>
                         </div>

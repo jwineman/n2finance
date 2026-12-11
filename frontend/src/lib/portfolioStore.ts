@@ -18,8 +18,13 @@ import type {
   TickerCoverage,
 } from '../types';
 import {
+  DEFAULT_RISK_FREE_RATE_PCT,
+  getStorage,
+  ISO_DATE_PATTERN,
+  normalizeName,
+} from '../utils';
+import {
   BENCHMARK_SERIES_COLORS,
-  CUSTOM_PORTFOLIO_PALETTE,
   savedPortfolioColor as pickPortfolioSeriesColor,
 } from './seriesColors';
 import {
@@ -35,10 +40,8 @@ import {
 export type { BacktestPoint, Portfolio, PortfolioSlice };
 
 export const PORTFOLIOS_STORAGE_KEY = 'portfolio-backtester:saved-portfolios:v1';
-export const BACKTESTS_STORAGE_KEY = 'portfolio-backtester:saved-backtests:v1';
 export const MAX_SAVED_PORTFOLIOS = 12;
 export const MAX_SAVED_BACKTESTS = 12;
-export const PORTFOLIO_SERIES_COLORS = CUSTOM_PORTFOLIO_PALETTE;
 export const DEFAULT_BACKTEST_BENCHMARK = 'VT';
 
 /** A distinct immutable backtest run pairing a `Portfolio` value with optional overlay strategies. */
@@ -127,18 +130,6 @@ export interface MergeViewOptions {
   dcaMode?: 'dollar' | 'twr';
   dateRange?: ChartDateRange;
   resolveBacktestLabel?: (backtest: Backtest) => string;
-}
-
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
-function getStorage(storage?: Storage): Storage | null {
-  if (storage) return storage;
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 function isValidAllocation(raw: unknown): raw is AllocationInput {
@@ -347,10 +338,6 @@ export function persistPortfolios(items: readonly Portfolio[], storage?: Storage
   }
 }
 
-function normalizeName(name: string): string {
-  return name.trim().toLowerCase();
-}
-
 export function upsertPortfolio(
   existing: readonly Portfolio[],
   input: Portfolio
@@ -423,7 +410,7 @@ export function savePortfolioByAllocationKey(
   const targetKey = portfolioKey(clean);
 
   const editIdx = editingKey ? existing.findIndex((p) => portfolioKey(p) === editingKey) : -1;
-  if (editIdx >= 0) {
+  if (editIdx >= 0 && editingKey) {
     const others = existing.filter((_, idx) => idx !== editIdx);
     const sameNameConflict = others.find(
       (p) => normalizeName(p.name) === normalizeName(clean.name)
@@ -447,9 +434,9 @@ export function savePortfolioByAllocationKey(
     }
 
     const items = existing.map((item, idx) =>
-      idx === editIdx ? clean : replacePortfolioInTree(item, editingKey!, clean)
+      idx === editIdx ? clean : replacePortfolioInTree(item, editingKey, clean)
     );
-    return { ok: true, items, saved: clean, created: false, replacedKey: editingKey! };
+    return { ok: true, items, saved: clean, created: false, replacedKey: editingKey };
   }
 
   const sameNameEntries = existing.filter(
@@ -486,16 +473,6 @@ export function savePortfolioByAllocationKey(
 
 export function removePortfolio(existing: readonly Portfolio[], targetKey: string): Portfolio[] {
   return existing.filter((item) => portfolioKey(item) !== targetKey);
-}
-
-export function persistBacktests(items: readonly Backtest[], storage?: Storage): void {
-  const store = getStorage(storage);
-  if (!store) return;
-  try {
-    store.setItem(BACKTESTS_STORAGE_KEY, JSON.stringify(items.slice(0, MAX_SAVED_BACKTESTS)));
-  } catch {
-    // Ignore storage quota or private-browsing errors
-  }
 }
 
 function fnv1a64Hex(input: string): string {
@@ -568,10 +545,6 @@ export function removeBacktestsForPortfolio(
   targetPortfolioKey: string
 ): Backtest[] {
   return existing.filter((item) => portfolioKey(item.portfolio) !== targetPortfolioKey);
-}
-
-export function portfolioSeriesColor(index: number): string {
-  return pickPortfolioSeriesColor(index);
 }
 
 export function snapshotFromResponse(
@@ -782,7 +755,7 @@ export function combineBenchmarksResponses(
  */
 export function buildEmptyBaseView(
   initialCapital = 10000,
-  riskFreeRatePct = 4.36
+  riskFreeRatePct = DEFAULT_RISK_FREE_RATE_PCT
 ): CommonBacktestView {
   return {
     start_date: '',
@@ -1409,8 +1382,8 @@ export function mergeBacktestsIntoView(
       const scale = backtestScales.get(key) ?? 1;
       nextBenchmarks[key] = hit.value * scale;
       const rebasedDd = rebasedBacktestMetrics.get(key)?.ddByDate.get(chartPt.date);
-      const useDcaDd = useMoneyWeighted && typeof hit.dca_dd === 'number' && !rebasedDd;
-      nextBenchmarkDds[key] = useDcaDd ? hit.dca_dd! : (rebasedDd ?? hit.dd);
+      const dcaDd = useMoneyWeighted && !rebasedDd ? hit.dca_dd : undefined;
+      nextBenchmarkDds[key] = typeof dcaDd === 'number' ? dcaDd : (rebasedDd ?? hit.dd);
       if (typeof hit.dca_value === 'number') {
         nextBenchmarksDca[key] = hit.dca_value;
       }
@@ -1425,8 +1398,6 @@ export function mergeBacktestsIntoView(
 
     return {
       ...chartPt,
-      portfolio: null,
-      portfolio_dd: null,
       benchmarks: nextBenchmarks,
       benchmark_dds: nextBenchmarkDds,
       ...(Object.keys(nextBenchmarksDca).length > 0 ? { benchmarks_dca: nextBenchmarksDca } : {}),

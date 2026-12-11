@@ -6,7 +6,7 @@ import {
   summarizePortfolioTaxes,
 } from '../lib/taxEstimate';
 import type { LotMethod, PortfolioResult } from '../types';
-import { formatCurrency } from '../utils';
+import { formatCurrency, formatSignedCurrency } from '../utils';
 
 export interface TaxSettings {
   readonly lotMethod: LotMethod;
@@ -40,12 +40,6 @@ interface TaxEstimateCardProps {
   portfolio: PortfolioResult;
   inputs?: TaxEstimateInputs;
   onChangeInputs?: (next: TaxEstimateInputs) => void;
-}
-
-function formatSignedCurrency(val: number): string {
-  if (Math.abs(val) < 0.5) return '$0';
-  const sign = val > 0 ? '+' : '-';
-  return `${sign}${formatCurrency(Math.abs(val), 0)}`;
 }
 
 export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstimateCardProps) {
