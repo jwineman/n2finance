@@ -659,7 +659,6 @@ export function PortfolioBuilder({
                     type="button"
                     onClick={onRun}
                     disabled={!canRun}
-                    title={runDisabledReason ?? undefined}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none"
                   >
                     {loading ? (
