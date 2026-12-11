@@ -3,6 +3,8 @@
 use backtester_core::error::MarketDataError;
 use backtester_core::market_data::DataStore;
 use backtester_core::models::{DailyBar, PriceSeries, TickerMetadata};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use worker::kv::KvStore;
 
 const KEY_PREFIX: &str = "bars:";
@@ -16,6 +18,14 @@ const TICKER_CACHE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const NEGATIVE_CACHE_TTL_SECS: u64 = 10 * 60;
 /// Expiration TTL for the pre-serialized `/api/benchmarks` JSON payload (6 hours).
 pub(crate) const BENCHMARKS_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
+/// Expiration TTL for in-isolate `/api/backtest` JSON responses (15 minutes).
+pub(crate) const BACKTEST_MEMORY_CACHE_TTL_SECS: u64 = 15 * 60;
+/// Hard entry cap for the in-isolate `/api/backtest` cache to keep memory well below 128 MiB.
+pub(crate) const MAX_BACKTEST_CACHE_ENTRIES: usize = 32;
+/// Hard total byte cap (8 MiB) for the in-isolate `/api/backtest` cache.
+pub(crate) const MAX_BACKTEST_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum single cached response size (2 MiB); larger responses are served uncached.
+pub(crate) const MAX_BACKTEST_CACHE_ENTRY_BYTES: usize = 2 * 1024 * 1024;
 
 /// Cache lookup outcome for a cached HTTP JSON payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,11 +251,170 @@ impl JsonResponseCache for CloudflareKvDataStore {
     }
 }
 
+struct MemoryCacheEntry {
+    body: String,
+    expires_at_secs: i64,
+}
+
+struct MemoryCacheState {
+    entries: HashMap<String, MemoryCacheEntry>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+    #[cfg(test)]
+    lookups: usize,
+    #[cfg(test)]
+    hits: usize,
+}
+
+/// Bounded, TTL-expiring in-memory JSON response cache safe for single-threaded Worker isolates.
+pub(crate) struct BoundedMemoryCache {
+    state: RefCell<MemoryCacheState>,
+    max_entries: usize,
+    max_bytes: usize,
+    max_entry_bytes: usize,
+}
+
+impl BoundedMemoryCache {
+    /// Creates an empty bounded in-memory cache with explicit entry and byte limits.
+    #[must_use]
+    pub(crate) fn new(max_entries: usize, max_bytes: usize, max_entry_bytes: usize) -> Self {
+        Self {
+            state: RefCell::new(MemoryCacheState {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+                total_bytes: 0,
+                #[cfg(test)]
+                lookups: 0,
+                #[cfg(test)]
+                hits: 0,
+            }),
+            max_entries,
+            max_bytes,
+            max_entry_bytes,
+        }
+    }
+
+    /// Returns a clock-bound view implementing [`JsonResponseCache`] at `now_unix_secs`.
+    #[must_use]
+    pub(crate) const fn at(&self, now_unix_secs: i64) -> MemoryCacheView<'_> {
+        MemoryCacheView {
+            cache: self,
+            now_unix_secs,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lookups(&self) -> usize {
+        self.state.borrow().lookups
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hits(&self) -> usize {
+        self.state.borrow().hits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.state.borrow().total_bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.state.borrow().entries.len()
+    }
+
+    fn get(&self, key: &str, now_unix_secs: i64) -> Option<String> {
+        let mut state = self.state.borrow_mut();
+        #[cfg(test)]
+        {
+            state.lookups = state.lookups.saturating_add(1);
+        }
+
+        let is_expired = state
+            .entries
+            .get(key)
+            .is_some_and(|entry| now_unix_secs >= entry.expires_at_secs);
+        if is_expired {
+            if let Some(removed) = state.entries.remove(key) {
+                state.total_bytes = state.total_bytes.saturating_sub(removed.body.len());
+            }
+            state.order.retain(|existing| existing != key);
+            return None;
+        }
+
+        let body = state.entries.get(key).map(|entry| entry.body.clone());
+        #[cfg(test)]
+        if body.is_some() {
+            state.hits = state.hits.saturating_add(1);
+        }
+        body
+    }
+
+    fn put(&self, key: &str, json: &str, ttl_secs: u64, now_unix_secs: i64) {
+        let entry_bytes = json.len();
+        if entry_bytes == 0
+            || ttl_secs == 0
+            || self.max_entries == 0
+            || entry_bytes > self.max_entry_bytes
+            || entry_bytes > self.max_bytes
+        {
+            return;
+        }
+
+        let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
+        let expires_at_secs = now_unix_secs.saturating_add(ttl_i64);
+        let mut state = self.state.borrow_mut();
+
+        if let Some(existing) = state.entries.remove(key) {
+            state.total_bytes = state.total_bytes.saturating_sub(existing.body.len());
+            state.order.retain(|k| k != key);
+        }
+
+        while state.entries.len() >= self.max_entries
+            || state.total_bytes.saturating_add(entry_bytes) > self.max_bytes
+        {
+            let Some(oldest_key) = state.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = state.entries.remove(&oldest_key) {
+                state.total_bytes = state.total_bytes.saturating_sub(removed.body.len());
+            }
+        }
+
+        let owned_key = key.to_string();
+        state.order.push_back(owned_key.clone());
+        state.entries.insert(
+            owned_key,
+            MemoryCacheEntry {
+                body: json.to_string(),
+                expires_at_secs,
+            },
+        );
+        state.total_bytes = state.total_bytes.saturating_add(entry_bytes);
+    }
+}
+
+/// Borrowed view of [`BoundedMemoryCache`] pinned to a request timestamp.
+pub(crate) struct MemoryCacheView<'a> {
+    cache: &'a BoundedMemoryCache,
+    now_unix_secs: i64,
+}
+
+impl JsonResponseCache for MemoryCacheView<'_> {
+    async fn get_json(&self, key: &str) -> Result<Option<String>, MarketDataError> {
+        Ok(self.cache.get(key, self.now_unix_secs))
+    }
+
+    async fn put_json(&self, key: &str, json: &str, ttl_secs: u64) -> Result<(), MarketDataError> {
+        self.cache.put(key, json, ttl_secs, self.now_unix_secs);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
+    use std::cell::Cell;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
@@ -460,5 +629,55 @@ mod tests {
 
         assert_eq!(err, "upstream unavailable");
         assert!(cache.entries.borrow().is_empty());
+    }
+
+    #[test]
+    fn bounded_memory_cache_expires_entries_after_ttl() {
+        let cache = BoundedMemoryCache::new(4, 1024, 512);
+        let t0 = 1_700_000_000;
+
+        block_on(cache.at(t0).put_json("k1", r#"{"v":1}"#, 60)).expect("put should succeed");
+        assert_eq!(
+            block_on(cache.at(t0 + 59).get_json("k1")).expect("get should succeed"),
+            Some(r#"{"v":1}"#.to_string())
+        );
+        assert_eq!(cache.hits(), 1);
+
+        assert_eq!(
+            block_on(cache.at(t0 + 60).get_json("k1")).expect("expired get should succeed"),
+            None
+        );
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn bounded_memory_cache_evicts_oldest_entries_when_caps_exceeded() {
+        let cache = BoundedMemoryCache::new(2, 20, 12);
+        let t0 = 1_700_000_000;
+
+        // Oversized single entry (> 12 bytes) is skipped cleanly.
+        block_on(cache.at(t0).put_json("big", "1234567890123", 60)).expect("put should succeed");
+        assert_eq!(cache.len(), 0);
+
+        // Two 10-byte entries fill the 20-byte / 2-entry cap.
+        block_on(cache.at(t0).put_json("a", "0123456789", 60)).expect("put a");
+        block_on(cache.at(t0).put_json("b", "abcdefghij", 60)).expect("put b");
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.total_bytes(), 20);
+
+        // Inserting a third entry evicts oldest ("a") and keeps bounds intact.
+        block_on(cache.at(t0).put_json("c", "klmnopqrst", 60)).expect("put c");
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.total_bytes(), 20);
+        assert_eq!(block_on(cache.at(t0).get_json("a")).expect("get a"), None);
+        assert_eq!(
+            block_on(cache.at(t0).get_json("b")).expect("get b"),
+            Some("abcdefghij".to_string())
+        );
+        assert_eq!(
+            block_on(cache.at(t0).get_json("c")).expect("get c"),
+            Some("klmnopqrst".to_string())
+        );
     }
 }
