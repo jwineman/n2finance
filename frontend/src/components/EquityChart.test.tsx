@@ -431,4 +431,36 @@ describe('EquityChart screenshot camera button', () => {
     await user.click(activeBtn);
     expect(onSelect).toHaveBeenLastCalledWith(null);
   });
+
+  it('keeps the Strategy bar and a greyed-out Trend shading switcher mounted when no filterable strategies are present', () => {
+    render(
+      <EquityChart
+        data={makeView()}
+        hidden={{}}
+        onToggleSeries={vi.fn()}
+        scale="linear"
+        onChangeScale={vi.fn()}
+        showRebalances
+        onToggleRebalances={vi.fn()}
+        strategyFilter={{
+          options: [],
+          totalEvents: 0,
+          selected: null,
+          onSelect: vi.fn(),
+        }}
+      />
+    );
+
+    const bar = screen.getByRole('region', { name: /active chart rebalance markers/i });
+    expect(bar).toHaveTextContent(/strategy/i);
+    expect(
+      within(bar).queryByRole('group', { name: /filter rebalance events by strategy/i })
+    ).not.toBeInTheDocument();
+
+    const trendSwitcher = within(bar).getByRole('group', {
+      name: /trend shading asset selector/i,
+    });
+    expect(within(trendSwitcher).getByRole('button', { name: 'Portfolio' })).toBeDisabled();
+    expect(bar).toHaveTextContent(/trend shading/i);
+  });
 });

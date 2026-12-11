@@ -90,7 +90,7 @@ export function StrategyKpiStrip({
           <KpiCard.Footer>
             <span>Final: {formatCurrency(metrics.final_value, 0)}</span>
           </KpiCard.Footer>
-          {refMetrics && cagrDiff !== null && (
+          {refMetrics && cagrDiff !== null ? (
             <KpiCard.Comparison
               benchmarkLabel={benchTag}
               benchmarkValue={formatPct(refMetrics.cagr, 2, true)}
@@ -98,6 +98,8 @@ export function StrategyKpiStrip({
               tone={deltaTone(cagrDiff)}
               title={`${strategy.label} CAGR vs ${benchTag}: ${formatPct(cagrDiff, 2, true)}`}
             />
+          ) : (
+            <KpiCard.ComparisonPlaceholder />
           )}
         </KpiCard.Root>
 
@@ -110,7 +112,7 @@ export function StrategyKpiStrip({
           <KpiCard.Footer>
             <span>Avg annual yield</span>
           </KpiCard.Footer>
-          {refMetrics && divDiff !== null && (
+          {refMetrics && divDiff !== null ? (
             <KpiCard.Comparison
               benchmarkLabel={benchTag}
               benchmarkValue={formatPct(refMetrics.dividend_yield ?? 0, 2)}
@@ -118,6 +120,8 @@ export function StrategyKpiStrip({
               tone={deltaTone(divDiff)}
               title={`${strategy.label} dividend yield vs ${benchTag}: ${formatPct(divDiff, 2, true)}`}
             />
+          ) : (
+            <KpiCard.ComparisonPlaceholder />
           )}
         </KpiCard.Root>
 
@@ -130,7 +134,7 @@ export function StrategyKpiStrip({
           <div className="tabular-nums mt-1 font-mono text-[11px] text-slate-500">
             {metrics.max_drawdown_peak_date} → {metrics.max_drawdown_trough_date}
           </div>
-          {refMetrics && ddDiff !== null && (
+          {refMetrics && ddDiff !== null ? (
             <KpiCard.Comparison
               benchmarkLabel={benchTag}
               benchmarkValue={formatPct(refMetrics.max_drawdown, 2)}
@@ -142,6 +146,8 @@ export function StrategyKpiStrip({
                   : `${formatPct(Math.abs(ddDiff), 2)} deeper drawdown than ${benchTag}`
               }
             />
+          ) : (
+            <KpiCard.ComparisonPlaceholder />
           )}
         </KpiCard.Root>
 
@@ -161,7 +167,7 @@ export function StrategyKpiStrip({
               <span>Buy &amp; Hold</span>
             )}
           </KpiCard.Footer>
-          {refMetrics && sharpeDiff !== null && (
+          {refMetrics && sharpeDiff !== null ? (
             <KpiCard.Comparison
               benchmarkLabel={benchTag}
               benchmarkValue={formatRatio(refMetrics.sharpe_ratio)}
@@ -169,6 +175,8 @@ export function StrategyKpiStrip({
               tone={deltaTone(sharpeDiff)}
               title={`${strategy.label} Sharpe ratio vs ${benchTag}: ${formatSignedRatio(sharpeDiff)}`}
             />
+          ) : (
+            <KpiCard.ComparisonPlaceholder />
           )}
         </KpiCard.Root>
       </div>

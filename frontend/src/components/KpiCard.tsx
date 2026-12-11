@@ -97,10 +97,22 @@ function Comparison({
   );
 }
 
+function ComparisonPlaceholder({ label = 'Benchmark baseline' }: { label?: string }) {
+  return (
+    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-800/70 pt-2 font-mono text-[11px] text-slate-500">
+      <span className="truncate">{label}</span>
+      <span className="tabular-nums shrink-0 rounded-md bg-slate-800/50 px-1.5 py-0.5 font-semibold text-slate-500">
+        —
+      </span>
+    </div>
+  );
+}
+
 export const KpiCard = {
   Root,
   Header,
   Value,
   Footer,
   Comparison,
+  ComparisonPlaceholder,
 };
