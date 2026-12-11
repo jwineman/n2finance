@@ -10,7 +10,7 @@ use crate::error::BacktestError;
 use crate::models::{AllocationInput, BacktestRequest, RiskFreeRate};
 use crate::portfolio::{MAX_PORTFOLIO_STRATEGIES, Portfolio};
 use crate::strategy::{
-    CashFlowDirection, DcaFrequency, RebalanceCadence, RebalanceSchedule, Strategy,
+    CashFlowDirection, DcaFrequency, LeverageMode, RebalanceCadence, RebalanceSchedule, Strategy,
 };
 use crate::yahoo_parse::normalize_ticker;
 use base64::Engine;
@@ -30,6 +30,9 @@ const MAX_OG_BENCHMARKS: usize = 4;
 /// Maximum length of one `c:<base64url>` token.
 const MAX_CUSTOM_TOKEN_CHARS: usize = 8192;
 const CUSTOM_TOKEN_PREFIX: &str = "c:";
+/// "Close enough to a whole number" cutoff (one millionth) used when formatting numbers in
+/// short chart labels so `2.0000000000000004` displays cleanly as `2x` instead of `2.00x`.
+const WHOLE_NUMBER_EPSILON: f64 = 1e-6;
 
 /// Chart Y-axis scale parsed from `?scale=log`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +270,31 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
                 format!("{vol} vol")
             }
         }
+        Strategy::Leverage { mode, .. } => match mode {
+            LeverageMode::FixedRatio {
+                target_leverage, ..
+            } => {
+                if (target_leverage - target_leverage.round()).abs() < WHOLE_NUMBER_EPSILON {
+                    format!("{:.0}x lev", target_leverage.round())
+                } else {
+                    format!("{target_leverage:.2}x lev")
+                }
+            }
+            LeverageMode::FixedDebt { debt_amount, .. } => {
+                if (debt_amount - debt_amount.round()).abs() < WHOLE_NUMBER_EPSILON {
+                    format!("${:.0} debt", debt_amount.round())
+                } else {
+                    format!("${debt_amount:.2} debt")
+                }
+            }
+            LeverageMode::MaxLeverage { max_leverage } => {
+                if (max_leverage - max_leverage.round()).abs() < WHOLE_NUMBER_EPSILON {
+                    format!("max {:.0}x lev", max_leverage.round())
+                } else {
+                    format!("max {max_leverage:.2}x lev")
+                }
+            }
+        },
         Strategy::DividendReinvestment { policy, .. } => match policy {
             crate::strategy::DividendPolicy::WaterFill => "Div Water-Fill".to_string(),
             crate::strategy::DividendPolicy::Drip => "DRIP".to_string(),

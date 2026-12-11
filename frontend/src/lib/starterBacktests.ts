@@ -36,14 +36,21 @@ const TREND_21_126_WEEKLY: Strategy = {
   cash_ticker: null,
 };
 
-const VOL_TARGET_15_63_2X_WEEKLY_BREADTH: Strategy = {
+const VOL_TARGET_15_63_WEEKLY_BREADTH: Strategy = {
   kind: 'volatility_targeting',
-  name: 'Vol Target 15% 63d 2x Weekly Breadth',
+  name: 'Vol Target 15% 63d Weekly Breadth',
   target_vol_pct: 15,
   vol_lookback_days: 63,
-  max_leverage: 2,
+  max_leverage: 1,
   scale_by_breadth: true,
   check_frequency: 'weekly',
+};
+
+const MAX_LEVERAGE_2X_DEFAULT: Strategy = {
+  kind: 'leverage',
+  name: 'Max Leverage 2x (^IRX + 1.5%)',
+  mode: { mode: 'max_leverage', max_leverage: 2 },
+  borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
 };
 
 const DCA_100_WEEKLY: Strategy = {
@@ -97,7 +104,8 @@ export const DEFAULT_STARTER_BACKTESTS: readonly StarterBacktestDef[] = [
     nativeStrategies: [
       RISK_PARITY_63D_WEEKLY,
       TREND_21_126_WEEKLY,
-      VOL_TARGET_15_63_2X_WEEKLY_BREADTH,
+      VOL_TARGET_15_63_WEEKLY_BREADTH,
+      MAX_LEVERAGE_2X_DEFAULT,
     ],
     overlayStrategies: [],
   },

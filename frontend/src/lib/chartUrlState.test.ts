@@ -650,6 +650,67 @@ describe('buildChartSearchParams', () => {
     ]);
   });
 
+  it('round-trips Leverage strategies (Fixed Ratio, Fixed Debt, Max Leverage) in ?d= share URLs', () => {
+    const bt: Backtest = {
+      portfolio: {
+        name: 'Levered VT',
+        slices: [{ kind: 'ticker', symbol: 'VT', weight: 100 }],
+        strategies: [
+          {
+            kind: 'volatility_targeting',
+            name: 'Vol Target 15% 63d Weekly Breadth',
+            target_vol_pct: 15,
+            vol_lookback_days: 63,
+            max_leverage: 1,
+            scale_by_breadth: true,
+            check_frequency: 'weekly',
+          },
+          {
+            kind: 'leverage',
+            name: 'Max Leverage 2x (^IRX + 1.5%)',
+            mode: { mode: 'max_leverage', max_leverage: 2 },
+            borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+          },
+        ],
+      },
+      overlay_strategies: [],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const fixedDebtBt: Backtest = {
+      portfolio: {
+        name: 'Fixed Debt VT',
+        slices: [{ kind: 'ticker', symbol: 'VT', weight: 100 }],
+      },
+      overlay_strategies: [
+        {
+          kind: 'leverage',
+          name: 'Fixed Debt $5,000 Monthly (6.5% fixed)',
+          mode: { mode: 'fixed_debt', debt_amount: 5000, check_frequency: 'monthly' },
+          borrow_rate: { kind: 'fixed', rate_pct: 6.5 },
+        },
+      ],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const params = buildChartSearchParams(['VT'], { VT: false }, 'linear', true, undefined, [
+      bt,
+      fixedDebtBt,
+    ]);
+    const parsed = parseChartUrlState(`?${params.toString()}`);
+    expect(parsed.portfolios).toHaveLength(2);
+    expect(parsed.portfolios[0].portfolio?.strategies).toEqual(bt.portfolio.strategies);
+    expect(parsed.portfolios[1].overlay_strategies).toEqual(fixedDebtBt.overlay_strategies);
+  });
+
   it('round-trips arbitrary custom benchmark tickers and supports zero benchmarks in ?d=', () => {
     const withCustomBench = buildChartSearchParams(['VTI'], { VTI: false }, 'linear', true);
     const parsedCustom = parseChartUrlState(`?${withCustomBench.toString()}`);

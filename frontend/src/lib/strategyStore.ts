@@ -1,7 +1,10 @@
 import type {
   AllocationInput,
+  BorrowRate,
   CashFlowDirection,
   DcaFrequency,
+  LeverageCheckFreq,
+  LeverageMode,
   Portfolio,
   PortfolioSlice,
   RebalanceCadence,
@@ -32,7 +35,15 @@ function getStorage(storage?: Storage): Storage | null {
   }
 }
 
+export const DEFAULT_BORROW_SPREAD_PCT = 1.5;
+
 const VALID_TREND_FREQS = new Set<TrendRebalanceFreq>(['daily', 'weekly', 'monthly']);
+const VALID_LEVERAGE_FREQS = new Set<LeverageCheckFreq>([
+  'daily',
+  'weekly',
+  'monthly',
+  'quarterly',
+]);
 const VALID_DCA_DIRECTIONS = new Set<CashFlowDirection>(['contribute', 'withdraw']);
 const VALID_DCA_FREQS = new Set<DcaFrequency>(['weekly', 'biweekly', 'monthly', 'quarterly']);
 const VALID_REBALANCE_CADENCES = new Set<RebalanceCadence>([
@@ -42,6 +53,88 @@ const VALID_REBALANCE_CADENCES = new Set<RebalanceCadence>([
   'yearly',
 ]);
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseBorrowRate(raw: unknown): BorrowRate | null {
+  if (raw === undefined) {
+    return { kind: 'risk_free_plus_spread', spread_pct: DEFAULT_BORROW_SPREAD_PCT };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    obj.kind === 'risk_free_plus_spread' &&
+    typeof obj.spread_pct === 'number' &&
+    Number.isFinite(obj.spread_pct) &&
+    obj.spread_pct >= 0 &&
+    obj.spread_pct <= 50
+  ) {
+    return { kind: 'risk_free_plus_spread', spread_pct: obj.spread_pct };
+  }
+  if (
+    obj.kind === 'fixed' &&
+    typeof obj.rate_pct === 'number' &&
+    Number.isFinite(obj.rate_pct) &&
+    obj.rate_pct >= 0 &&
+    obj.rate_pct <= 50
+  ) {
+    return { kind: 'fixed', rate_pct: obj.rate_pct };
+  }
+  return null;
+}
+
+function parseLeverageMode(raw: unknown): LeverageMode | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    obj.mode === 'fixed_ratio' &&
+    typeof obj.target_leverage === 'number' &&
+    Number.isFinite(obj.target_leverage) &&
+    obj.target_leverage >= 1 &&
+    obj.target_leverage <= 5 &&
+    typeof obj.check_frequency === 'string' &&
+    VALID_LEVERAGE_FREQS.has(obj.check_frequency as LeverageCheckFreq)
+  ) {
+    return {
+      mode: 'fixed_ratio',
+      target_leverage: obj.target_leverage,
+      check_frequency: obj.check_frequency as LeverageCheckFreq,
+    };
+  }
+  if (
+    obj.mode === 'fixed_debt' &&
+    typeof obj.debt_amount === 'number' &&
+    Number.isFinite(obj.debt_amount) &&
+    obj.debt_amount > 0 &&
+    obj.debt_amount <= 1e9 &&
+    typeof obj.check_frequency === 'string' &&
+    VALID_LEVERAGE_FREQS.has(obj.check_frequency as LeverageCheckFreq)
+  ) {
+    return {
+      mode: 'fixed_debt',
+      debt_amount: obj.debt_amount,
+      check_frequency: obj.check_frequency as LeverageCheckFreq,
+    };
+  }
+  if (
+    obj.mode === 'max_leverage' &&
+    typeof obj.max_leverage === 'number' &&
+    Number.isFinite(obj.max_leverage) &&
+    obj.max_leverage >= 1 &&
+    obj.max_leverage <= 5
+  ) {
+    return {
+      mode: 'max_leverage',
+      max_leverage: obj.max_leverage,
+    };
+  }
+  return null;
+}
+
+export function formatBorrowRate(rate: BorrowRate): string {
+  if (rate.kind === 'fixed') {
+    return `${rate.rate_pct}% fixed`;
+  }
+  return rate.spread_pct === 0 ? '^IRX' : `^IRX + ${rate.spread_pct}%`;
+}
 
 function parseTimeBasedSchedule(raw: Record<string, unknown>): RebalanceSchedule | null {
   const scheduleObj =
@@ -134,6 +227,7 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
   }
 
   if (c.kind === 'volatility_targeting') {
+    const maxLev = c.max_leverage === undefined ? 1 : c.max_leverage;
     return (
       typeof c.target_vol_pct === 'number' &&
       Number.isFinite(c.target_vol_pct) &&
@@ -143,14 +237,18 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
       Number.isInteger(c.vol_lookback_days) &&
       c.vol_lookback_days >= 5 &&
       c.vol_lookback_days <= 504 &&
-      typeof c.max_leverage === 'number' &&
-      Number.isFinite(c.max_leverage) &&
-      c.max_leverage >= 0.1 &&
-      c.max_leverage <= 5 &&
+      typeof maxLev === 'number' &&
+      Number.isFinite(maxLev) &&
+      maxLev >= 0.1 &&
+      maxLev <= 5 &&
       typeof c.scale_by_breadth === 'boolean' &&
       typeof c.check_frequency === 'string' &&
       VALID_TREND_FREQS.has(c.check_frequency as TrendRebalanceFreq)
     );
+  }
+
+  if (c.kind === 'leverage') {
+    return parseLeverageMode(c.mode) !== null && parseBorrowRate(c.borrow_rate) !== null;
   }
 
   if (c.kind === 'dividend_reinvestment') {
@@ -185,7 +283,20 @@ export function strategyKey(strategy: Strategy): string {
     case 'trend_following':
       return `trend_following:${norm.fast_lookback_days}:${norm.slow_lookback_days}:${norm.check_frequency}:${norm.cash_ticker ?? ''}`;
     case 'volatility_targeting':
-      return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.max_leverage}:${norm.scale_by_breadth}:${norm.check_frequency}`;
+      return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.max_leverage ?? 1}:${norm.scale_by_breadth}:${norm.check_frequency}`;
+    case 'leverage': {
+      const rateKey =
+        norm.borrow_rate.kind === 'fixed'
+          ? `fixed:${norm.borrow_rate.rate_pct}`
+          : `rf:${norm.borrow_rate.spread_pct}`;
+      if (norm.mode.mode === 'fixed_ratio') {
+        return `leverage:fixed_ratio:${norm.mode.target_leverage}:${norm.mode.check_frequency}:${rateKey}`;
+      }
+      if (norm.mode.mode === 'fixed_debt') {
+        return `leverage:fixed_debt:${norm.mode.debt_amount}:${norm.mode.check_frequency}:${rateKey}`;
+      }
+      return `leverage:max_leverage:${norm.mode.max_leverage}:${rateKey}`;
+    }
     case 'dca':
       return `dca:${norm.direction}:${norm.amount}:${norm.frequency}`;
     case 'dividend_reinvestment':
@@ -303,7 +414,22 @@ export function formatStrategyName(strategy: Strategy): string {
     }
     case 'volatility_targeting': {
       const breadth = strategy.scale_by_breadth ? ' Breadth' : '';
-      return `Vol Target ${strategy.target_vol_pct}% ${strategy.vol_lookback_days}d ${strategy.max_leverage}x ${capitalizeWord(strategy.check_frequency)}${breadth}`;
+      const maxLev = strategy.max_leverage ?? 1;
+      const levPart = maxLev !== 1 ? ` ${maxLev}x` : '';
+      return `Vol Target ${strategy.target_vol_pct}% ${strategy.vol_lookback_days}d${levPart} ${capitalizeWord(strategy.check_frequency)}${breadth}`;
+    }
+    case 'leverage': {
+      const rate = formatBorrowRate(strategy.borrow_rate);
+      if (strategy.mode.mode === 'fixed_ratio') {
+        return `Fixed Leverage ${strategy.mode.target_leverage}x ${capitalizeWord(strategy.mode.check_frequency)} (${rate})`;
+      }
+      if (strategy.mode.mode === 'fixed_debt') {
+        const amt = strategy.mode.debt_amount.toLocaleString('en-US', {
+          maximumFractionDigits: 2,
+        });
+        return `Fixed Debt $${amt} ${capitalizeWord(strategy.mode.check_frequency)} (${rate})`;
+      }
+      return `Max Leverage ${strategy.mode.max_leverage}x (${rate})`;
     }
     case 'dca': {
       const sign = strategy.direction === 'contribute' ? '+' : '-';
@@ -344,6 +470,33 @@ export function normalizeStrategy(strategy: Strategy): Strategy {
               start_date: schedule.start_date.trim(),
               interval_days: schedule.interval_days,
             },
+    };
+    return {
+      ...cleaned,
+      name: formatStrategyName(cleaned).slice(0, 48),
+    };
+  }
+  if (strategy.kind === 'volatility_targeting') {
+    const cleaned: Strategy = {
+      ...strategy,
+      max_leverage: strategy.max_leverage ?? 1,
+    };
+    return {
+      ...cleaned,
+      name: formatStrategyName(cleaned).slice(0, 48),
+    };
+  }
+  if (strategy.kind === 'leverage') {
+    const mode = parseLeverageMode(strategy.mode) ?? strategy.mode;
+    const borrow_rate = parseBorrowRate(strategy.borrow_rate) ?? {
+      kind: 'risk_free_plus_spread',
+      spread_pct: DEFAULT_BORROW_SPREAD_PCT,
+    };
+    const cleaned: Strategy = {
+      kind: 'leverage',
+      name: '',
+      mode,
+      borrow_rate,
     };
     return {
       ...cleaned,
@@ -590,7 +743,20 @@ export function formatStrategySummary(strategy: Strategy): string {
   }
   if (strategy.kind === 'volatility_targeting') {
     const breadth = strategy.scale_by_breadth ? ' · breadth-scaled' : '';
-    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · max ${strategy.max_leverage}x${breadth}`;
+    const maxLev = strategy.max_leverage ?? 1;
+    const levPart = maxLev !== 1 ? ` · max ${maxLev}x` : '';
+    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${levPart}${breadth}`;
+  }
+  if (strategy.kind === 'leverage') {
+    const rate = formatBorrowRate(strategy.borrow_rate);
+    if (strategy.mode.mode === 'fixed_ratio') {
+      return `Fixed Leverage · ${strategy.mode.target_leverage}x · ${strategy.mode.check_frequency} · ${rate}`;
+    }
+    if (strategy.mode.mode === 'fixed_debt') {
+      const amt = strategy.mode.debt_amount.toLocaleString('en-US', { maximumFractionDigits: 0 });
+      return `Fixed Debt · $${amt} · ${strategy.mode.check_frequency} · ${rate}`;
+    }
+    return `Max Leverage · up to ${strategy.mode.max_leverage}x · ${rate}`;
   }
   if (strategy.kind === 'dividend_reinvestment') {
     return strategy.policy === 'water_fill'
@@ -613,6 +779,7 @@ export function strategyPhaseRank(strategy: Strategy): number {
     case 'trend_following':
       return 2;
     case 'volatility_targeting':
+    case 'leverage':
       return 3;
     case 'drift_band_rebalance':
     case 'time_based_rebalance':
@@ -652,7 +819,18 @@ export function formatShortStrategyTag(strategy: Strategy): string {
   if (strategy.kind === 'dividend_reinvestment') {
     return strategy.policy === 'water_fill' ? 'Div Water-Fill' : 'DRIP';
   }
-  const lev = strategy.max_leverage !== 1 ? ` ${strategy.max_leverage}x` : '';
+  if (strategy.kind === 'leverage') {
+    if (strategy.mode.mode === 'fixed_ratio') {
+      return `${strategy.mode.target_leverage}x lev`;
+    }
+    if (strategy.mode.mode === 'fixed_debt') {
+      const amt = strategy.mode.debt_amount.toLocaleString('en-US', { maximumFractionDigits: 0 });
+      return `$${amt} debt`;
+    }
+    return `max ${strategy.mode.max_leverage}x lev`;
+  }
+  const maxLev = strategy.max_leverage ?? 1;
+  const lev = maxLev !== 1 ? ` ${maxLev}x` : '';
   return `${strategy.target_vol_pct}% vol${lev}`;
 }
 

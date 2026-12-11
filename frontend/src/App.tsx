@@ -508,11 +508,13 @@ export default function App() {
 
   const selectedExposureFlags = useMemo(() => {
     let hasVolTargeting = false;
+    let hasLeverage = false;
     let hasRiskParity = false;
 
     const visitPortfolio = (portfolio: Portfolio): void => {
       for (const s of portfolio.strategies ?? []) {
         if (s.kind === 'volatility_targeting') hasVolTargeting = true;
+        if (s.kind === 'leverage') hasLeverage = true;
         if (s.kind === 'risk_parity') hasRiskParity = true;
       }
       for (const slice of portfolio.slices) {
@@ -527,6 +529,7 @@ export default function App() {
       visitPortfolio(selectedBt.portfolio);
       for (const s of selectedBt.overlay_strategies) {
         if (s.kind === 'volatility_targeting') hasVolTargeting = true;
+        if (s.kind === 'leverage') hasLeverage = true;
         if (s.kind === 'risk_parity') hasRiskParity = true;
       }
     }
@@ -535,9 +538,12 @@ export default function App() {
       const kind = classifyStrategyVisualKind(name);
       if (kind === 'vol_targeting') hasVolTargeting = true;
       if (kind === 'risk_parity') hasRiskParity = true;
+      if (/^(?:fixed\s+(?:leverage|debt)|max\s+leverage)\b/i.test(name.trim())) {
+        hasLeverage = true;
+      }
     }
 
-    return { hasVolTargeting, hasRiskParity };
+    return { hasVolTargeting, hasLeverage, hasRiskParity };
   }, [selectedStrategy, backtests, selectedRebalancePortfolio?.strategies]);
 
   const taxSettings = useMemo(() => parseTaxSettings(taxInputs), [taxInputs]);
@@ -1207,7 +1213,10 @@ export default function App() {
                                 portfolioLabel={selectedRebalancePortfolio.label}
                                 telemetry={selectedRebalancePortfolio.strategy_telemetry ?? []}
                                 chartDates={telemetryChartDates}
-                                showLeverage={selectedExposureFlags.hasVolTargeting}
+                                showLeverage={
+                                  selectedExposureFlags.hasVolTargeting ||
+                                  selectedExposureFlags.hasLeverage
+                                }
                                 showWeights={selectedExposureFlags.hasRiskParity}
                               />
                             )}

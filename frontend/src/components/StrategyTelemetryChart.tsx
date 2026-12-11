@@ -118,7 +118,7 @@ export function ExposureAllocationSection({
   const hasApplicableCharts = (showLeverage || showWeights) && rows.length > 0;
   const isExpanded = hasApplicableCharts && (expanded ?? uncontrolledExpanded);
   const disabledReason =
-    'Requires Volatility Targeting or Risk Parity strategy on the selected backtest';
+    'Requires Volatility Targeting, Leverage, or Risk Parity strategy on the selected backtest';
 
   const handleToggle = () => {
     if (!hasApplicableCharts) return;
@@ -365,12 +365,12 @@ export function ExposureAllocationSection({
             <p className="mt-0.5 text-[11px] text-slate-400">
               {!hasApplicableCharts ? (
                 <span className="text-slate-500">
-                  Requires Volatility Targeting or Risk Parity strategy
+                  Requires Volatility Targeting, Leverage, or Risk Parity strategy
                 </span>
               ) : showLeverage && showWeights ? (
-                'Gross leverage (Vol Targeting) and dynamic asset weights (Risk Parity) over time'
+                'Gross leverage (Vol Targeting / Leverage) and dynamic asset weights (Risk Parity) over time'
               ) : showLeverage ? (
-                'Gross leverage and cash buffer (Vol Targeting) over time'
+                'Gross leverage and cash buffer (Vol Targeting / Leverage) over time'
               ) : (
                 'Dynamic asset weights (Risk Parity) over time'
               )}

@@ -27,6 +27,23 @@ pub const MIN_VOL_LOOKBACK_DAYS: usize = 5;
 pub const MIN_VOL_TARGET_LEVERAGE: f64 = 0.1;
 /// Maximum allowed leverage cap for volatility targeting.
 pub const MAX_VOL_TARGET_LEVERAGE: f64 = 5.0;
+/// Default annualized margin borrowing spread above the risk-free rate (`^IRX + 1.50%`),
+/// matching typical retail institutional-style margin tiers (e.g. Interactive Brokers).
+pub const DEFAULT_BORROW_SPREAD_PCT: f64 = 1.5;
+/// Minimum allowed spread above the risk-free rate for floating margin borrowing (`0%`).
+pub const MIN_BORROW_SPREAD_PCT: f64 = 0.0;
+/// Maximum allowed spread above the risk-free rate for floating margin borrowing (`50%`).
+pub const MAX_BORROW_SPREAD_PCT: f64 = 50.0;
+/// Minimum allowed fixed annualized margin borrowing rate (`0%`).
+pub const MIN_FIXED_BORROW_RATE_PCT: f64 = 0.0;
+/// Maximum allowed fixed annualized margin borrowing rate (`50%`).
+pub const MAX_FIXED_BORROW_RATE_PCT: f64 = 50.0;
+/// Minimum allowed target or max leverage multiplier (`1.0x` = unlevered).
+pub const MIN_LEVERAGE_RATIO: f64 = 1.0;
+/// Maximum allowed target or max leverage multiplier (`5.0x`).
+pub const MAX_LEVERAGE_RATIO: f64 = 5.0;
+/// Maximum allowed fixed margin debt amount (`$1B`).
+pub const MAX_DEBT_AMOUNT: f64 = 1e9;
 
 /// "Close enough to zero" for portfolio target weights (one billionth of the portfolio).
 ///
@@ -97,6 +114,101 @@ pub enum DividendPolicy {
     WaterFill,
     /// Reinvest every dividend directly back into the paying equity (DRIP).
     Drip,
+}
+
+/// Annualized financing rate charged on negative (borrowed) cash balances.
+///
+/// Positive cash balances always earn the prevailing risk-free rate (`^IRX` or fixed RF);
+/// `BorrowRate` governs only the cost of margin debt.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BorrowRate {
+    /// Floating rate equal to the prevailing daily risk-free rate (`^IRX`) plus a fixed spread
+    /// in percentage points (default `1.5%`, i.e. `^IRX + 1.5%`).
+    RiskFreePlusSpread { spread_pct: f64 },
+    /// Constant annualized borrowing rate in percentage points (e.g. `6.5%`).
+    Fixed { rate_pct: f64 },
+}
+
+impl Default for BorrowRate {
+    fn default() -> Self {
+        Self::RiskFreePlusSpread {
+            spread_pct: DEFAULT_BORROW_SPREAD_PCT,
+        }
+    }
+}
+
+impl BorrowRate {
+    /// Converts this annualized margin borrow rate into a non-negative per-trading-day accrual rate.
+    #[must_use]
+    pub fn daily_rate(self, daily_rf_rate: f64) -> f64 {
+        match self {
+            Self::RiskFreePlusSpread { spread_pct } => {
+                (daily_rf_rate + (spread_pct / 100.0) / TRADING_DAYS_PER_YEAR).max(0.0)
+            }
+            Self::Fixed { rate_pct } => ((rate_pct / 100.0) / TRADING_DAYS_PER_YEAR).max(0.0),
+        }
+    }
+
+    fn validate(self, clean_name: &str) -> Result<Self, BacktestError> {
+        match self {
+            Self::RiskFreePlusSpread { spread_pct } => {
+                if !spread_pct.is_finite()
+                    || !(MIN_BORROW_SPREAD_PCT..=MAX_BORROW_SPREAD_PCT).contains(&spread_pct)
+                {
+                    return Err(BacktestError::Validation(format!(
+                        "Strategy '{clean_name}': borrow spread must be between {MIN_BORROW_SPREAD_PCT}% and {MAX_BORROW_SPREAD_PCT}%."
+                    )));
+                }
+                Ok(Self::RiskFreePlusSpread { spread_pct })
+            }
+            Self::Fixed { rate_pct } => {
+                if !rate_pct.is_finite()
+                    || !(MIN_FIXED_BORROW_RATE_PCT..=MAX_FIXED_BORROW_RATE_PCT).contains(&rate_pct)
+                {
+                    return Err(BacktestError::Validation(format!(
+                        "Strategy '{clean_name}': fixed borrow rate must be between {MIN_FIXED_BORROW_RATE_PCT}% and {MAX_FIXED_BORROW_RATE_PCT}%."
+                    )));
+                }
+                Ok(Self::Fixed { rate_pct })
+            }
+        }
+    }
+}
+
+/// Check cadence for periodic leverage maintenance ([`LeverageMode::FixedRatio`] and
+/// [`LeverageMode::FixedDebt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeverageCheckFreq {
+    Daily,
+    Weekly,
+    Monthly,
+    Quarterly,
+}
+
+/// Declarative mode of a [`Strategy::Leverage`] rule.
+///
+/// Using a tagged enum makes invalid combinations (such as `FixedDebt` carrying a ratio or
+/// `MaxLeverage` carrying a check frequency) unrepresentable at compile time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum LeverageMode {
+    /// Maintains a constant gross exposure multiplier (e.g. `1.5x` = 150% invested, -50% cash)
+    /// re-maintained on `check_frequency`.
+    FixedRatio {
+        target_leverage: f64,
+        check_frequency: LeverageCheckFreq,
+    },
+    /// Borrows a fixed dollar amount `debt_amount` at inception and keeps debt pinned at
+    /// `-debt_amount` on each `check_frequency` by funding accrued interest from holdings/cash.
+    FixedDebt {
+        debt_amount: f64,
+        check_frequency: LeverageCheckFreq,
+    },
+    /// Unlocks dynamic margin borrowing up to `max_leverage` for upstream dynamic scalers
+    /// (such as [`Strategy::VolatilityTargeting`]) without forcing leverage on its own.
+    MaxLeverage { max_leverage: f64 },
 }
 
 /// Read-only market data slice passed to stateless strategies for deterministic evaluation.
@@ -209,10 +321,18 @@ pub enum Strategy {
         name: String,
         target_vol_pct: f64,
         vol_lookback_days: usize,
+        #[serde(default = "default_unlevered_max_leverage")]
         max_leverage: f64,
         #[serde(default = "default_scale_by_breadth")]
         scale_by_breadth: bool,
         check_frequency: TrendRebalanceFreq,
+    },
+    Leverage {
+        #[serde(default)]
+        name: String,
+        mode: LeverageMode,
+        #[serde(default)]
+        borrow_rate: BorrowRate,
     },
     DividendReinvestment {
         #[serde(default)]
@@ -220,6 +340,10 @@ pub enum Strategy {
         #[serde(default, alias = "mode")]
         policy: DividendPolicy,
     },
+}
+
+const fn default_unlevered_max_leverage() -> f64 {
+    1.0
 }
 
 fn default_scale_by_breadth() -> bool {
@@ -237,6 +361,7 @@ impl Strategy {
             | Self::TimeBasedRebalance { name, .. }
             | Self::RiskParity { name, .. }
             | Self::VolatilityTargeting { name, .. }
+            | Self::Leverage { name, .. }
             | Self::DividendReinvestment { name, .. } => name,
         }
     }
@@ -250,7 +375,7 @@ impl Strategy {
             Self::Dca { .. } | Self::DividendReinvestment { .. } => StrategyPhase::CashFlow,
             Self::RiskParity { .. } => StrategyPhase::BaseAllocation,
             Self::TrendFollowing { .. } => StrategyPhase::SignalOverlay,
-            Self::VolatilityTargeting { .. } => StrategyPhase::RiskScaling,
+            Self::VolatilityTargeting { .. } | Self::Leverage { .. } => StrategyPhase::RiskScaling,
             Self::DriftBandRebalance { .. } | Self::TimeBasedRebalance { .. } => {
                 StrategyPhase::RebalanceCheck
             }
@@ -428,6 +553,71 @@ impl Strategy {
                     check_frequency: *check_frequency,
                 })
             }
+            Self::Leverage {
+                name,
+                mode,
+                borrow_rate,
+            } => {
+                let fallback = match mode {
+                    LeverageMode::FixedRatio { .. } => "Fixed Leverage",
+                    LeverageMode::FixedDebt { .. } => "Fixed Debt",
+                    LeverageMode::MaxLeverage { .. } => "Max Leverage",
+                };
+                let clean_name = sanitize_strategy_name(name, fallback);
+                let valid_borrow = borrow_rate.validate(&clean_name)?;
+                let valid_mode = match mode {
+                    LeverageMode::FixedRatio {
+                        target_leverage,
+                        check_frequency,
+                    } => {
+                        if !target_leverage.is_finite()
+                            || !(MIN_LEVERAGE_RATIO..=MAX_LEVERAGE_RATIO).contains(target_leverage)
+                        {
+                            return Err(BacktestError::Validation(format!(
+                                "Strategy '{clean_name}': target leverage must be between {MIN_LEVERAGE_RATIO}x and {MAX_LEVERAGE_RATIO}x."
+                            )));
+                        }
+                        LeverageMode::FixedRatio {
+                            target_leverage: *target_leverage,
+                            check_frequency: *check_frequency,
+                        }
+                    }
+                    LeverageMode::FixedDebt {
+                        debt_amount,
+                        check_frequency,
+                    } => {
+                        if !debt_amount.is_finite()
+                            || *debt_amount <= 0.0
+                            || *debt_amount > MAX_DEBT_AMOUNT
+                        {
+                            return Err(BacktestError::Validation(format!(
+                                "Strategy '{clean_name}': debt amount must be greater than $0 and at most $1B."
+                            )));
+                        }
+                        LeverageMode::FixedDebt {
+                            debt_amount: *debt_amount,
+                            check_frequency: *check_frequency,
+                        }
+                    }
+                    LeverageMode::MaxLeverage { max_leverage } => {
+                        if !max_leverage.is_finite()
+                            || !(MIN_LEVERAGE_RATIO..=MAX_LEVERAGE_RATIO).contains(max_leverage)
+                        {
+                            return Err(BacktestError::Validation(format!(
+                                "Strategy '{clean_name}': max leverage must be between {MIN_LEVERAGE_RATIO}x and {MAX_LEVERAGE_RATIO}x."
+                            )));
+                        }
+                        LeverageMode::MaxLeverage {
+                            max_leverage: *max_leverage,
+                        }
+                    }
+                };
+                Ok(Self::Leverage {
+                    name: clean_name,
+                    mode: valid_mode,
+                    borrow_rate: valid_borrow,
+                })
+            }
             Self::DividendReinvestment { name, policy } => {
                 let fallback = match policy {
                     DividendPolicy::WaterFill => "Dividend Reinvestment (Water-Fill)",
@@ -452,6 +642,7 @@ impl Strategy {
             | Self::TimeBasedRebalance { .. }
             | Self::RiskParity { .. }
             | Self::VolatilityTargeting { .. }
+            | Self::Leverage { .. }
             | Self::DividendReinvestment { .. } => None,
         }
     }
@@ -464,6 +655,16 @@ impl Strategy {
         account: Account,
         plan: DayTradePlan,
         ctx: &MarketContext<'_>,
+    ) -> (Account, DayTradePlan) {
+        self.apply_with_max_leverage(account, plan, ctx, None)
+    }
+
+    fn apply_with_max_leverage(
+        &self,
+        account: Account,
+        plan: DayTradePlan,
+        ctx: &MarketContext<'_>,
+        explicit_max_leverage: Option<f64>,
     ) -> (Account, DayTradePlan) {
         match self {
             Self::TrendFollowing {
@@ -520,10 +721,11 @@ impl Strategy {
                 name,
                 *target_vol_pct,
                 *vol_lookback_days,
-                *max_leverage,
+                explicit_max_leverage.unwrap_or(*max_leverage),
                 *scale_by_breadth,
                 *check_frequency,
             ),
+            Self::Leverage { name, mode, .. } => apply_leverage(account, plan, ctx, name, mode),
             // Declarative dividend routing policy evaluated in `Account::apply_dividends`.
             Self::DividendReinvestment { .. } => (account, plan),
         }
@@ -1246,7 +1448,7 @@ fn apply_risk_parity(
 }
 
 /// Covariance-aware volatility targeting with optional breadth scaling and dynamic leverage
-/// (funded via margin borrowing at the risk-free rate when exposure > `100%`).
+/// (unlevered `<= 1.0x` by default unless paired with [`Strategy::Leverage`] `MaxLeverage`).
 #[allow(clippy::too_many_arguments)]
 fn apply_volatility_targeting(
     mut account: Account,
@@ -1358,6 +1560,113 @@ fn apply_volatility_targeting(
             strategy: name.to_string(),
         });
     }
+    (account, plan)
+}
+
+fn should_check_leverage(
+    freq: LeverageCheckFreq,
+    day_index: usize,
+    sim_offset: usize,
+    dates: &[String],
+) -> bool {
+    if sim_offset == 0 {
+        return true;
+    }
+    match freq {
+        LeverageCheckFreq::Daily => true,
+        LeverageCheckFreq::Weekly => date_changed_week(dates, day_index),
+        LeverageCheckFreq::Monthly => date_changed_month(dates, day_index),
+        LeverageCheckFreq::Quarterly => date_changed_quarter(dates, day_index),
+    }
+}
+
+/// Returns true when any holding or cash balance differs from its current target dollar allocation
+/// by more than [`REPORTABLE_DOLLAR_EPSILON`].
+fn account_deviates_from_targets(
+    account: &Account,
+    plan: &DayTradePlan,
+    ctx: &MarketContext<'_>,
+) -> bool {
+    let total_value = ctx.portfolio_value(account);
+    if total_value <= DOLLAR_EPSILON {
+        return false;
+    }
+    let pending_deltas = plan.slice_adjustments();
+    let deployed_sum: f64 = pending_deltas.iter().sum();
+
+    for (i, holding) in account.holdings.iter().enumerate() {
+        let raw_val = match &holding.position {
+            Position::Leaf { ticker, shares } => {
+                ctx.valuation_price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
+            }
+            Position::SubAccount(sub) => ctx.portfolio_value(sub),
+        };
+        let current_val = (raw_val + pending_deltas.get(i).copied().unwrap_or(0.0)).max(0.0);
+        let target_val = total_value * holding.active_target_weight;
+        if (current_val - target_val).abs() > REPORTABLE_DOLLAR_EPSILON {
+            return true;
+        }
+    }
+
+    let effective_cash = account.cash - deployed_sum;
+    let target_cash = total_value * account.cash_target_weight;
+    (effective_cash - target_cash).abs() > REPORTABLE_DOLLAR_EPSILON
+}
+
+/// Applies a [`Strategy::Leverage`] rule (`FixedRatio`, `FixedDebt`, or `MaxLeverage`).
+///
+/// Always keeps `active_target_weight` and `cash_target_weight` synchronized with the desired
+/// leverage profile so upstream signal changes (Risk Parity, Trend) and downstream drift checks
+/// (`DriftBandRebalance`) evaluate against truthful levered targets, while only triggering a
+/// scheduled leverage maintenance rebalance on `check_frequency` dates.
+fn apply_leverage(
+    mut account: Account,
+    mut plan: DayTradePlan,
+    ctx: &MarketContext<'_>,
+    name: &str,
+    mode: &LeverageMode,
+) -> (Account, DayTradePlan) {
+    let (multiplier, check_frequency) = match mode {
+        LeverageMode::MaxLeverage { .. } => return (account, plan),
+        LeverageMode::FixedRatio {
+            target_leverage,
+            check_frequency,
+        } => (*target_leverage, *check_frequency),
+        LeverageMode::FixedDebt {
+            debt_amount,
+            check_frequency,
+        } => {
+            let equity = ctx.portfolio_value(&account);
+            if equity <= DOLLAR_EPSILON {
+                return (account, plan);
+            }
+            (1.0 + debt_amount / equity, *check_frequency)
+        }
+    };
+
+    let mut gross_active = 0.0;
+    for holding in &mut account.holdings {
+        if holding.base_target_weight <= 0.0 {
+            continue;
+        }
+        let target = holding.base_target_weight * holding.exposure_scale * multiplier;
+        holding.active_target_weight = target;
+        gross_active += target;
+    }
+    assign_residual_cash(&mut account, gross_active);
+
+    if should_check_leverage(
+        check_frequency,
+        ctx.day_index,
+        ctx.sim_day_offset(),
+        ctx.dates,
+    ) && account_deviates_from_targets(&account, &plan, ctx)
+    {
+        plan.request_rebalance(RebalanceTrigger::Signal {
+            strategy: name.to_string(),
+        });
+    }
+
     (account, plan)
 }
 
@@ -1601,6 +1910,13 @@ pub fn apply_strategies_recursive(
     }
 
     let strategies = mem::take(&mut account.strategies);
+    let explicit_max_leverage = strategies.iter().find_map(|s| match s {
+        Strategy::Leverage {
+            mode: LeverageMode::MaxLeverage { max_leverage },
+            ..
+        } => Some(*max_leverage),
+        _ => None,
+    });
     let mut plan = DayTradePlan {
         action: None,
         cash_flow: 0.0,
@@ -1610,7 +1926,8 @@ pub fn apply_strategies_recursive(
         plan.request_rebalance(trigger);
     }
     for strategy in &strategies {
-        (account, plan) = strategy.apply(account, plan, ctx);
+        (account, plan) =
+            strategy.apply_with_max_leverage(account, plan, ctx, explicit_max_leverage);
     }
     account.strategies = strategies;
     (account, plan)
@@ -1667,6 +1984,41 @@ mod tests {
             frequency: DcaFrequency::Monthly,
         };
         assert!(bad_dca.validate().is_err());
+
+        let bad_ratio = Strategy::Leverage {
+            name: "Too High".to_string(),
+            mode: LeverageMode::FixedRatio {
+                target_leverage: 6.0,
+                check_frequency: LeverageCheckFreq::Monthly,
+            },
+            borrow_rate: BorrowRate::default(),
+        };
+        assert!(bad_ratio.validate().is_err());
+
+        let bad_debt = Strategy::Leverage {
+            name: "Zero Debt".to_string(),
+            mode: LeverageMode::FixedDebt {
+                debt_amount: 0.0,
+                check_frequency: LeverageCheckFreq::Monthly,
+            },
+            borrow_rate: BorrowRate::default(),
+        };
+        assert!(bad_debt.validate().is_err());
+
+        let bad_spread = Strategy::Leverage {
+            name: "Neg Spread".to_string(),
+            mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+            borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: -0.5 },
+        };
+        assert!(bad_spread.validate().is_err());
+
+        let default_borrow = BorrowRate::default();
+        assert_eq!(
+            default_borrow,
+            BorrowRate::RiskFreePlusSpread {
+                spread_pct: DEFAULT_BORROW_SPREAD_PCT
+            }
+        );
     }
 
     #[test]

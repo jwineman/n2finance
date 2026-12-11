@@ -891,6 +891,7 @@ pub fn run_portfolio_backtest(
     let mut rebalance_count = 0usize;
     let mut rebalance_events: VecDeque<RebalanceEvent> = VecDeque::new();
     let mut rebalanced_dates = HashSet::new();
+    let mut liquidated = false;
     let collect_telemetry = spec.has_telemetry_strategy();
     let collect_ticker_trend = spec.has_trend_strategy();
     let mut raw_telemetry: Vec<StrategyTelemetryPoint> = if collect_telemetry {
@@ -902,6 +903,26 @@ pub fn run_portfolio_backtest(
     for (day_idx, date) in common_dates.iter().enumerate() {
         let full_idx = sim_start_idx + day_idx;
         let day_prices = day_prices_at(full_idx);
+
+        if liquidated {
+            portfolio_div_yields.push(0.0);
+            dollar_values.push(0.0);
+            net_invested_series.push(running_net_invested);
+            twr_values.push(0.0);
+            if collect_telemetry {
+                raw_telemetry.push(StrategyTelemetryPoint {
+                    date: date.clone(),
+                    gross_exposure_pct: 0.0,
+                    trend_exposure: 0.0,
+                    ticker_trend_exposure: BTreeMap::new(),
+                    weights: BTreeMap::new(),
+                });
+                if raw_telemetry.len() >= MAX_TELEMETRY_POINTS * 2 {
+                    raw_telemetry = compact_strategy_telemetry(raw_telemetry, MAX_TELEMETRY_POINTS);
+                }
+            }
+            continue;
+        }
 
         let port_div_yield = if day_idx > 0
             && ticker_div_yields
@@ -934,6 +955,59 @@ pub fn run_portfolio_backtest(
             let overnight_rf_pct = daily_rf_pcts[day_idx - 1];
             let daily_rf = (overnight_rf_pct / 100.0) / TRADING_DAYS_PER_YEAR;
             portfolio = portfolio.accrue_cash(daily_rf);
+
+            // Margin wipeout: if leveraged net equity hits <= $0, liquidate all positions to $0
+            // cash (0 shares, $0 debt) and stay at $0 for all remaining days.
+            if portfolio.total_cash() < -DOLLAR_EPSILON
+                && portfolio.total_value(&day_prices, date)? <= DOLLAR_EPSILON
+            {
+                liquidated = true;
+                let before_liq = portfolio.clone();
+                portfolio = portfolio.liquidate_to_zero();
+                let trades = Account::diff_trades(&before_liq, &portfolio, &day_prices, date)?;
+                if !trades.is_empty() {
+                    rebalance_count += 1;
+                    rebalanced_dates.insert(date.clone());
+                    let step_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
+                        BacktestError::InvalidDate {
+                            field: "date",
+                            value: date.clone(),
+                        }
+                    })?;
+                    if rebalance_events.len() == MAX_REBALANCE_EVENTS {
+                        rebalance_events.pop_front();
+                    }
+                    rebalance_events.push_back(RebalanceEvent {
+                        date: date.clone(),
+                        portfolio_value: 0.0,
+                        triggers: vec![crate::portfolio::RebalanceTrigger::Signal {
+                            strategy: "Margin Liquidation".to_string(),
+                        }],
+                        weights_before: BTreeMap::new(),
+                        weights_after: BTreeMap::new(),
+                        trades: trades.clone(),
+                        realized_gains: None,
+                    });
+                    daily_trades.push((date.clone(), step_date, trades));
+                }
+                dollar_values.push(0.0);
+                net_invested_series.push(running_net_invested);
+                twr_values.push(0.0);
+                if collect_telemetry {
+                    raw_telemetry.push(StrategyTelemetryPoint {
+                        date: date.clone(),
+                        gross_exposure_pct: 0.0,
+                        trend_exposure: 0.0,
+                        ticker_trend_exposure: BTreeMap::new(),
+                        weights: BTreeMap::new(),
+                    });
+                    if raw_telemetry.len() >= MAX_TELEMETRY_POINTS * 2 {
+                        raw_telemetry =
+                            compact_strategy_telemetry(raw_telemetry, MAX_TELEMETRY_POINTS);
+                    }
+                }
+                continue;
+            }
 
             let day_div_yields: BTreeMap<String, f64> = ticker_div_yields
                 .iter()
