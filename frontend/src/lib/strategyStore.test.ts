@@ -514,7 +514,7 @@ describe('strategyStore', () => {
       name: 'Vol Target 15%',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      target_mode: 'breadth_scaled',
+      target_mode: 'breadth_scaled' as const,
       check_frequency: 'weekly' as const,
     };
     const withdrawMonthly = {
