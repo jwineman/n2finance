@@ -5,19 +5,22 @@ mod error;
 mod yahoo;
 
 use crate::cache::{
-    BENCHMARKS_CACHE_TTL_SECS, CachedJson, CloudflareKvDataStore, benchmarks_cache_key,
-    load_or_compute_json,
+    BACKTEST_MEMORY_CACHE_TTL_SECS, BENCHMARKS_CACHE_TTL_SECS, BoundedMemoryCache, CachedJson,
+    CloudflareKvDataStore, JsonResponseCache, MAX_BACKTEST_CACHE_BYTES, MAX_BACKTEST_CACHE_ENTRIES,
+    MAX_BACKTEST_CACHE_ENTRY_BYTES, benchmarks_cache_key, load_or_compute_json,
 };
 use crate::error::ApiError;
 use crate::yahoo::YahooFinanceApi;
 use backtester_core::backtest::{
     self, RISK_FREE_RATE_TICKER, RiskFreeSchedule, required_benchmark_tickers,
 };
-use backtester_core::market_data::MarketData;
-use backtester_core::models::{BacktestRequest, BacktestResponse, RiskFreeRate};
+use backtester_core::market_data::{DataStore, MarketData, PriceApi};
+use backtester_core::models::{BacktestRequest, RiskFreeRate};
 use backtester_core::og_chart;
+use backtester_core::portfolio::Portfolio;
 use backtester_core::share;
 use futures_util::StreamExt;
+use std::rc::Rc;
 use worker::{Context, Date, Env, Request, Response, Result, Router, console_error, event};
 
 const KV_BINDING: &str = "MARKET_CACHE";
@@ -25,6 +28,14 @@ const ASSETS_BINDING: &str = "ASSETS";
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
 const BENCHMARKS_HTTP_CACHE_MAX_AGE_SECS: u64 = 3600; // 1 hour browser/edge cache for public benchmark history
 const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
+
+thread_local! {
+    static BACKTEST_MEMORY_CACHE: Rc<BoundedMemoryCache> = Rc::new(BoundedMemoryCache::new(
+        MAX_BACKTEST_CACHE_ENTRIES,
+        MAX_BACKTEST_CACHE_BYTES,
+        MAX_BACKTEST_CACHE_ENTRY_BYTES,
+    ));
+}
 
 fn now_unix_seconds() -> i64 {
     (Date::now().as_millis() / 1000) as i64
@@ -81,6 +92,14 @@ fn cached_json_ok(cached: CachedJson, max_age_secs: u64) -> Result<Response> {
     Ok(resp)
 }
 
+fn private_cached_json_ok(cached: CachedJson) -> Result<Response> {
+    let mut resp = Response::ok(cached.body)?;
+    let headers = resp.headers_mut();
+    let _ = headers.set("Content-Type", "application/json");
+    let _ = headers.set("X-Cache", cached.status.as_header_value());
+    Ok(with_security_headers(resp))
+}
+
 fn is_json_content_type(header_val: Option<&str>) -> bool {
     let Some(raw) = header_val else {
         return false;
@@ -127,36 +146,81 @@ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn handle_backtest(
-    mut req: Request,
-    env: &Env,
-) -> std::result::Result<BacktestResponse, ApiError> {
+#[derive(serde::Serialize)]
+struct BacktestCacheKey<'a> {
+    portfolio: &'a Portfolio,
+    initial_capital: f64,
+    risk_free_rate: RiskFreeRate,
+    align_to_benchmarks: bool,
+    include_benchmarks: bool,
+    start_date: Option<&'a str>,
+    end_date: Option<&'a str>,
+}
+
+fn backtest_cache_key(
+    body: &BacktestRequest,
+    validated_portfolio: &Portfolio,
+) -> std::result::Result<String, ApiError> {
+    let key = BacktestCacheKey {
+        portfolio: validated_portfolio,
+        initial_capital: body.initial_capital,
+        risk_free_rate: body.risk_free_rate,
+        align_to_benchmarks: body.align_to_benchmarks,
+        include_benchmarks: body.include_benchmarks,
+        start_date: body.start_date.as_deref(),
+        end_date: body.end_date.as_deref(),
+    };
+    serde_json::to_string(&key).map_err(|e| ApiError::Internal {
+        detail: format!("Failed to serialize backtest cache key: {e}"),
+    })
+}
+
+async fn execute_backtest_with_cache<C, A, S>(
+    body: &BacktestRequest,
+    cache: &C,
+    api: &A,
+    store: &S,
+    now_unix_secs: i64,
+) -> std::result::Result<CachedJson, ApiError>
+where
+    C: JsonResponseCache,
+    A: PriceApi,
+    S: DataStore,
+{
+    let spec = backtest::validate_portfolio_request(body)?;
+    let cache_key = backtest_cache_key(body, &spec)?;
+
+    load_or_compute_json(
+        cache,
+        &cache_key,
+        BACKTEST_MEMORY_CACHE_TTL_SECS,
+        || async {
+            let logical_tickers = body.required_tickers(&spec);
+            let market_data = MarketData::load(&logical_tickers, api, store, now_unix_secs).await?;
+            let rf_schedule = RiskFreeSchedule::from_rate(
+                body.risk_free_rate,
+                market_data.bars(RISK_FREE_RATE_TICKER),
+            );
+            let resp = backtest::run_portfolio_backtest(body, spec, rf_schedule, &market_data)?;
+            serde_json::to_string(&resp).map_err(|e| ApiError::Internal {
+                detail: format!("Failed to serialize backtest response: {e}"),
+            })
+        },
+    )
+    .await
+}
+
+async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
     let body: BacktestRequest = read_bounded_json(&mut req).await?;
-    let spec = backtest::validate_portfolio_request(&body)?;
 
     let kv = env.kv(KV_BINDING).map_err(|e| ApiError::Internal {
         detail: format!("Missing {KV_BINDING} KV binding: {e}"),
     })?;
 
-    let logical_tickers = body.required_tickers(&spec);
-
     let store = CloudflareKvDataStore::new(kv);
-    let market_data = MarketData::load(
-        &logical_tickers,
-        &YahooFinanceApi,
-        &store,
-        now_unix_seconds(),
-    )
-    .await?;
-
-    let rf_schedule =
-        RiskFreeSchedule::from_rate(body.risk_free_rate, market_data.bars(RISK_FREE_RATE_TICKER));
-    Ok(backtest::run_portfolio_backtest(
-        &body,
-        spec,
-        rf_schedule,
-        &market_data,
-    )?)
+    let now = now_unix_seconds();
+    let mem_cache = BACKTEST_MEMORY_CACHE.with(Rc::clone);
+    execute_backtest_with_cache(&body, &mem_cache.at(now), &YahooFinanceApi, &store, now).await
 }
 
 async fn handle_benchmarks(env: &Env) -> std::result::Result<CachedJson, ApiError> {
@@ -280,7 +344,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .post_async("/api/backtest", |req, ctx| async move {
             match handle_backtest(req, &ctx.env).await {
-                Ok(resp) => json_ok(&resp),
+                Ok(cached) => private_cached_json_ok(cached),
                 Err(err) => err.into_response(),
             }
         })
@@ -329,4 +393,237 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .head("/strategies", |_req, _ctx| handle_spa_head())
         .run(req, env)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::CacheStatus;
+    use backtester_core::error::MarketDataError;
+    use backtester_core::models::{DailyBar, PriceSeries, TickerMetadata};
+    use backtester_core::portfolio::{AllocationTarget, PortfolioSlice};
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut fut = pin!(future);
+        loop {
+            if let Poll::Ready(output) = fut.as_mut().poll(&mut cx) {
+                return output;
+            }
+        }
+    }
+
+    struct CountingPriceApi {
+        series_by_symbol: HashMap<String, PriceSeries>,
+        fetch_calls: Cell<usize>,
+    }
+
+    impl CountingPriceApi {
+        fn with_vt_history() -> Self {
+            let bars = vec![
+                DailyBar {
+                    date: "2026-01-02".to_string(),
+                    close: 100.0,
+                    adj_close: 100.0,
+                },
+                DailyBar {
+                    date: "2026-01-05".to_string(),
+                    close: 105.0,
+                    adj_close: 105.0,
+                },
+                DailyBar {
+                    date: "2026-01-06".to_string(),
+                    close: 110.0,
+                    adj_close: 110.0,
+                },
+            ];
+            let metadata = TickerMetadata::from_bars("VT", None, None, &bars, 0);
+            let mut series_by_symbol = HashMap::new();
+            series_by_symbol.insert("VT".to_string(), PriceSeries { bars, metadata });
+            Self {
+                series_by_symbol,
+                fetch_calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl PriceApi for CountingPriceApi {
+        async fn fetch_full_history(
+            &self,
+            symbol: &str,
+            _now_unix_secs: i64,
+        ) -> std::result::Result<PriceSeries, MarketDataError> {
+            self.fetch_calls.set(self.fetch_calls.get() + 1);
+            self.series_by_symbol
+                .get(symbol)
+                .cloned()
+                .ok_or_else(|| MarketDataError::NotFound {
+                    symbol: symbol.to_string(),
+                })
+        }
+    }
+
+    struct CountingDataStore {
+        entries: RefCell<HashMap<String, PriceSeries>>,
+        missing: RefCell<HashSet<String>>,
+        reads: Cell<usize>,
+        writes: Cell<usize>,
+    }
+
+    impl CountingDataStore {
+        fn empty() -> Self {
+            Self {
+                entries: RefCell::new(HashMap::new()),
+                missing: RefCell::new(HashSet::new()),
+                reads: Cell::new(0),
+                writes: Cell::new(0),
+            }
+        }
+    }
+
+    impl DataStore for CountingDataStore {
+        async fn ticker(
+            &self,
+            symbol: &str,
+        ) -> std::result::Result<Option<PriceSeries>, MarketDataError> {
+            self.reads.set(self.reads.get() + 1);
+            Ok(self.entries.borrow().get(symbol).cloned())
+        }
+
+        async fn save_ticker(
+            &self,
+            series: &PriceSeries,
+            synced_at: i64,
+        ) -> std::result::Result<TickerMetadata, MarketDataError> {
+            self.writes.set(self.writes.get() + 1);
+            let mut stored = series.clone();
+            stored.metadata.last_synced_at = synced_at;
+            let meta = stored.metadata.clone();
+            self.entries
+                .borrow_mut()
+                .insert(stored.metadata.symbol.clone(), stored);
+            Ok(meta)
+        }
+
+        async fn is_missing(&self, symbol: &str) -> std::result::Result<bool, MarketDataError> {
+            Ok(self.missing.borrow().contains(symbol))
+        }
+
+        async fn mark_missing(
+            &self,
+            symbol: &str,
+            _synced_at: i64,
+        ) -> std::result::Result<(), MarketDataError> {
+            self.missing.borrow_mut().insert(symbol.to_string());
+            Ok(())
+        }
+    }
+
+    fn sample_vt_request(initial_capital: f64) -> BacktestRequest {
+        BacktestRequest {
+            portfolio: Portfolio {
+                name: "VT Only".to_string(),
+                slices: vec![PortfolioSlice {
+                    target: AllocationTarget::Ticker {
+                        symbol: "VT".to_string(),
+                    },
+                    weight: 100.0,
+                }],
+                strategies: Vec::new(),
+            },
+            initial_capital,
+            risk_free_rate: RiskFreeRate::Fixed { rate_pct: 4.0 },
+            align_to_benchmarks: false,
+            include_benchmarks: false,
+            start_date: None,
+            end_date: None,
+        }
+    }
+
+    #[test]
+    fn backtest_request_hits_backend_then_serves_repeat_request_from_memory_cache() {
+        let cache = BoundedMemoryCache::new(
+            MAX_BACKTEST_CACHE_ENTRIES,
+            MAX_BACKTEST_CACHE_BYTES,
+            MAX_BACKTEST_CACHE_ENTRY_BYTES,
+        );
+        let api = CountingPriceApi::with_vt_history();
+        let store = CountingDataStore::empty();
+        let req = sample_vt_request(10_000.0);
+        let t0 = 1_700_000_000;
+
+        // First request: misses in-memory cache and hits the backend (store + upstream API).
+        let first = block_on(execute_backtest_with_cache(
+            &req,
+            &cache.at(t0),
+            &api,
+            &store,
+            t0,
+        ))
+        .expect("first backtest request should succeed");
+
+        assert_eq!(first.status, CacheStatus::Miss);
+        assert_eq!(cache.lookups(), 1);
+        assert_eq!(cache.hits(), 0);
+        assert_eq!(api.fetch_calls.get(), 1, "first request must hit PriceApi");
+        assert_eq!(store.reads.get(), 1, "first request must read DataStore");
+        assert_eq!(store.writes.get(), 1, "first request must persist bars");
+        assert!(first.body.contains("\"VT Only\""));
+
+        // Second identical request: served directly from the in-memory cache; backend untouched.
+        let second = block_on(execute_backtest_with_cache(
+            &req,
+            &cache.at(t0 + 60),
+            &api,
+            &store,
+            t0 + 60,
+        ))
+        .expect("repeat backtest request should succeed from cache");
+
+        assert_eq!(second.status, CacheStatus::Hit);
+        assert_eq!(
+            cache.lookups(),
+            2,
+            "cache must be queried on repeat request"
+        );
+        assert_eq!(
+            cache.hits(),
+            1,
+            "repeat request must hit the in-memory cache"
+        );
+        assert_eq!(
+            api.fetch_calls.get(),
+            1,
+            "repeat request must not call PriceApi again"
+        );
+        assert_eq!(
+            store.reads.get(),
+            1,
+            "repeat request must not read DataStore again"
+        );
+        assert_eq!(
+            store.writes.get(),
+            1,
+            "repeat request must not write DataStore again"
+        );
+        assert_eq!(second.body, first.body);
+    }
+
+    #[test]
+    fn different_backtest_requests_produce_distinct_cache_keys() {
+        let req_10k = sample_vt_request(10_000.0);
+        let spec_10k = backtest::validate_portfolio_request(&req_10k).expect("valid 10k req");
+        let key_10k = backtest_cache_key(&req_10k, &spec_10k).expect("key 10k");
+
+        let req_25k = sample_vt_request(25_000.0);
+        let spec_25k = backtest::validate_portfolio_request(&req_25k).expect("valid 25k req");
+        let key_25k = backtest_cache_key(&req_25k, &spec_25k).expect("key 25k");
+
+        assert_ne!(key_10k, key_25k);
+        assert!(!key_10k.is_empty());
+    }
 }
