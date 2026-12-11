@@ -3,6 +3,7 @@
   "name": "app",
   "main": "worker/build/index.js",
   "compatibility_date": "2026-12-07",
+  "preview_urls": false,
   "build": {
     "command": "cd worker && worker-build --release",
     "watch_dir": ["core/src", "worker/src"]
