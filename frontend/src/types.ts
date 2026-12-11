@@ -264,7 +264,7 @@ export interface BacktestPoint {
   net_invested?: number;
 }
 
-/** One daily benchmark observation emitted by `GET /api/benchmarks`. */
+/** One daily benchmark observation synthesized from single-ticker backtest responses. */
 export interface BenchmarkPoint {
   date: string;
   benchmarks: Record<string, number>;
@@ -280,7 +280,6 @@ export interface ChartPoint {
   benchmarks: Record<string, number>;
   benchmark_dds: Record<string, number>;
   rebalanced: boolean;
-  portfolio_dca?: number;
   net_invested?: number;
   benchmarks_dca?: Record<string, number>;
   rf_pct?: number;

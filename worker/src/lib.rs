@@ -1,32 +1,40 @@
-//! Cloudflare Workers WASM entrypoint serving `/api/health` and `/api/backtest`.
+//! Cloudflare Workers WASM entrypoint serving `/api/health`, `/api/backtest`,
+//! `/api/og-chart.png`, and OG-injected SPA HTML routes.
 
 mod cache;
 mod error;
 mod yahoo;
 
 use crate::cache::{
-    BACKTEST_MEMORY_CACHE_TTL_SECS, BENCHMARKS_CACHE_TTL_SECS, BoundedMemoryCache, CachedJson,
-    CloudflareKvDataStore, JsonResponseCache, MAX_BACKTEST_CACHE_BYTES, MAX_BACKTEST_CACHE_ENTRIES,
-    MAX_BACKTEST_CACHE_ENTRY_BYTES, benchmarks_cache_key, load_or_compute_json,
+    BACKTEST_MEMORY_CACHE_TTL_SECS, BoundedMemoryCache, CachedJson, CloudflareKvDataStore,
+    JsonResponseCache, MAX_BACKTEST_CACHE_BYTES, MAX_BACKTEST_CACHE_ENTRIES,
+    MAX_BACKTEST_CACHE_ENTRY_BYTES, load_or_compute_json,
 };
 use crate::error::ApiError;
 use crate::yahoo::YahooFinanceApi;
-use backtester_core::backtest::{
-    self, RISK_FREE_RATE_TICKER, RiskFreeSchedule, required_benchmark_tickers,
-};
+use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
 use backtester_core::market_data::{DataStore, MarketData, PriceApi};
 use backtester_core::models::{BacktestRequest, RiskFreeRate};
 use backtester_core::og_chart;
 use backtester_core::portfolio::Portfolio;
 use backtester_core::share;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use std::rc::Rc;
-use worker::{Context, Date, Env, Request, Response, Result, Router, console_error, event};
+use worker::{
+    Context, Date, Env, Headers, Request, Response, Result, Router, console_error, event,
+};
 
 const KV_BINDING: &str = "MARKET_CACHE";
 const ASSETS_BINDING: &str = "ASSETS";
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
-const BENCHMARKS_HTTP_CACHE_MAX_AGE_SECS: u64 = 3600; // 1 hour browser/edge cache for public benchmark history
+const SPA_ROUTES: &[&str] = &[
+    "/",
+    "/backtest",
+    "/backtest/chart",
+    "/backtest/data",
+    "/portfolios",
+    "/strategies",
+];
 const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
 thread_local! {
@@ -41,24 +49,27 @@ fn now_unix_seconds() -> i64 {
     (Date::now().as_millis() / 1000) as i64
 }
 
-pub(crate) fn with_security_headers(mut resp: Response) -> Response {
-    let headers = resp.headers_mut();
+fn apply_base_security_headers(headers: &mut Headers) {
     let _ = headers.set("X-Content-Type-Options", "nosniff");
     let _ = headers.set("Referrer-Policy", "no-referrer");
+}
+
+pub(crate) fn with_security_headers(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    apply_base_security_headers(headers);
     let _ = headers.set("Cache-Control", "no-store");
     resp
 }
 
 fn with_html_security_headers(mut resp: Response) -> Response {
     let headers = resp.headers_mut();
+    apply_base_security_headers(headers);
     let _ = headers.set("Content-Security-Policy", HTML_CSP);
     let _ = headers.set(
         "Strict-Transport-Security",
         "max-age=31536000; includeSubDomains",
     );
     let _ = headers.set("X-Frame-Options", "DENY");
-    let _ = headers.set("X-Content-Type-Options", "nosniff");
-    let _ = headers.set("Referrer-Policy", "no-referrer");
     let _ = headers.set(
         "Permissions-Policy",
         "camera=(), microphone=(), geolocation=()",
@@ -69,27 +80,15 @@ fn with_html_security_headers(mut resp: Response) -> Response {
 
 fn with_og_image_headers(mut resp: Response) -> Response {
     let headers = resp.headers_mut();
+    apply_base_security_headers(headers);
     let _ = headers.set("Content-Type", "image/png");
     let _ = headers.set("Cache-Control", "public, max-age=3600");
     let _ = headers.set("Cross-Origin-Resource-Policy", "same-origin");
-    let _ = headers.set("X-Content-Type-Options", "nosniff");
-    let _ = headers.set("Referrer-Policy", "no-referrer");
     resp
 }
 
 fn json_ok<T: serde::Serialize>(data: &T) -> Result<Response> {
     Ok(with_security_headers(Response::from_json(data)?))
-}
-
-fn cached_json_ok(cached: CachedJson, max_age_secs: u64) -> Result<Response> {
-    let mut resp = Response::ok(cached.body)?;
-    let headers = resp.headers_mut();
-    let _ = headers.set("Content-Type", "application/json");
-    let _ = headers.set("X-Content-Type-Options", "nosniff");
-    let _ = headers.set("Referrer-Policy", "no-referrer");
-    let _ = headers.set("Cache-Control", &format!("public, max-age={max_age_secs}"));
-    let _ = headers.set("X-Cache", cached.status.as_header_value());
-    Ok(resp)
 }
 
 fn private_cached_json_ok(cached: CachedJson) -> Result<Response> {
@@ -108,6 +107,39 @@ fn is_json_content_type(header_val: Option<&str>) -> bool {
     media_type.eq_ignore_ascii_case("application/json")
 }
 
+pub(crate) fn content_length_exceeds(headers: &Headers, max_bytes: usize) -> bool {
+    headers
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .is_some_and(|len| len > max_bytes)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BoundedReadError<E> {
+    TooLarge,
+    Io(E),
+}
+
+pub(crate) async fn read_bounded_stream<S, E>(
+    mut stream: S,
+    max_bytes: usize,
+) -> std::result::Result<Vec<u8>, BoundedReadError<E>>
+where
+    S: Stream<Item = std::result::Result<Vec<u8>, E>> + Unpin,
+{
+    let mut bytes = Vec::with_capacity(max_bytes.min(4096));
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(BoundedReadError::Io)?;
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BoundedReadError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 async fn read_bounded_json<T: serde::de::DeserializeOwned>(
     req: &mut Request,
 ) -> std::result::Result<T, ApiError> {
@@ -116,29 +148,25 @@ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
         return Err(ApiError::UnsupportedMediaType);
     }
 
-    if let Ok(Some(len_str)) = req.headers().get("content-length")
-        && let Ok(len) = len_str.trim().parse::<usize>()
-        && len > MAX_BODY_BYTES
-    {
+    if content_length_exceeds(req.headers(), MAX_BODY_BYTES) {
         return Err(ApiError::PayloadTooLarge);
     }
 
-    let mut stream = req.stream().map_err(|e| ApiError::BadRequest {
+    let stream = req.stream().map_err(|e| ApiError::BadRequest {
         client_message: "Failed to read request body.".to_string(),
         internal_detail: Some(e.to_string()),
     })?;
 
-    let mut bytes = Vec::with_capacity(4096);
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| ApiError::BadRequest {
-            client_message: "Failed to read request body.".to_string(),
-            internal_detail: Some(e.to_string()),
-        })?;
-        if bytes.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-            return Err(ApiError::PayloadTooLarge);
+    let bytes = match read_bounded_stream(stream, MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::TooLarge) => return Err(ApiError::PayloadTooLarge),
+        Err(BoundedReadError::Io(e)) => {
+            return Err(ApiError::BadRequest {
+                client_message: "Failed to read request body.".to_string(),
+                internal_detail: Some(e.to_string()),
+            });
         }
-        bytes.extend_from_slice(&chunk);
-    }
+    };
 
     serde_json::from_slice(&bytes).map_err(|e| ApiError::BadRequest {
         client_message: "Invalid JSON request body.".to_string(),
@@ -210,69 +238,16 @@ where
     .await
 }
 
-async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
-    let body: BacktestRequest = read_bounded_json(&mut req).await?;
-
+fn kv_store(env: &Env) -> std::result::Result<CloudflareKvDataStore, ApiError> {
     let kv = env.kv(KV_BINDING).map_err(|e| ApiError::Internal {
         detail: format!("Missing {KV_BINDING} KV binding: {e}"),
     })?;
-
-    let store = CloudflareKvDataStore::new(kv);
-    let now = now_unix_seconds();
-    let mem_cache = BACKTEST_MEMORY_CACHE.with(Rc::clone);
-    execute_backtest_with_cache(&body, &mem_cache.at(now), &YahooFinanceApi, &store, now).await
+    Ok(CloudflareKvDataStore::new(kv))
 }
 
-async fn handle_benchmarks(env: &Env) -> std::result::Result<CachedJson, ApiError> {
-    let kv = env.kv(KV_BINDING).map_err(|e| ApiError::Internal {
-        detail: format!("Missing {KV_BINDING} KV binding: {e}"),
-    })?;
-
-    let benchmark_tickers = required_benchmark_tickers();
-    let cache_key = benchmarks_cache_key(&benchmark_tickers, RISK_FREE_RATE_TICKER);
-    let store = CloudflareKvDataStore::new(kv);
-
-    let cached = load_or_compute_json(&store, &cache_key, BENCHMARKS_CACHE_TTL_SECS, || async {
-        let mut logical_tickers: Vec<String> = benchmark_tickers
-            .iter()
-            .map(|&ticker| ticker.to_string())
-            .collect();
-        logical_tickers.push(RISK_FREE_RATE_TICKER.to_string());
-
-        let market_data = MarketData::load(
-            &logical_tickers,
-            &YahooFinanceApi,
-            &store,
-            now_unix_seconds(),
-        )
-        .await?;
-
-        let rf_schedule = RiskFreeSchedule::from_rate(
-            RiskFreeRate::Historical,
-            market_data.bars(RISK_FREE_RATE_TICKER),
-        );
-        let resp = backtest::build_benchmarks_response(10_000.0, rf_schedule, &market_data)?;
-        serde_json::to_string(&resp).map_err(|e| ApiError::Internal {
-            detail: format!("Failed to serialize benchmarks response: {e}"),
-        })
-    })
-    .await?;
-
-    if let Some(warning) = &cached.warning {
-        console_error!(
-            "{}",
-            serde_json::json!({
-                "event": "benchmarks_cache_warning",
-                "key": cache_key,
-                "warning": warning
-            })
-        );
-    }
-
-    Ok(cached)
-}
-
-async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>, ApiError> {
+fn parse_og_query(
+    req: &Request,
+) -> std::result::Result<(share::ChartQuery, Vec<String>), ApiError> {
     let url = req.url().map_err(|e| ApiError::BadRequest {
         client_message: "Invalid request URL.".to_string(),
         internal_detail: Some(e.to_string()),
@@ -280,11 +255,20 @@ async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>
     let raw_query = url.query().unwrap_or("");
     let query = share::ChartQuery::parse_strict(raw_query)?;
     let tickers = query.required_tickers(og_chart::MAX_OG_TICKERS)?;
+    Ok((query, tickers))
+}
 
-    let kv = env.kv(KV_BINDING).map_err(|e| ApiError::Internal {
-        detail: format!("Missing {KV_BINDING} KV binding: {e}"),
-    })?;
-    let store = CloudflareKvDataStore::new(kv);
+async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
+    let body: BacktestRequest = read_bounded_json(&mut req).await?;
+    let store = kv_store(env)?;
+    let now = now_unix_seconds();
+    let mem_cache = BACKTEST_MEMORY_CACHE.with(Rc::clone);
+    execute_backtest_with_cache(&body, &mem_cache.at(now), &YahooFinanceApi, &store, now).await
+}
+
+async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>, ApiError> {
+    let (query, tickers) = parse_og_query(&req)?;
+    let store = kv_store(env)?;
     let market_data = MarketData::load_cached(&tickers, &store).await?;
 
     Ok(og_chart::build_og_chart(&query, &market_data)?)
@@ -330,17 +314,9 @@ fn handle_spa_head() -> Result<Response> {
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let router = Router::new();
-
-    router
+    let mut router = Router::new()
         .get("/api/health", |_req, _ctx| {
             json_ok(&serde_json::json!({ "status": "ok", "runtime": "cloudflare-workers" }))
-        })
-        .get_async("/api/benchmarks", |_req, ctx| async move {
-            match handle_benchmarks(&ctx.env).await {
-                Ok(cached) => cached_json_ok(cached, BENCHMARKS_HTTP_CACHE_MAX_AGE_SECS),
-                Err(err) => err.into_response(),
-            }
         })
         .post_async("/api/backtest", |req, ctx| async move {
             match handle_backtest(req, &ctx.env).await {
@@ -355,48 +331,25 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
         })
         .head_async("/api/og-chart.png", |req, _ctx| async move {
-            let raw_query = req
-                .url()
-                .ok()
-                .and_then(|u| u.query().map(str::to_string))
-                .unwrap_or_default();
-            match share::ChartQuery::parse_strict(&raw_query)
-                .and_then(|q| q.required_tickers(og_chart::MAX_OG_TICKERS))
-            {
+            match parse_og_query(&req) {
                 Ok(_) => Ok(with_og_image_headers(Response::empty()?)),
-                Err(err) => ApiError::from(err).into_response(),
+                Err(err) => err.into_response(),
             }
-        })
-        .get_async("/", |req, ctx| async move {
-            handle_spa_html(req, &ctx.env).await
-        })
-        .head("/", |_req, _ctx| handle_spa_head())
-        .get_async("/backtest", |req, ctx| async move {
-            handle_spa_html(req, &ctx.env).await
-        })
-        .head("/backtest", |_req, _ctx| handle_spa_head())
-        .get_async("/backtest/chart", |req, ctx| async move {
-            handle_spa_html(req, &ctx.env).await
-        })
-        .head("/backtest/chart", |_req, _ctx| handle_spa_head())
-        .get_async("/backtest/data", |req, ctx| async move {
-            handle_spa_html(req, &ctx.env).await
-        })
-        .head("/backtest/data", |_req, _ctx| handle_spa_head())
-        .get_async("/portfolios", |req, ctx| async move {
-            handle_spa_html(req, &ctx.env).await
-        })
-        .head("/portfolios", |_req, _ctx| handle_spa_head())
-        .get_async("/strategies", |req, ctx| async move {
-            handle_spa_html(req, &ctx.env).await
-        })
-        .head("/strategies", |_req, _ctx| handle_spa_head())
-        .run(req, env)
-        .await
+        });
+
+    for &path in SPA_ROUTES {
+        router = router
+            .get_async(path, |req, ctx| async move {
+                handle_spa_html(req, &ctx.env).await
+            })
+            .head(path, |_req, _ctx| handle_spa_head());
+    }
+
+    router.run(req, env).await
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cache::CacheStatus;
     use backtester_core::error::MarketDataError;
@@ -407,7 +360,7 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    fn block_on<F: Future>(future: F) -> F::Output {
+    pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
         let mut cx = Context::from_waker(Waker::noop());
         let mut fut = pin!(future);
         loop {
@@ -625,5 +578,22 @@ mod tests {
 
         assert_ne!(key_10k, key_25k);
         assert!(!key_10k.is_empty());
+    }
+
+    #[test]
+    fn read_bounded_stream_aborts_before_buffering_past_limit() {
+        let within_limit = futures_util::stream::iter([
+            Ok::<Vec<u8>, &'static str>(b"hello ".to_vec()),
+            Ok(b"world".to_vec()),
+        ]);
+        let bytes = block_on(read_bounded_stream(within_limit, 11)).expect("within limit");
+        assert_eq!(bytes, b"hello world");
+
+        let oversized = futures_util::stream::iter([
+            Ok::<Vec<u8>, &'static str>(vec![b'a'; 8]),
+            Ok(vec![b'b'; 8]),
+        ]);
+        let err = block_on(read_bounded_stream(oversized, 10)).expect_err("must reject > 10 bytes");
+        assert_eq!(err, BoundedReadError::TooLarge);
     }
 }

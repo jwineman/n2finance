@@ -834,7 +834,7 @@ export function PortfoliosPage({
               )}
             </div>
             <p className="text-[11px] text-slate-500">
-              Native rules (e.g. Risk Parity, Dual Trend, Vol Target) that belong to this
+              Native rules (e.g. Risk Parity, Trend Following, Vol Target) that belong to this
               portfolio&apos;s construction and carry over when nested inside another portfolio.
             </p>
             {availableNativeStrategies.length === 0 ? (

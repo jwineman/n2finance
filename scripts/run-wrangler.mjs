@@ -6,8 +6,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
+import { resolveWranglerCommand } from './kv-utils.mjs';
 import { prepareWranglerConfig, ROOT_DIR } from './wrangler-env.mjs';
 
 const args = process.argv.slice(2);
@@ -28,9 +27,7 @@ try {
   process.exit(1);
 }
 
-const wranglerBin = path.join(ROOT_DIR, 'node_modules', '.bin', 'wrangler');
-const cmd = fs.existsSync(wranglerBin) ? wranglerBin : 'npx';
-const prefix = fs.existsSync(wranglerBin) ? [] : ['--no-install', 'wrangler'];
+const { cmd, prefix } = resolveWranglerCommand();
 const finalArgs = [...prefix, ...args, '--config', prepared.configPath];
 
 const child = spawn(cmd, finalArgs, { cwd: ROOT_DIR, stdio: 'inherit' });

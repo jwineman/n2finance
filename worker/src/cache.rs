@@ -9,15 +9,12 @@ use worker::kv::KvStore;
 
 const KEY_PREFIX: &str = "bars:";
 const MISSING_KEY_PREFIX: &str = "missing:";
-const BENCHMARKS_KEY_PREFIX: &str = "benchmarks:v1:";
 /// Expiration TTL for dynamically fetched ticker series (30 days) so arbitrary caller-requested
 /// symbols cannot accumulate permanently in `MARKET_CACHE`.
 const TICKER_CACHE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 /// Short-lived negative-cache TTL (10 minutes) for missing/unusable symbols to prevent replaying
 /// upstream Yahoo Finance fetches and cache-miss logs on nonexistent tickers.
 const NEGATIVE_CACHE_TTL_SECS: u64 = 10 * 60;
-/// Expiration TTL for the pre-serialized `/api/benchmarks` JSON payload (6 hours).
-pub(crate) const BENCHMARKS_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
 /// Expiration TTL for in-isolate `/api/backtest` JSON responses (15 minutes).
 pub(crate) const BACKTEST_MEMORY_CACHE_TTL_SECS: u64 = 15 * 60;
 /// Hard entry cap for the in-isolate `/api/backtest` cache to keep memory well below 128 MiB.
@@ -45,13 +42,12 @@ impl CacheStatus {
     }
 }
 
-/// Result of a cache-aside JSON lookup, carrying any non-fatal cache I/O warning.
+/// Result of a cache-aside JSON lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub(crate) struct CachedJson {
     pub(crate) body: String,
     pub(crate) status: CacheStatus,
-    pub(crate) warning: Option<String>,
 }
 
 /// Port for reading and writing pre-serialized JSON response payloads by key.
@@ -66,15 +62,6 @@ pub(crate) trait JsonResponseCache {
         json: &str,
         ttl_secs: u64,
     ) -> impl Future<Output = Result<(), MarketDataError>>;
-}
-
-/// Builds a versioned, self-invalidating KV key for `/api/benchmarks` from its canonical tickers.
-#[must_use]
-pub(crate) fn benchmarks_cache_key(benchmark_tickers: &[&str], risk_free_ticker: &str) -> String {
-    format!(
-        "{BENCHMARKS_KEY_PREFIX}{}:{risk_free_ticker}",
-        benchmark_tickers.join(",")
-    )
 }
 
 /// Executes a cache-aside lookup for a pre-serialized JSON payload, degrading gracefully on
@@ -94,34 +81,21 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<String, E>>,
 {
-    let mut warning: Option<String> = None;
-    match cache.get_json(key).await {
-        Ok(Some(body)) if !body.is_empty() => {
-            return Ok(CachedJson {
-                body,
-                status: CacheStatus::Hit,
-                warning: None,
-            });
-        }
-        Ok(_) => {}
-        Err(err) => {
-            warning = Some(format!("Cache read failed for {key}: {err}"));
-        }
+    if let Ok(Some(body)) = cache.get_json(key).await
+        && !body.is_empty()
+    {
+        return Ok(CachedJson {
+            body,
+            status: CacheStatus::Hit,
+        });
     }
 
     let body = compute().await?;
-    if let Err(err) = cache.put_json(key, &body, ttl_secs).await {
-        let write_msg = format!("Cache write failed for {key}: {err}");
-        warning = Some(match warning {
-            Some(prev) => format!("{prev}; {write_msg}"),
-            None => write_msg,
-        });
-    }
+    let _ = cache.put_json(key, &body, ttl_secs).await;
 
     Ok(CachedJson {
         body,
         status: CacheStatus::Miss,
-        warning,
     })
 }
 
@@ -143,6 +117,30 @@ impl CloudflareKvDataStore {
 
     fn missing_key_for(symbol: &str) -> String {
         format!("{MISSING_KEY_PREFIX}{symbol}")
+    }
+
+    async fn put_text_with_ttl(
+        &self,
+        key: &str,
+        value: String,
+        ttl_secs: u64,
+        label: &str,
+        metadata: Option<TickerMetadata>,
+    ) -> Result<(), MarketDataError> {
+        let mut builder = self
+            .kv
+            .put(key, value)
+            .map_err(|e| MarketDataError::Store(format!("KV put init failed for {label}: {e}")))?;
+        if let Some(meta) = metadata {
+            builder = builder.metadata(meta).map_err(|e| {
+                MarketDataError::Store(format!("KV metadata serialization failed for {label}: {e}"))
+            })?;
+        }
+        builder
+            .expiration_ttl(ttl_secs)
+            .execute()
+            .await
+            .map_err(|e| MarketDataError::Store(format!("KV put execute failed for {label}: {e}")))
     }
 }
 
@@ -186,21 +184,14 @@ impl DataStore for CloudflareKvDataStore {
             MarketDataError::Store(format!("Failed to serialize bars for {symbol}: {e}"))
         })?;
 
-        self.kv
-            .put(&Self::key_for(symbol), payload)
-            .map_err(|e| MarketDataError::Store(format!("KV put init failed for {symbol}: {e}")))?
-            .metadata(metadata.clone())
-            .map_err(|e| {
-                MarketDataError::Store(format!(
-                    "KV metadata serialization failed for {symbol}: {e}"
-                ))
-            })?
-            .expiration_ttl(TICKER_CACHE_TTL_SECS)
-            .execute()
-            .await
-            .map_err(|e| {
-                MarketDataError::Store(format!("KV put execute failed for {symbol}: {e}"))
-            })?;
+        self.put_text_with_ttl(
+            &Self::key_for(symbol),
+            payload,
+            TICKER_CACHE_TTL_SECS,
+            symbol,
+            Some(metadata.clone()),
+        )
+        .await?;
 
         Ok(metadata)
     }
@@ -218,36 +209,14 @@ impl DataStore for CloudflareKvDataStore {
     }
 
     async fn mark_missing(&self, symbol: &str, synced_at: i64) -> Result<(), MarketDataError> {
-        self.kv
-            .put(&Self::missing_key_for(symbol), synced_at.to_string())
-            .map_err(|e| MarketDataError::Store(format!("KV put init failed for {symbol}: {e}")))?
-            .expiration_ttl(NEGATIVE_CACHE_TTL_SECS)
-            .execute()
-            .await
-            .map_err(|e| {
-                MarketDataError::Store(format!("KV put execute failed for {symbol}: {e}"))
-            })?;
-        Ok(())
-    }
-}
-
-impl JsonResponseCache for CloudflareKvDataStore {
-    async fn get_json(&self, key: &str) -> Result<Option<String>, MarketDataError> {
-        self.kv
-            .get(key)
-            .text()
-            .await
-            .map_err(|e| MarketDataError::Store(format!("KV get failed for {key}: {e}")))
-    }
-
-    async fn put_json(&self, key: &str, json: &str, ttl_secs: u64) -> Result<(), MarketDataError> {
-        self.kv
-            .put(key, json)
-            .map_err(|e| MarketDataError::Store(format!("KV put init failed for {key}: {e}")))?
-            .expiration_ttl(ttl_secs)
-            .execute()
-            .await
-            .map_err(|e| MarketDataError::Store(format!("KV put execute failed for {key}: {e}")))
+        self.put_text_with_ttl(
+            &Self::missing_key_for(symbol),
+            synced_at.to_string(),
+            NEGATIVE_CACHE_TTL_SECS,
+            symbol,
+            None,
+        )
+        .await
     }
 }
 
@@ -414,221 +383,74 @@ impl JsonResponseCache for MemoryCacheView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::block_on;
     use std::cell::Cell;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
 
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut fut = pin!(future);
-        loop {
-            if let Poll::Ready(output) = fut.as_mut().poll(&mut cx) {
-                return output;
-            }
-        }
-    }
-
-    struct InMemoryJsonCache {
-        entries: RefCell<HashMap<String, (String, u64)>>,
+    struct FailingJsonCache {
         fail_reads: bool,
         fail_writes: bool,
     }
 
-    impl InMemoryJsonCache {
-        fn empty() -> Self {
-            Self {
-                entries: RefCell::new(HashMap::new()),
-                fail_reads: false,
-                fail_writes: false,
-            }
-        }
-
-        fn with_entry(key: &str, json: &str, ttl_secs: u64) -> Self {
-            let cache = Self::empty();
-            cache
-                .entries
-                .borrow_mut()
-                .insert(key.to_string(), (json.to_string(), ttl_secs));
-            cache
-        }
-    }
-
-    impl JsonResponseCache for InMemoryJsonCache {
-        async fn get_json(&self, key: &str) -> Result<Option<String>, MarketDataError> {
+    impl JsonResponseCache for FailingJsonCache {
+        async fn get_json(&self, _key: &str) -> Result<Option<String>, MarketDataError> {
             if self.fail_reads {
-                return Err(MarketDataError::Store("simulated KV read failure".into()));
+                return Err(MarketDataError::Store("simulated read failure".into()));
             }
-            Ok(self.entries.borrow().get(key).map(|(val, _)| val.clone()))
+            Ok(None)
         }
 
         async fn put_json(
             &self,
-            key: &str,
-            json: &str,
-            ttl_secs: u64,
+            _key: &str,
+            _json: &str,
+            _ttl_secs: u64,
         ) -> Result<(), MarketDataError> {
             if self.fail_writes {
-                return Err(MarketDataError::Store("simulated KV write failure".into()));
+                return Err(MarketDataError::Store("simulated write failure".into()));
             }
-            self.entries
-                .borrow_mut()
-                .insert(key.to_string(), (json.to_string(), ttl_secs));
             Ok(())
         }
     }
 
     #[test]
-    fn benchmarks_cache_key_encodes_tickers_and_risk_free_symbol() {
-        let key = benchmarks_cache_key(&["VT", "AOR", "SPY", "QQQ"], "^IRX");
-        assert_eq!(key, "benchmarks:v1:VT,AOR,SPY,QQQ:^IRX");
-
-        let changed_benchmarks = benchmarks_cache_key(&["VT", "SPY"], "^IRX");
-        assert_ne!(key, changed_benchmarks);
-
-        let changed_rf = benchmarks_cache_key(&["VT", "AOR", "SPY", "QQQ"], "^TNX");
-        assert_ne!(key, changed_rf);
-    }
-
-    #[test]
-    fn benchmarks_cache_hit_returns_stored_json_without_recomputing() {
-        let key = "benchmarks:v1:VT,AOR,SPY,QQQ:^IRX";
-        let cached_payload = r#"{"benchmarks":[{"ticker":"VT"}]}"#;
-        let cache = InMemoryJsonCache::with_entry(key, cached_payload, BENCHMARKS_CACHE_TTL_SECS);
-        let compute_calls = Cell::new(0usize);
-
-        let result = block_on(load_or_compute_json(
-            &cache,
-            key,
-            BENCHMARKS_CACHE_TTL_SECS,
-            || async {
-                compute_calls.set(compute_calls.get() + 1);
-                Ok::<String, &'static str>(r#"{"recomputed":true}"#.to_string())
-            },
-        ));
-
-        let outcome = result.expect("cache hit should succeed");
-        assert_eq!(outcome.status, CacheStatus::Hit);
-        assert_eq!(outcome.body, cached_payload);
-        assert_eq!(outcome.warning, None);
-        assert_eq!(
-            compute_calls.get(),
-            0,
-            "compute closure must not run on cache hit"
-        );
-    }
-
-    #[test]
-    fn benchmarks_cache_miss_computes_persists_with_ttl_and_serves_subsequent_hit() {
-        let key = "benchmarks:v1:VT,AOR,SPY,QQQ:^IRX";
-        let cache = InMemoryJsonCache::empty();
-        let compute_calls = Cell::new(0usize);
-
-        let first = block_on(load_or_compute_json(
-            &cache,
-            key,
-            BENCHMARKS_CACHE_TTL_SECS,
-            || async {
-                compute_calls.set(compute_calls.get() + 1);
-                Ok::<String, &'static str>(r#"{"benchmarks":[{"ticker":"VT"}]}"#.to_string())
-            },
-        ))
-        .expect("first miss should compute and succeed");
-
-        assert_eq!(first.status, CacheStatus::Miss);
-        assert_eq!(first.body, r#"{"benchmarks":[{"ticker":"VT"}]}"#);
-        assert_eq!(first.warning, None);
-        assert_eq!(compute_calls.get(), 1);
-        assert_eq!(
-            cache.entries.borrow().get(key),
-            Some(&(
-                r#"{"benchmarks":[{"ticker":"VT"}]}"#.to_string(),
-                BENCHMARKS_CACHE_TTL_SECS
-            ))
-        );
-
-        let second = block_on(load_or_compute_json(
-            &cache,
-            key,
-            BENCHMARKS_CACHE_TTL_SECS,
-            || async {
-                compute_calls.set(compute_calls.get() + 1);
-                Ok::<String, &'static str>(r#"{"benchmarks":[]}"#.to_string())
-            },
-        ))
-        .expect("second call should hit cache");
-
-        assert_eq!(second.status, CacheStatus::Hit);
-        assert_eq!(second.body, first.body);
-        assert_eq!(compute_calls.get(), 1);
-    }
-
-    #[test]
-    fn benchmarks_cache_degrades_gracefully_on_read_and_write_errors() {
-        let key = "benchmarks:v1:VT,AOR,SPY,QQQ:^IRX";
-        let read_fail_cache = InMemoryJsonCache {
+    fn load_or_compute_json_degrades_gracefully_on_cache_errors_and_never_caches_compute_errors() {
+        let read_fail = FailingJsonCache {
             fail_reads: true,
-            ..InMemoryJsonCache::empty()
+            fail_writes: false,
         };
+        let res = block_on(load_or_compute_json(&read_fail, "k", 60, || async {
+            Ok::<String, &'static str>(r#"{"ok":true}"#.to_string())
+        }))
+        .expect("read error must fail open");
+        assert_eq!(res.status, CacheStatus::Miss);
+        assert_eq!(res.body, r#"{"ok":true}"#);
 
-        let read_fallback = block_on(load_or_compute_json(
-            &read_fail_cache,
-            key,
-            BENCHMARKS_CACHE_TTL_SECS,
-            || async { Ok::<String, &'static str>(r#"{"ok":true}"#.to_string()) },
-        ))
-        .expect("read error must fail open to compute");
-
-        assert_eq!(read_fallback.status, CacheStatus::Miss);
-        assert_eq!(read_fallback.body, r#"{"ok":true}"#);
-        assert!(
-            read_fallback
-                .warning
-                .as_deref()
-                .is_some_and(|w| w.contains("simulated KV read failure")),
-            "expected read error warning, got {:?}",
-            read_fallback.warning
-        );
-
-        let write_fail_cache = InMemoryJsonCache {
+        let write_fail = FailingJsonCache {
+            fail_reads: false,
             fail_writes: true,
-            ..InMemoryJsonCache::empty()
         };
-
-        let write_fallback = block_on(load_or_compute_json(
-            &write_fail_cache,
-            key,
-            BENCHMARKS_CACHE_TTL_SECS,
-            || async { Ok::<String, &'static str>(r#"{"ok":true}"#.to_string()) },
-        ))
+        let res = block_on(load_or_compute_json(&write_fail, "k", 60, || async {
+            Ok::<String, &'static str>(r#"{"ok":true}"#.to_string())
+        }))
         .expect("write error must still return computed payload");
+        assert_eq!(res.status, CacheStatus::Miss);
+        assert_eq!(res.body, r#"{"ok":true}"#);
 
-        assert_eq!(write_fallback.status, CacheStatus::Miss);
-        assert_eq!(write_fallback.body, r#"{"ok":true}"#);
-        assert!(
-            write_fallback
-                .warning
-                .as_deref()
-                .is_some_and(|w| w.contains("simulated KV write failure")),
-            "expected write error warning, got {:?}",
-            write_fallback.warning
-        );
-    }
-
-    #[test]
-    fn benchmarks_cache_does_not_cache_compute_errors() {
-        let key = "benchmarks:v1:VT,AOR,SPY,QQQ:^IRX";
-        let cache = InMemoryJsonCache::empty();
-
+        let cache = BoundedMemoryCache::new(4, 1024, 512);
+        let calls = Cell::new(0usize);
         let err = block_on(load_or_compute_json(
-            &cache,
-            key,
-            BENCHMARKS_CACHE_TTL_SECS,
-            || async { Err::<String, &'static str>("upstream unavailable") },
+            &cache.at(1_700_000_000),
+            "err-key",
+            60,
+            || async {
+                calls.set(calls.get() + 1);
+                Err::<String, &'static str>("upstream unavailable")
+            },
         ))
         .expect_err("compute error must propagate");
-
         assert_eq!(err, "upstream unavailable");
-        assert!(cache.entries.borrow().is_empty());
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cache.len(), 0);
     }
 
     #[test]

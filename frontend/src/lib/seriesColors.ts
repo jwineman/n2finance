@@ -41,9 +41,7 @@ export const CUSTOM_PORTFOLIO_PALETTE: readonly string[] = [
 ];
 
 export const SERIES_COLORS: Record<string, string> = {
-  portfolio: CUSTOM_PORTFOLIO_PALETTE[0],
   ...BENCHMARK_SERIES_COLORS,
-  BETA: '#f87171',
 };
 
 const CUSTOM_BENCHMARK_FALLBACK_COLORS: readonly string[] = [

@@ -55,7 +55,6 @@ interface BacktestWindowStripProps {
   focusedPortfolioLabel?: string;
   chartStartLimiter?: ChartStartLimiter | null;
   tickerCoverage?: readonly TickerCoverage[];
-  showPortfolioCoverage: boolean;
 }
 
 export function BacktestWindowStrip({
@@ -66,7 +65,6 @@ export function BacktestWindowStrip({
   focusedPortfolioLabel,
   chartStartLimiter = null,
   tickerCoverage = [],
-  showPortfolioCoverage,
 }: BacktestWindowStripProps) {
   const limitingYear =
     (limitingTicker
@@ -117,7 +115,7 @@ export function BacktestWindowStrip({
         </span>
       </div>
 
-      {showPortfolioCoverage && tickerCoverage.length > 0 && (
+      {tickerCoverage.length > 0 && (
         <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
           <p className="text-[11px] text-slate-400">
             Holdings in{' '}

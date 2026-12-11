@@ -1,13 +1,13 @@
 //! Portfolio allocation validation, drift-band rebalancing simulation, and
 //! performance metric calculation.
 
-use crate::benchmarks::{BENCHMARKS, all_benchmark_tickers};
+use crate::benchmarks::BENCHMARKS;
 use crate::error::BacktestError;
 use crate::market_data::MarketData;
 use crate::models::{
     AllocationInput, BacktestPoint, BacktestRequest, BacktestResponse, BenchmarkPoint,
-    BenchmarkResult, BenchmarksResponse, DailyBar, DcaSummary, PerformanceMetrics, PortfolioResult,
-    RebalanceEvent, RiskFreeRate, StrategyTelemetryPoint,
+    BenchmarkResult, DailyBar, DcaSummary, PerformanceMetrics, PortfolioResult, RebalanceEvent,
+    RiskFreeRate, StrategyTelemetryPoint,
 };
 use crate::portfolio::{
     Account, DOLLAR_EPSILON, Portfolio, REPORTABLE_DOLLAR_EPSILON, Trade, ZERO_DENOMINATOR_EPSILON,
@@ -17,7 +17,7 @@ use crate::tax;
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-/// Named output of [`compute_metrics`], pairing summary statistics with the daily drawdown series.
+/// Named output of [`compute_metrics_with_rf`], pairing summary statistics with the daily drawdown series.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct MetricsOutput {
@@ -30,12 +30,6 @@ pub const RISK_FREE_RATE_TICKER: &str = "^IRX";
 
 /// Fallback annualized risk-free rate (%) used only when historical `^IRX` data is unavailable.
 pub const DEFAULT_FALLBACK_RF_PCT: f64 = 4.36;
-
-/// Returns the list of tickers required to simulate all built-in benchmarks.
-#[must_use]
-pub fn required_benchmark_tickers() -> Vec<&'static str> {
-    all_benchmark_tickers()
-}
 
 /// Resolved risk-free rate schedule passed explicitly into backtest and benchmark runs.
 ///
@@ -254,20 +248,37 @@ fn validate_request_bounds(req: &BacktestRequest) -> Result<(), BacktestError> {
     Ok(())
 }
 
-/// Computes annualized return, volatility, Sharpe ratio, and daily drawdown series using a constant
-/// annualized risk-free rate.
-///
-/// # Errors
-///
-/// Returns [`BacktestError::InsufficientData`] if fewer than two aligned points are supplied,
-/// or [`BacktestError::InvalidDate`] if the start or end date is not `YYYY-MM-DD`.
-pub fn compute_metrics(
-    dates: &[String],
-    values: &[f64],
-    risk_free_rate_pct: f64,
-) -> Result<MetricsOutput, BacktestError> {
-    let rf_series = vec![risk_free_rate_pct; values.len()];
-    compute_metrics_with_rf(dates, values, &rf_series)
+fn parse_iso_date(value: &str, field: &'static str) -> Result<NaiveDate, BacktestError> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| BacktestError::InvalidDate {
+        field,
+        value: value.to_string(),
+    })
+}
+
+fn push_rebalance_event(
+    rebalance_count: &mut usize,
+    rebalanced_dates: &mut HashSet<String>,
+    rebalance_events: &mut VecDeque<RebalanceEvent>,
+    event: RebalanceEvent,
+) {
+    *rebalance_count += 1;
+    rebalanced_dates.insert(event.date.clone());
+    if rebalance_events.len() == MAX_REBALANCE_EVENTS {
+        rebalance_events.pop_front();
+    }
+    rebalance_events.push_back(event);
+}
+
+fn push_telemetry_point(
+    raw_telemetry: &mut Vec<StrategyTelemetryPoint>,
+    point: StrategyTelemetryPoint,
+) {
+    raw_telemetry.push(point);
+    // Keep WASM heap strictly bounded during multi-decade daily simulations.
+    if raw_telemetry.len() >= MAX_TELEMETRY_POINTS * 2 {
+        let taken = std::mem::take(raw_telemetry);
+        *raw_telemetry = compact_strategy_telemetry(taken, MAX_TELEMETRY_POINTS);
+    }
 }
 
 /// Computes annualized return, volatility, time-varying excess-return Sharpe ratio, and daily
@@ -297,18 +308,8 @@ pub fn compute_metrics_with_rf(
     };
     let total_return = (end_val / start_val) - 1.0;
 
-    let d0 = NaiveDate::parse_from_str(start_date, "%Y-%m-%d").map_err(|_| {
-        BacktestError::InvalidDate {
-            field: "start_date",
-            value: start_date.clone(),
-        }
-    })?;
-    let d_end = NaiveDate::parse_from_str(end_date, "%Y-%m-%d").map_err(|_| {
-        BacktestError::InvalidDate {
-            field: "end_date",
-            value: end_date.clone(),
-        }
-    })?;
+    let d0 = parse_iso_date(start_date, "start_date")?;
+    let d_end = parse_iso_date(end_date, "end_date")?;
     let calendar_days = (d_end - d0).num_days().max(1) as f64;
     let years = calendar_days / 365.25;
 
@@ -379,27 +380,8 @@ pub fn compute_metrics_with_rf(
         0.0
     };
 
-    // Drawdowns
-    let mut peak_val = start_val;
-    let mut peak_date = start_date.as_str();
-    let mut max_dd = 0.0;
-    let mut max_dd_peak_date = start_date.as_str();
-    let mut max_dd_trough_date = start_date.as_str();
-    let mut drawdowns = Vec::with_capacity(values.len());
-
-    for (date, &val) in dates.iter().zip(values.iter()) {
-        if val > peak_val {
-            peak_val = val;
-            peak_date = date.as_str();
-        }
-        let dd = (val / peak_val) - 1.0;
-        drawdowns.push(dd);
-        if dd < max_dd {
-            max_dd = dd;
-            max_dd_peak_date = peak_date;
-            max_dd_trough_date = date.as_str();
-        }
-    }
+    let (drawdowns, max_dd, max_dd_peak_date, max_dd_trough_date) =
+        compute_drawdown_series(dates, values);
 
     Ok(MetricsOutput {
         metrics: PerformanceMetrics {
@@ -407,8 +389,8 @@ pub fn compute_metrics_with_rf(
             annualized_volatility,
             dividend_yield: 0.0,
             max_drawdown: max_dd,
-            max_drawdown_peak_date: max_dd_peak_date.to_string(),
-            max_drawdown_trough_date: max_dd_trough_date.to_string(),
+            max_drawdown_peak_date: max_dd_peak_date,
+            max_drawdown_trough_date: max_dd_trough_date,
             sharpe_ratio,
             total_return,
             final_value: end_val,
@@ -678,36 +660,18 @@ pub fn run_portfolio_backtest(
         }
     }
 
-    if let Some(ref user_start) = req.start_date {
-        let trimmed = user_start.trim();
-        if !trimmed.is_empty() {
-            let parsed = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
-                BacktestError::InvalidDate {
-                    field: "start_date",
-                    value: String::new(),
-                }
-            })?;
-            let normalized = parsed.format("%Y-%m-%d").to_string();
-            if normalized.as_str() > effective_start.as_str() {
-                effective_start = normalized;
-            }
+    if let Some(parsed) = parse_optional_date(req.start_date.as_deref(), "start_date")? {
+        let normalized = parsed.format("%Y-%m-%d").to_string();
+        if normalized.as_str() > effective_start.as_str() {
+            effective_start = normalized;
         }
     }
 
     let mut effective_end = earliest_end.unwrap_or_default();
-    if let Some(ref user_end) = req.end_date {
-        let trimmed = user_end.trim();
-        if !trimmed.is_empty() {
-            let parsed = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
-                BacktestError::InvalidDate {
-                    field: "end_date",
-                    value: String::new(),
-                }
-            })?;
-            let normalized = parsed.format("%Y-%m-%d").to_string();
-            if normalized.as_str() < effective_end.as_str() {
-                effective_end = normalized;
-            }
+    if let Some(parsed) = parse_optional_date(req.end_date.as_deref(), "end_date")? {
+        let normalized = parsed.format("%Y-%m-%d").to_string();
+        if normalized.as_str() < effective_end.as_str() {
+            effective_end = normalized;
         }
     }
 
@@ -913,16 +877,16 @@ pub fn run_portfolio_backtest(
             net_invested_series.push(running_net_invested);
             twr_values.push(0.0);
             if collect_telemetry {
-                raw_telemetry.push(StrategyTelemetryPoint {
-                    date: date.clone(),
-                    gross_exposure_pct: 0.0,
-                    trend_exposure: 0.0,
-                    ticker_trend_exposure: BTreeMap::new(),
-                    weights: BTreeMap::new(),
-                });
-                if raw_telemetry.len() >= MAX_TELEMETRY_POINTS * 2 {
-                    raw_telemetry = compact_strategy_telemetry(raw_telemetry, MAX_TELEMETRY_POINTS);
-                }
+                push_telemetry_point(
+                    &mut raw_telemetry,
+                    StrategyTelemetryPoint {
+                        date: date.clone(),
+                        gross_exposure_pct: 0.0,
+                        trend_exposure: 0.0,
+                        ticker_trend_exposure: BTreeMap::new(),
+                        weights: BTreeMap::new(),
+                    },
+                );
             }
             continue;
         }
@@ -954,6 +918,7 @@ pub fn run_portfolio_backtest(
         };
         portfolio_div_yields.push(port_div_yield);
 
+        let mut cached_step_date: Option<NaiveDate> = None;
         if day_idx > 0 {
             let overnight_rf_pct = daily_rf_pcts[day_idx - 1];
             let daily_rf = (overnight_rf_pct / 100.0) / TRADING_DAYS_PER_YEAR;
@@ -965,32 +930,32 @@ pub fn run_portfolio_backtest(
                 && portfolio.total_value(&day_prices, date)? <= DOLLAR_EPSILON
             {
                 liquidated = true;
-                let before_liq = portfolio.clone();
+                let before_shares = portfolio.leaf_shares();
                 portfolio = portfolio.liquidate_to_zero();
-                let trades = Account::diff_trades(&before_liq, &portfolio, &day_prices, date)?;
+                let trades = Account::diff_trades_from_shares(
+                    &before_shares,
+                    &portfolio,
+                    &day_prices,
+                    date,
+                )?;
                 if !trades.is_empty() {
-                    rebalance_count += 1;
-                    rebalanced_dates.insert(date.clone());
-                    let step_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
-                        BacktestError::InvalidDate {
-                            field: "date",
-                            value: date.clone(),
-                        }
-                    })?;
-                    if rebalance_events.len() == MAX_REBALANCE_EVENTS {
-                        rebalance_events.pop_front();
-                    }
-                    rebalance_events.push_back(RebalanceEvent {
-                        date: date.clone(),
-                        portfolio_value: 0.0,
-                        triggers: vec![crate::portfolio::RebalanceTrigger::Signal {
-                            strategy: "Margin Liquidation".to_string(),
-                        }],
-                        weights_before: BTreeMap::new(),
-                        weights_after: BTreeMap::new(),
-                        trades: trades.clone(),
-                        realized_gains: None,
-                    });
+                    let step_date = parse_iso_date(date, "date")?;
+                    push_rebalance_event(
+                        &mut rebalance_count,
+                        &mut rebalanced_dates,
+                        &mut rebalance_events,
+                        RebalanceEvent {
+                            date: date.clone(),
+                            portfolio_value: 0.0,
+                            triggers: vec![crate::portfolio::RebalanceTrigger::Signal {
+                                strategy: "Margin Liquidation".to_string(),
+                            }],
+                            weights_before: BTreeMap::new(),
+                            weights_after: BTreeMap::new(),
+                            trades: trades.clone(),
+                            realized_gains: None,
+                        },
+                    );
                     if let Some(tracker) = tax_tracker.as_mut() {
                         tracker.record_trades(step_date, &trades);
                     }
@@ -1000,17 +965,16 @@ pub fn run_portfolio_backtest(
                 net_invested_series.push(running_net_invested);
                 twr_values.push(0.0);
                 if collect_telemetry {
-                    raw_telemetry.push(StrategyTelemetryPoint {
-                        date: date.clone(),
-                        gross_exposure_pct: 0.0,
-                        trend_exposure: 0.0,
-                        ticker_trend_exposure: BTreeMap::new(),
-                        weights: BTreeMap::new(),
-                    });
-                    if raw_telemetry.len() >= MAX_TELEMETRY_POINTS * 2 {
-                        raw_telemetry =
-                            compact_strategy_telemetry(raw_telemetry, MAX_TELEMETRY_POINTS);
-                    }
+                    push_telemetry_point(
+                        &mut raw_telemetry,
+                        StrategyTelemetryPoint {
+                            date: date.clone(),
+                            gross_exposure_pct: 0.0,
+                            trend_exposure: 0.0,
+                            ticker_trend_exposure: BTreeMap::new(),
+                            weights: BTreeMap::new(),
+                        },
+                    );
                 }
                 continue;
             }
@@ -1022,24 +986,22 @@ pub fn run_portfolio_backtest(
                     (y > 0.0 && y < 1.0).then(|| (ticker.to_string(), y))
                 })
                 .collect();
-            let step_date = if !day_div_yields.is_empty() || tax_tracker.is_some() {
-                Some(NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
-                    BacktestError::InvalidDate {
-                        field: "date",
-                        value: date.clone(),
-                    }
-                })?)
-            } else {
-                None
-            };
+            if !day_div_yields.is_empty() || tax_tracker.is_some() {
+                cached_step_date = Some(parse_iso_date(date, "date")?);
+            }
 
             if !day_div_yields.is_empty() {
-                let before_div = portfolio.clone();
+                let before_shares = portfolio.leaf_shares();
                 let (next_portfolio, gross_dividends) =
                     portfolio.apply_dividends_with_total(&day_prices, &day_div_yields, date)?;
                 portfolio = next_portfolio;
-                let div_trades = Account::diff_trades(&before_div, &portfolio, &day_prices, date)?;
-                if let Some(sd) = step_date {
+                let div_trades = Account::diff_trades_from_shares(
+                    &before_shares,
+                    &portfolio,
+                    &day_prices,
+                    date,
+                )?;
+                if let Some(sd) = cached_step_date {
                     if let Some(tracker) = tax_tracker.as_mut() {
                         tracker.record_dividends(sd, gross_dividends);
                         tracker.record_trades(sd, &div_trades);
@@ -1052,38 +1014,42 @@ pub fn run_portfolio_backtest(
 
             // Annual Tax Drag settlement: on the first trading day on or after April 15, deduct
             // prior calendar year capital gains + dividend taxes directly from portfolio equity.
-            if let (Some(tracker), Some(sd)) = (tax_tracker.as_mut(), step_date)
+            if let (Some(tracker), Some(sd)) = (tax_tracker.as_mut(), cached_step_date)
                 && let Some(bill) = tracker.settle_due_tax(sd)
             {
-                let before_tax = portfolio.clone();
-                let before_val = before_tax.total_value(&day_prices, date)?;
+                let before_val = portfolio.total_value(&day_prices, date)?;
                 if before_val > DOLLAR_EPSILON {
-                    let weights_before = before_tax.leaf_weights_pct(&day_prices, date)?;
+                    let before_shares = portfolio.leaf_shares();
+                    let weights_before = portfolio.leaf_weights_pct(&day_prices, date)?;
                     portfolio = portfolio.pay_tax(bill.total_tax, &day_prices, date)?;
                     let after_val = portfolio.total_value(&day_prices, date)?;
                     let actual_paid = (before_val - after_val).max(0.0);
                     if actual_paid > REPORTABLE_DOLLAR_EPSILON {
                         tracker.record_paid(&bill, actual_paid);
-                        let tax_trades =
-                            Account::diff_trades(&before_tax, &portfolio, &day_prices, date)?;
+                        let tax_trades = Account::diff_trades_from_shares(
+                            &before_shares,
+                            &portfolio,
+                            &day_prices,
+                            date,
+                        )?;
                         tracker.record_trades(sd, &tax_trades);
                         let weights_after = portfolio.leaf_weights_pct(&day_prices, date)?;
-                        rebalance_count += 1;
-                        rebalanced_dates.insert(date.clone());
-                        if rebalance_events.len() == MAX_REBALANCE_EVENTS {
-                            rebalance_events.pop_front();
-                        }
-                        rebalance_events.push_back(RebalanceEvent {
-                            date: date.clone(),
-                            portfolio_value: after_val,
-                            triggers: vec![crate::portfolio::RebalanceTrigger::Signal {
-                                strategy: tracker.strategy_name().to_string(),
-                            }],
-                            weights_before,
-                            weights_after,
-                            trades: tax_trades.clone(),
-                            realized_gains: None,
-                        });
+                        push_rebalance_event(
+                            &mut rebalance_count,
+                            &mut rebalanced_dates,
+                            &mut rebalance_events,
+                            RebalanceEvent {
+                                date: date.clone(),
+                                portfolio_value: after_val,
+                                triggers: vec![crate::portfolio::RebalanceTrigger::Signal {
+                                    strategy: tracker.strategy_name().to_string(),
+                                }],
+                                weights_before,
+                                weights_after,
+                                trades: tax_trades.clone(),
+                                realized_gains: None,
+                            },
+                        );
                         if !tax_trades.is_empty() {
                             daily_trades.push((date.clone(), sd, tax_trades));
                         }
@@ -1098,7 +1064,6 @@ pub fn run_portfolio_backtest(
             dates: &all_dates,
             prices_by_ticker: &price_slices,
             valuation_prices_by_ticker: &val_price_slices,
-            risk_free_rate_pct: daily_rf_pcts[day_idx],
         };
         let (account, plan) = apply_strategies_recursive(portfolio, &ctx);
 
@@ -1134,7 +1099,7 @@ pub fn run_portfolio_backtest(
         };
         twr_values.push(twr_val);
 
-        portfolio = if day_idx > 0 || plan.needs_rebalance() {
+        portfolio = if plan.needs_rebalance() || current_val <= DOLLAR_EPSILON {
             let triggers = if current_val > DOLLAR_EPSILON {
                 plan.rebalance_triggers()
             } else {
@@ -1143,30 +1108,28 @@ pub fn run_portfolio_backtest(
             let next_account = plan.execute(&account, &day_prices, date)?;
             let trades = Account::diff_trades(&account, &next_account, &day_prices, date)?;
             if !triggers.is_empty() && !trades.is_empty() {
-                rebalance_count += 1;
-                rebalanced_dates.insert(date.clone());
                 let before = account.leaf_weights_pct(&day_prices, date)?;
                 let after = next_account.leaf_weights_pct(&day_prices, date)?;
-                if rebalance_events.len() == MAX_REBALANCE_EVENTS {
-                    rebalance_events.pop_front();
-                }
-                rebalance_events.push_back(RebalanceEvent {
-                    date: date.clone(),
-                    portfolio_value: current_val,
-                    triggers,
-                    weights_before: before,
-                    weights_after: after,
-                    trades: trades.clone(),
-                    realized_gains: None,
-                });
+                push_rebalance_event(
+                    &mut rebalance_count,
+                    &mut rebalanced_dates,
+                    &mut rebalance_events,
+                    RebalanceEvent {
+                        date: date.clone(),
+                        portfolio_value: current_val,
+                        triggers,
+                        weights_before: before,
+                        weights_after: after,
+                        trades: trades.clone(),
+                        realized_gains: None,
+                    },
+                );
             }
             if !trades.is_empty() {
-                let step_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
-                    BacktestError::InvalidDate {
-                        field: "date",
-                        value: date.clone(),
-                    }
-                })?;
+                let step_date = match cached_step_date {
+                    Some(sd) => sd,
+                    None => parse_iso_date(date, "date")?,
+                };
                 if let Some(tracker) = tax_tracker.as_mut() {
                     tracker.record_trades(step_date, &trades);
                 }
@@ -1189,17 +1152,16 @@ pub fn run_portfolio_backtest(
                 .into_iter()
                 .map(|(k, v)| (k, (v * 10.0).round() / 10.0))
                 .collect();
-            raw_telemetry.push(StrategyTelemetryPoint {
-                date: date.clone(),
-                gross_exposure_pct: (gross_exposure_pct * 10.0).round() / 10.0,
-                trend_exposure,
-                ticker_trend_exposure,
-                weights,
-            });
-            // Keep WASM heap strictly bounded during multi-decade daily simulations.
-            if raw_telemetry.len() >= MAX_TELEMETRY_POINTS * 2 {
-                raw_telemetry = compact_strategy_telemetry(raw_telemetry, MAX_TELEMETRY_POINTS);
-            }
+            push_telemetry_point(
+                &mut raw_telemetry,
+                StrategyTelemetryPoint {
+                    date: date.clone(),
+                    gross_exposure_pct: (gross_exposure_pct * 10.0).round() / 10.0,
+                    trend_exposure,
+                    ticker_trend_exposure,
+                    weights,
+                },
+            );
         }
     }
 
@@ -1593,154 +1555,12 @@ fn compact_strategy_telemetry(
         .collect()
 }
 
-/// Computes full-history metrics and aligned daily series for all built-in market benchmarks
-/// without running a dummy portfolio simulation (backing `GET /api/benchmarks`).
-///
-/// # Errors
-///
-/// Returns [`BacktestError::InsufficientData`] if no built-in benchmark has at least 2 daily bars.
-pub fn build_benchmarks_response(
-    initial_capital: f64,
-    rf_schedule: RiskFreeSchedule<'_>,
-    market_data: &MarketData,
-) -> Result<BenchmarksResponse, BacktestError> {
-    let bars_by_ticker = &market_data.bars_by_ticker;
-    let mut benchmarks = Vec::with_capacity(BENCHMARKS.len());
-    let mut bench_value_lookup: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
-    let mut bench_dd_lookup: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
-    let mut bench_div_lookup: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
-    let mut all_series_dates: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-
-    for bench in BENCHMARKS {
-        let Some(bars) = bars_by_ticker.get(bench.ticker) else {
-            continue;
-        };
-        if bars.len() < 2 {
-            continue;
-        }
-        let b_dates: Vec<String> = bars.iter().map(|b| b.date.clone()).collect();
-        for b in bars {
-            all_series_dates.insert(b.date.as_str());
-        }
-        let base_price = bars[0].adj_close;
-        let b_values: Vec<f64> = bars
-            .iter()
-            .map(|b| initial_capital * (b.adj_close / base_price))
-            .collect();
-        let b_rf_pcts = rf_schedule.daily_rates_for_dates(&b_dates);
-        let MetricsOutput {
-            metrics: mut b_metrics,
-            drawdowns: b_dds,
-        } = compute_metrics_with_rf(&b_dates, &b_values, &b_rf_pcts)?;
-        let b_div_map = extract_daily_dividend_yields(bars.iter());
-        let b_daily_divs: Vec<f64> = b_dates
-            .iter()
-            .map(|d| b_div_map.get(d.as_str()).copied().unwrap_or(0.0))
-            .collect();
-        b_metrics.dividend_yield = annualized_dividend_yield(&b_dates, &b_daily_divs);
-
-        let mut v_map = HashMap::with_capacity(bars.len());
-        let mut dd_map = HashMap::with_capacity(bars.len());
-        for ((b, &v), &dd) in bars.iter().zip(b_values.iter()).zip(b_dds.iter()) {
-            v_map.insert(b.date.as_str(), v);
-            dd_map.insert(b.date.as_str(), dd);
-        }
-        bench_value_lookup.insert(bench.ticker, v_map);
-        bench_dd_lookup.insert(bench.ticker, dd_map);
-        bench_div_lookup.insert(bench.ticker, b_div_map);
-
-        if let (Some(b_start), Some(b_end)) = (b_dates.first(), b_dates.last()) {
-            benchmarks.push(BenchmarkResult {
-                ticker: bench.ticker.to_string(),
-                label: bench.label.to_string(),
-                description: bench.description.to_string(),
-                start_date: b_start.clone(),
-                end_date: b_end.clone(),
-                same_window: true,
-                expense_ratio_pct: crate::fees::known_etf_expense_ratio(bench.ticker),
-                metrics: b_metrics,
-                allocations: vec![AllocationInput {
-                    ticker: bench.ticker.to_string(),
-                    weight: 100.0,
-                }],
-            });
-        }
-    }
-
-    if benchmarks.is_empty() || all_series_dates.len() < 2 {
-        return Err(BacktestError::InsufficientData(
-            "Insufficient historical data for built-in benchmarks.".to_string(),
-        ));
-    }
-
-    let series_dates: Vec<String> = all_series_dates.into_iter().map(str::to_string).collect();
-    let series_rf_pcts = rf_schedule.daily_rates_for_dates(&series_dates);
-    let effective_rf_pct = if series_rf_pcts.is_empty() {
-        rf_schedule.fallback_pct()
-    } else {
-        series_rf_pcts.iter().sum::<f64>() / (series_rf_pcts.len() as f64)
-    };
-
-    let mut series = Vec::with_capacity(series_dates.len());
-    for (idx, date) in series_dates.iter().enumerate() {
-        let date_str = date.as_str();
-        let mut bench_vals = BTreeMap::new();
-        let mut bench_dds = BTreeMap::new();
-        let mut bench_divs = BTreeMap::new();
-        for b in &benchmarks {
-            let b_ticker = b.ticker.as_str();
-            if let Some(&v) = bench_value_lookup
-                .get(b_ticker)
-                .and_then(|m| m.get(date_str))
-            {
-                bench_vals.insert(b.ticker.clone(), v);
-            }
-            if let Some(&d) = bench_dd_lookup.get(b_ticker).and_then(|m| m.get(date_str)) {
-                bench_dds.insert(b.ticker.clone(), d);
-            }
-            if let Some(&dy) = bench_div_lookup.get(b_ticker).and_then(|m| m.get(date_str)) {
-                bench_divs.insert(b.ticker.clone(), dy);
-            }
-        }
-        series.push(BenchmarkPoint {
-            date: date.clone(),
-            benchmarks: bench_vals,
-            benchmark_dds: bench_dds,
-            benchmarks_dca: BTreeMap::new(),
-            rf_pct: Some(series_rf_pcts[idx]),
-            benchmark_divs: bench_divs,
-        });
-    }
-
-    let start_date = series_dates.first().cloned().unwrap_or_default();
-    let end_date = series_dates.last().cloned().unwrap_or_default();
-
-    Ok(BenchmarksResponse {
-        start_date,
-        end_date,
-        initial_capital,
-        risk_free_rate: rf_schedule.as_rate(),
-        risk_free_rate_pct: effective_rf_pct,
-        benchmarks,
-        series,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::benchmarks::all_benchmark_tickers;
     use crate::models::TickerCoverage;
-
-    fn make_bars(pairs: &[(&str, f64)]) -> Vec<DailyBar> {
-        pairs
-            .iter()
-            .map(|(d, p)| DailyBar {
-                date: d.to_string(),
-                close: *p,
-                adj_close: *p,
-            })
-            .collect()
-    }
+    use crate::test_support::make_bars;
 
     fn flat_portfolio(allocs: &[(&str, f64)], rebalance_pct: Option<f64>) -> Portfolio {
         let inputs: Vec<AllocationInput> = allocs
@@ -2098,10 +1918,7 @@ mod tests {
 
         let tickers: Vec<&str> = resp.benchmarks.iter().map(|b| b.ticker.as_str()).collect();
         assert_eq!(tickers, vec!["VT", "AOR", "SPY", "QQQ"]);
-        assert_eq!(
-            required_benchmark_tickers(),
-            vec!["VT", "AOR", "SPY", "QQQ"]
-        );
+        assert_eq!(all_benchmark_tickers(), vec!["VT", "AOR", "SPY", "QQQ"]);
     }
 
     #[test]
@@ -3256,37 +3073,6 @@ mod tests {
     }
 
     #[test]
-    fn build_benchmarks_response_computes_full_history_without_dummy_portfolio() {
-        let bars = HashMap::from([
-            (
-                "SPY".to_string(),
-                make_bars(&[
-                    ("2020-01-02", 100.0),
-                    ("2021-01-04", 120.0),
-                    ("2022-01-03", 150.0),
-                ]),
-            ),
-            (
-                "VT".to_string(),
-                make_bars(&[("2021-01-04", 50.0), ("2022-01-03", 55.0)]),
-            ),
-        ]);
-
-        let resp = build_benchmarks_response(
-            10_000.0,
-            RiskFreeSchedule::Constant(4.36),
-            &MarketData::from_bars(bars),
-        )
-        .expect("benchmarks");
-        assert_eq!(resp.start_date, "2020-01-02");
-        assert_eq!(resp.end_date, "2022-01-03");
-        assert_eq!(resp.benchmarks.len(), 2);
-        assert_eq!(resp.series.len(), 3);
-        assert!((resp.series[2].benchmarks["SPY"] - 15_000.0).abs() < 1e-6);
-        assert!((resp.series[2].benchmarks["VT"] - 11_000.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn risk_free_rate_enum_round_trips_json_and_validates_fixed_bounds() {
         let hist: RiskFreeRate = serde_json::from_str(r#"{"kind":"historical"}"#).expect("hist");
         assert_eq!(hist, RiskFreeRate::Historical);
@@ -3423,28 +3209,6 @@ mod tests {
         assert_eq!(
             spy_div_days,
             vec!["2024-03-15", "2024-06-15", "2024-09-15", "2024-12-15"]
-        );
-
-        // Standalone build_benchmarks_response matches.
-        let bench_resp = build_benchmarks_response(
-            10_000.0,
-            RiskFreeSchedule::Constant(0.0),
-            &MarketData::from_bars(bars),
-        )
-        .expect("benchmarks");
-        let standalone_spy = bench_resp
-            .benchmarks
-            .iter()
-            .find(|b| b.ticker == "SPY")
-            .expect("SPY");
-        assert!((standalone_spy.metrics.dividend_yield - 0.04).abs() < 0.001);
-        assert_eq!(
-            bench_resp
-                .series
-                .iter()
-                .filter(|pt| pt.benchmark_divs.contains_key("SPY"))
-                .count(),
-            4
         );
     }
 

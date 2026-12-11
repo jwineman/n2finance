@@ -404,4 +404,20 @@ describe('StrategyEditor deterministic strategy names', () => {
       dividend_rate_pct: 20,
     });
   });
+
+  it('enforces the 5-to-504 trading day vol lookback bound on Risk Parity in input attributes and validation messaging', async () => {
+    const user = userEvent.setup();
+    render(<StrategyEditor strategies={[]} onSaveStrategy={vi.fn()} />);
+
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'risk_parity');
+    const lookbackInput = screen.getByLabelText(/vol lookback/i);
+    expect(lookbackInput).toHaveAttribute('min', '5');
+    expect(lookbackInput).toHaveAttribute('max', '504');
+
+    await user.type(lookbackInput, '600');
+    expect(screen.getByRole('button', { name: /save strategy/i })).toBeDisabled();
+    expect(
+      screen.getByText(/volatility lookback must be between 5 and 504 trading days/i)
+    ).toBeInTheDocument();
+  });
 });

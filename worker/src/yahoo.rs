@@ -111,24 +111,35 @@ impl PriceApi for YahooFinanceApi {
             };
 
             let status = resp.status_code();
-            if let Ok(Some(len_str)) = resp.headers().get("content-length")
-                && let Ok(len) = len_str.trim().parse::<usize>()
-                && len > MAX_YAHOO_BODY_BYTES
-            {
+            if crate::content_length_exceeds(resp.headers(), MAX_YAHOO_BODY_BYTES) {
                 last_err = "Yahoo Finance response exceeded size limit".to_string();
                 continue;
             }
-            let body = match resp.text().await {
-                Ok(text) => text,
+            let stream = match resp.stream() {
+                Ok(s) => s,
                 Err(e) => {
                     last_err = format!("Failed to read Yahoo response body from {host}: {e}");
                     continue;
                 }
             };
-            if body.len() > MAX_YAHOO_BODY_BYTES {
-                last_err = "Yahoo Finance response exceeded size limit".to_string();
-                continue;
-            }
+            let bytes = match crate::read_bounded_stream(stream, MAX_YAHOO_BODY_BYTES).await {
+                Ok(bytes) => bytes,
+                Err(crate::BoundedReadError::TooLarge) => {
+                    last_err = "Yahoo Finance response exceeded size limit".to_string();
+                    continue;
+                }
+                Err(crate::BoundedReadError::Io(e)) => {
+                    last_err = format!("Failed to read Yahoo response body from {host}: {e}");
+                    continue;
+                }
+            };
+            let body = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(e) => {
+                    last_err = format!("Yahoo response from {host} was not valid UTF-8: {e}");
+                    continue;
+                }
+            };
             match classify_yahoo_status(host, symbol, status, &body) {
                 StatusAction::Ok => return Ok(parse_yahoo_chart_json(symbol, &body)?),
                 StatusAction::RetryHost(err) => {
