@@ -1124,7 +1124,7 @@ export default function App() {
                             availableDateBounds={availableDateBounds}
                             onChangeDateRange={setChartDateRange}
                             strategyFilter={
-                              selectedRebalancePortfolio && chartStrategyFilterOptions.length > 0
+                              selectedRebalancePortfolio
                                 ? {
                                     options: chartStrategyFilterOptions,
                                     totalEvents: selectedRebalancePortfolio.rebalance_events.length,
