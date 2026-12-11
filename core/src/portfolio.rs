@@ -977,14 +977,12 @@ impl Account {
         })
     }
 
-    /// Processes ex-dividend cash payouts across the account tree, returning the updated
-    /// [`Account`] value:
-    /// - The root starts with [`DividendPolicy::default`] (`WaterFill`), and any node carrying
-    ///   [`Strategy::DividendReinvestment`] sets the active [`DividendPolicy`] for its subtree.
     /// Processes ex-dividend cash payouts across the account tree, returning `(next_account,
     /// gross_dividends_cash)` where `gross_dividends_cash` is the total dollar dividends paid
     /// across both DRIP and Water-Fill leaves for taxable income accounting.
     ///
+    /// - The root starts with [`DividendPolicy::default`] (`WaterFill`), and any node carrying
+    ///   [`Strategy::DividendReinvestment`] sets the active [`DividendPolicy`] for its subtree.
     /// - Under [`DividendPolicy::Drip`], each leaf reinvests its cash dividend back into the same
     ///   paying ticker.
     /// - Under [`DividendPolicy::WaterFill`], cash dividends are pooled and deployed into the most
