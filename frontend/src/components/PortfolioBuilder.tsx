@@ -11,7 +11,7 @@ import { useMemo, useState } from 'react';
 import { isValidTickerSymbol } from '../lib/chartUrlState';
 import type { Portfolio } from '../lib/portfolioStore';
 import {
-  collectInlineSliceStrategies,
+  collectNestedBuiltInStrategies,
   computePortfolioLeafAllocations,
   formatBacktestDisplayName,
   formatStrategySummary,
@@ -113,10 +113,13 @@ export function PortfolioBuilder({
     [selectedPortfolio]
   );
 
-  const sliceStrategies = useMemo(
-    () => (selectedPortfolio ? collectInlineSliceStrategies(selectedPortfolio) : []),
+  const nestedBuiltInStrategies = useMemo(
+    () => (selectedPortfolio ? collectNestedBuiltInStrategies(selectedPortfolio) : []),
     [selectedPortfolio]
   );
+
+  const hasBuiltInStrategies =
+    nativeStrategies.length > 0 || nestedBuiltInStrategies.length > 0;
 
   const nativeStrategyKeySet = useMemo(
     () => new Set(nativeStrategies.map(strategyKey)),
@@ -247,7 +250,7 @@ export function PortfolioBuilder({
                       selectedPortfolio !== null && portfolioKey(selectedPortfolio) === pKey;
                     const builtInCount =
                       (portfolio.strategies?.length ?? 0) +
-                      collectInlineSliceStrategies(portfolio).length;
+                      collectNestedBuiltInStrategies(portfolio).length;
                     return (
                       <div
                         key={pKey}
@@ -303,8 +306,8 @@ export function PortfolioBuilder({
             {/* Right: Optional Strategies, Parameters & Test Button */}
             <div className="flex min-w-0 flex-col justify-between space-y-4 rounded-xl border border-slate-800/80 bg-slate-950/40 p-4">
               <div className="space-y-4">
-                {/* Built-in Portfolio & Slice Strategies (read-only native construction rules) */}
-                {(nativeStrategies.length > 0 || sliceStrategies.length > 0) && (
+                {/* Built-in Portfolio & Nested Sub-Portfolio / Slice Strategies (read-only native rules) */}
+                {hasBuiltInStrategies && (
                   <div className="space-y-2 border-b border-slate-800/70 pb-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -312,7 +315,7 @@ export function PortfolioBuilder({
                           Built-in Portfolio Strategies
                         </span>
                         <span className="rounded-full bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
-                          {nativeStrategies.length + sliceStrategies.length} native
+                          {nativeStrategies.length + nestedBuiltInStrategies.length} native
                         </span>
                       </div>
                       <span className="text-[10px] text-slate-500">Included automatically</span>
@@ -333,15 +336,15 @@ export function PortfolioBuilder({
                           {strat.name}
                         </span>
                       ))}
-                      {sliceStrategies.map(({ symbol, strategy }) => (
+                      {nestedBuiltInStrategies.map(({ scope, strategy }, idx) => (
                         <span
-                          key={`${symbol}:${strategyKey(strategy)}`}
+                          key={`${scope}:${strategyKey(strategy)}:${idx}`}
                           role="listitem"
-                          title={`${symbol} slice strategy: ${formatStrategySummary(strategy)}`}
+                          title={`${scope} built-in strategy: ${formatStrategySummary(strategy)}`}
                           className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/45 bg-violet-500/15 px-2.5 py-1 font-mono text-[11px] text-violet-100"
                         >
                           <Check className="h-3 w-3 text-violet-300" />
-                          {symbol}: {strategy.name}
+                          {scope}: {strategy.name}
                         </span>
                       ))}
                     </div>
@@ -353,7 +356,7 @@ export function PortfolioBuilder({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-semibold tracking-wider text-slate-200 uppercase">
-                        {nativeStrategies.length > 0 ? 'Add Overlay Strategies' : 'Optional Strategies'}
+                        {hasBuiltInStrategies ? 'Add Overlay Strategies' : 'Optional Strategies'}
                       </span>
                       {strategies.length > 0 && (
                         <span
@@ -365,7 +368,7 @@ export function PortfolioBuilder({
                         >
                           {selectedStrategies.length > 0
                             ? `${selectedStrategies.length} added`
-                            : nativeStrategies.length > 0
+                            : hasBuiltInStrategies
                               ? 'None added'
                               : 'Buy & Hold'}
                         </span>

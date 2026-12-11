@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Portfolio } from '../lib/portfolioStore';
-import { portfolioKey } from '../lib/strategyStore';
+import { portfolioKey, type Strategy } from '../lib/strategyStore';
 import { PortfoliosPage } from './PortfoliosPage';
 
 function makePortfolio(overrides: Partial<Portfolio> = {}): Portfolio {
@@ -489,5 +489,45 @@ describe('PortfoliosPage', () => {
         .getAllByRole('tooltip')
         .some((el) => /at least one holding/i.test(el.textContent ?? ''))
     ).toBe(true);
+  });
+
+  it('displays nested sub-portfolio built-in strategies on saved blended portfolio cards', () => {
+    const trend: Strategy = {
+      kind: 'trend_following',
+      name: 'Trend 21/126d Weekly',
+      fast_lookback_days: 21,
+      slow_lookback_days: 126,
+      check_frequency: 'weekly',
+      cash_ticker: null,
+    };
+    const drift: Strategy = {
+      kind: 'drift_band_rebalance',
+      name: 'Drift Band ±3%',
+      threshold_pct: 3,
+    };
+    const kiss: Portfolio = {
+      name: 'KISS',
+      slices: [{ kind: 'ticker', symbol: 'VT', weight: 100 }],
+      strategies: [trend],
+    };
+    const blend: Portfolio = {
+      name: 'Blend 80/20',
+      slices: [
+        { kind: 'ticker', symbol: 'SPY', weight: 80 },
+        { kind: 'portfolio', portfolio: kiss, weight: 20 },
+      ],
+      strategies: [drift],
+    };
+
+    render(
+      <PortfoliosPage
+        portfolios={[kiss, blend]}
+        strategies={[trend, drift]}
+        onSavePortfolio={vi.fn(() => ({ ok: true as const }))}
+        onDeletePortfolio={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('KISS: Trend 21/126d Weekly')).toBeInTheDocument();
   });
 });
