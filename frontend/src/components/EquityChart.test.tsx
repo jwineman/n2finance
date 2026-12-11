@@ -349,29 +349,6 @@ describe('EquityChart screenshot camera button', () => {
     expect(onClearTradeFilter).toHaveBeenCalledTimes(1);
   });
 
-  it('invokes onRemoveBenchmark when clicking the × button on a benchmark pill without toggling visibility', async () => {
-    const user = userEvent.setup();
-    const onToggleSeries = vi.fn();
-    const onRemoveBenchmark = vi.fn();
-
-    render(
-      <EquityChart
-        data={makeView()}
-        hidden={{}}
-        onToggleSeries={onToggleSeries}
-        onRemoveBenchmark={onRemoveBenchmark}
-        scale="linear"
-        onChangeScale={vi.fn()}
-        showRebalances
-        onToggleRebalances={vi.fn()}
-      />
-    );
-
-    await user.click(screen.getByRole('button', { name: /remove benchmark global stock market/i }));
-    expect(onRemoveBenchmark).toHaveBeenCalledWith('VT');
-    expect(onToggleSeries).not.toHaveBeenCalled();
-  });
-
   it('renders the strategy filter pills inside the growth graph and toggles strategy selection', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

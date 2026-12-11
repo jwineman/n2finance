@@ -16,7 +16,7 @@ import {
   selectLotGain,
 } from '../lib/taxEstimate';
 import type { PortfolioResult, RebalanceEvent } from '../types';
-import { formatCurrency } from '../utils';
+import { formatCurrency, formatSignedCurrency } from '../utils';
 import type { TaxSettings } from './TaxEstimateCard';
 
 interface RebalanceHistoryProps {
@@ -35,11 +35,24 @@ const DEFAULT_TAX_SETTINGS: TaxSettings = {
   longTermRatePct: DEFAULT_LONG_TERM_TAX_PCT,
 };
 
-function formatSignedCurrency(val: number): string {
-  if (Math.abs(val) < 0.5) return '$0';
-  const sign = val > 0 ? '+' : '-';
-  return `${sign}${formatCurrency(Math.abs(val), 0)}`;
-}
+const PIN_TONE_CLASSES: Record<EventPinTone, { icon: string; badge: string }> = {
+  green: {
+    icon: 'text-emerald-400',
+    badge: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+  },
+  yellow: {
+    icon: 'text-yellow-400',
+    badge: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-200',
+  },
+  red: {
+    icon: 'text-rose-400',
+    badge: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+  },
+  sky: {
+    icon: 'text-sky-400',
+    badge: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
+  },
+};
 
 export function RebalanceHistory({
   portfolio,
@@ -330,24 +343,6 @@ export function RebalanceHistory({
                               portfolio.allocations
                             )
                           : null;
-                        const pinToneClasses: Record<EventPinTone, { icon: string; badge: string }> = {
-                          green: {
-                            icon: 'text-emerald-400',
-                            badge: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
-                          },
-                          yellow: {
-                            icon: 'text-yellow-400',
-                            badge: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-200',
-                          },
-                          red: {
-                            icon: 'text-rose-400',
-                            badge: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
-                          },
-                          sky: {
-                            icon: 'text-sky-400',
-                            badge: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
-                          },
-                        };
 
                       return (
                         <tr
@@ -384,7 +379,7 @@ export function RebalanceHistory({
                                     isPinned
                                       ? 'text-amber-400'
                                       : pinInfo
-                                        ? pinToneClasses[pinInfo.tone].icon
+                                        ? PIN_TONE_CLASSES[pinInfo.tone].icon
                                         : 'text-slate-600'
                                   }`}
                                   aria-hidden="true"
@@ -393,7 +388,7 @@ export function RebalanceHistory({
                               </button>
                               {pinInfo && pinInfo.tone !== 'sky' && (
                                 <span
-                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${pinToneClasses[pinInfo.tone].badge}`}
+                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${PIN_TONE_CLASSES[pinInfo.tone].badge}`}
                                 >
                                   {pinInfo.outcomeLabel}
                                 </span>

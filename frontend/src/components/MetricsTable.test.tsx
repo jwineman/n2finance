@@ -170,7 +170,7 @@ describe('MetricsTable', () => {
     );
 
     expect(
-      screen.getByText(/select at least one strategy on the growth of \$10,000 chart/i)
+      screen.getByText(/enable at least one strategy on the chart tab to compare growth of \$10,000/i)
     ).toBeInTheDocument();
   });
 

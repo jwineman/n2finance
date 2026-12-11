@@ -5,6 +5,8 @@ import {
   DEFAULT_BORROW_SPREAD_PCT,
   formatStrategyName,
   formatStrategySummary,
+  MAX_VOL_LOOKBACK_DAYS,
+  MIN_VOL_LOOKBACK_DAYS,
   portfoliosUsingStrategy,
   strategyKey,
 } from '../lib/strategyStore';
@@ -57,6 +59,17 @@ const STRATEGY_CATEGORIES: ReadonlyArray<{ value: StrategyCategory; label: strin
   { value: 'dividend_reinvestment', label: 'Dividends' },
   { value: 'tax_drag', label: 'Tax Drag' },
 ];
+
+function resolveNumericField(
+  raw: string,
+  parsed: number,
+  isValid: boolean,
+  fallback: number,
+  usePlaceholderDefaults: boolean
+): number | null {
+  if (raw.trim().length > 0) return isValid ? parsed : null;
+  return usePlaceholderDefaults ? fallback : null;
+}
 
 export function StrategyEditor({
   strategies,
@@ -128,12 +141,18 @@ export function StrategyEditor({
   const taxDivNum = Number.parseFloat(taxDivRatePct);
 
   const isDriftValid = Number.isFinite(driftNum) && driftNum >= 0.1 && driftNum < 100;
-  const isRiskParityValid = Number.isInteger(rpVolNum) && rpVolNum >= 5 && rpVolNum <= 504;
+  const isRiskParityValid =
+    Number.isInteger(rpVolNum) &&
+    rpVolNum >= MIN_VOL_LOOKBACK_DAYS &&
+    rpVolNum <= MAX_VOL_LOOKBACK_DAYS;
   const isFastDaysValid = Number.isInteger(fastNum) && fastNum > 0;
   const isSlowDaysValid = Number.isInteger(slowNum) && slowNum > 0 && slowNum <= 2520;
   const isTrendValid = isFastDaysValid && isSlowDaysValid && slowNum > fastNum;
   const isTargetVolValid = Number.isFinite(targetVolNum) && targetVolNum > 0 && targetVolNum <= 100;
-  const isVtLookbackValid = Number.isInteger(vtVolNum) && vtVolNum >= 5 && vtVolNum <= 504;
+  const isVtLookbackValid =
+    Number.isInteger(vtVolNum) &&
+    vtVolNum >= MIN_VOL_LOOKBACK_DAYS &&
+    vtVolNum <= MAX_VOL_LOOKBACK_DAYS;
   const isTargetLevValid = Number.isFinite(targetLevNum) && targetLevNum >= 1 && targetLevNum <= 5;
   const isDebtAmtValid = Number.isFinite(debtAmtNum) && debtAmtNum > 0 && debtAmtNum <= 1e9;
   const isMaxLevCapValid = Number.isFinite(maxLevCapNum) && maxLevCapNum >= 1 && maxLevCapNum <= 5;
@@ -175,17 +194,12 @@ export function StrategyEditor({
 
   const buildStrategy = (usePlaceholderDefaults: boolean): Strategy | null => {
     const cleanCash = cashTicker.trim().toUpperCase();
+    const field = (raw: string, parsed: number, valid: boolean, fallback: number): number | null =>
+      resolveNumericField(raw, parsed, valid, fallback, usePlaceholderDefaults);
     let draft: Strategy;
     if (category === 'rebalance') {
       if (rebalanceMode === 'drift_band') {
-        const threshold =
-          driftThresholdPct.trim().length > 0
-            ? isDriftValid
-              ? driftNum
-              : null
-            : usePlaceholderDefaults
-              ? 3
-              : null;
+        const threshold = field(driftThresholdPct, driftNum, isDriftValid, 3);
         if (threshold === null) return null;
         draft = {
           kind: 'drift_band_rebalance',
@@ -200,14 +214,7 @@ export function StrategyEditor({
         };
       }
     } else if (category === 'risk_parity') {
-      const lookback =
-        rpVolLookback.trim().length > 0
-          ? isRiskParityValid
-            ? rpVolNum
-            : null
-          : usePlaceholderDefaults
-            ? 63
-            : null;
+      const lookback = field(rpVolLookback, rpVolNum, isRiskParityValid, 63);
       if (lookback === null) return null;
       draft = {
         kind: 'risk_parity',
@@ -216,22 +223,8 @@ export function StrategyEditor({
         check_frequency: rpFrequency,
       };
     } else if (category === 'trend_following') {
-      const fast =
-        fastDays.trim().length > 0
-          ? isFastDaysValid
-            ? fastNum
-            : null
-          : usePlaceholderDefaults
-            ? 21
-            : null;
-      const slow =
-        slowDays.trim().length > 0
-          ? isSlowDaysValid
-            ? slowNum
-            : null
-          : usePlaceholderDefaults
-            ? 126
-            : null;
+      const fast = field(fastDays, fastNum, isFastDaysValid, 21);
+      const slow = field(slowDays, slowNum, isSlowDaysValid, 126);
       if (fast === null || slow === null || slow <= fast) return null;
       draft = {
         kind: 'trend_following',
@@ -242,22 +235,8 @@ export function StrategyEditor({
         cash_ticker: cleanCash.length > 0 ? cleanCash : null,
       };
     } else if (category === 'volatility_targeting') {
-      const targetVol =
-        targetVolPct.trim().length > 0
-          ? isTargetVolValid
-            ? targetVolNum
-            : null
-          : usePlaceholderDefaults
-            ? 15
-            : null;
-      const lookback =
-        vtVolLookback.trim().length > 0
-          ? isVtLookbackValid
-            ? vtVolNum
-            : null
-          : usePlaceholderDefaults
-            ? 63
-            : null;
+      const targetVol = field(targetVolPct, targetVolNum, isTargetVolValid, 15);
+      const lookback = field(vtVolLookback, vtVolNum, isVtLookbackValid, 63);
       if (targetVol === null || lookback === null) return null;
       draft = {
         kind: 'volatility_targeting',
@@ -270,38 +249,22 @@ export function StrategyEditor({
     } else if (category === 'leverage') {
       let borrowRate: BorrowRate | null;
       if (borrowRateMode === 'risk_free_plus_spread') {
-        const spread =
-          borrowSpreadPct.trim().length > 0
-            ? isBorrowSpreadValid
-              ? borrowSpreadNum
-              : null
-            : usePlaceholderDefaults
-              ? DEFAULT_BORROW_SPREAD_PCT
-              : null;
+        const spread = field(
+          borrowSpreadPct,
+          borrowSpreadNum,
+          isBorrowSpreadValid,
+          DEFAULT_BORROW_SPREAD_PCT
+        );
         borrowRate =
           spread !== null ? { kind: 'risk_free_plus_spread', spread_pct: spread } : null;
       } else {
-        const fixedRate =
-          fixedBorrowRatePct.trim().length > 0
-            ? isFixedBorrowValid
-              ? fixedBorrowNum
-              : null
-            : usePlaceholderDefaults
-              ? 6.5
-              : null;
+        const fixedRate = field(fixedBorrowRatePct, fixedBorrowNum, isFixedBorrowValid, 6.5);
         borrowRate = fixedRate !== null ? { kind: 'fixed', rate_pct: fixedRate } : null;
       }
       if (!borrowRate) return null;
 
       if (leverageMode === 'fixed_ratio') {
-        const ratio =
-          targetLeverageRatio.trim().length > 0
-            ? isTargetLevValid
-              ? targetLevNum
-              : null
-            : usePlaceholderDefaults
-              ? 1.5
-              : null;
+        const ratio = field(targetLeverageRatio, targetLevNum, isTargetLevValid, 1.5);
         if (ratio === null) return null;
         draft = {
           kind: 'leverage',
@@ -314,14 +277,7 @@ export function StrategyEditor({
           borrow_rate: borrowRate,
         };
       } else if (leverageMode === 'fixed_debt') {
-        const debt =
-          fixedDebtAmount.trim().length > 0
-            ? isDebtAmtValid
-              ? debtAmtNum
-              : null
-            : usePlaceholderDefaults
-              ? 5000
-              : null;
+        const debt = field(fixedDebtAmount, debtAmtNum, isDebtAmtValid, 5000);
         if (debt === null) return null;
         draft = {
           kind: 'leverage',
@@ -334,14 +290,7 @@ export function StrategyEditor({
           borrow_rate: borrowRate,
         };
       } else {
-        const cap =
-          maxLeverageCap.trim().length > 0
-            ? isMaxLevCapValid
-              ? maxLevCapNum
-              : null
-            : usePlaceholderDefaults
-              ? 2
-              : null;
+        const cap = field(maxLeverageCap, maxLevCapNum, isMaxLevCapValid, 2);
         if (cap === null) return null;
         draft = {
           kind: 'leverage',
@@ -360,30 +309,9 @@ export function StrategyEditor({
         policy: dividendPolicy,
       };
     } else if (category === 'tax_drag') {
-      const st =
-        taxStRatePct.trim().length > 0
-          ? isTaxStValid
-            ? taxStNum
-            : null
-          : usePlaceholderDefaults
-            ? DEFAULT_SHORT_TERM_TAX_PCT
-            : null;
-      const lt =
-        taxLtRatePct.trim().length > 0
-          ? isTaxLtValid
-            ? taxLtNum
-            : null
-          : usePlaceholderDefaults
-            ? DEFAULT_LONG_TERM_TAX_PCT
-            : null;
-      const div =
-        taxDivRatePct.trim().length > 0
-          ? isTaxDivValid
-            ? taxDivNum
-            : null
-          : usePlaceholderDefaults
-            ? DEFAULT_DIVIDEND_TAX_PCT
-            : null;
+      const st = field(taxStRatePct, taxStNum, isTaxStValid, DEFAULT_SHORT_TERM_TAX_PCT);
+      const lt = field(taxLtRatePct, taxLtNum, isTaxLtValid, DEFAULT_LONG_TERM_TAX_PCT);
+      const div = field(taxDivRatePct, taxDivNum, isTaxDivValid, DEFAULT_DIVIDEND_TAX_PCT);
       if (st === null || lt === null || div === null) return null;
       draft = {
         kind: 'tax_drag',
@@ -394,14 +322,7 @@ export function StrategyEditor({
         dividend_rate_pct: div,
       };
     } else {
-      const amt =
-        amount.trim().length > 0
-          ? isDcaValid
-            ? amountNum
-            : null
-          : usePlaceholderDefaults
-            ? 500
-            : null;
+      const amt = field(amount, amountNum, isDcaValid, 500);
       if (amt === null) return null;
       draft = {
         kind: 'dca',
@@ -494,7 +415,8 @@ export function StrategyEditor({
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
             Create reusable Rebalance, Risk Parity, Trend Following, Vol Targeting, Leverage,
-            Dividends, or DCA strategies and attach them to any portfolio on the Backtest page.
+            Dividends, Tax Drag, or DCA strategies and attach them to any portfolio on the Backtest
+            page.
           </p>
         </div>
         <button
@@ -520,7 +442,8 @@ export function StrategyEditor({
         {strategies.length === 0 ? (
           <p className="rounded-lg border border-dashed border-slate-800 px-4 py-6 text-center text-xs text-slate-500">
             No saved strategies yet. Create Rebalance, Risk Parity, Trend Following, Vol Targeting,
-            or DCA rules on the right, then attach them to any portfolio or sub-portfolio.
+            Leverage, Dividends, Tax Drag, or DCA rules on the right, then attach them to any
+            portfolio or sub-portfolio.
           </p>
         ) : (
           <div className="space-y-2">
@@ -583,7 +506,7 @@ export function StrategyEditor({
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-400">
               Define reusable rules to rebalance, weight by risk parity, follow trends, target
-              volatility, or schedule cashflows.
+              volatility, apply leverage, handle dividends, model tax drag, or schedule cashflows.
             </p>
           </div>
           <div>
@@ -743,8 +666,8 @@ export function StrategyEditor({
                 <input
                   id="rp-vol-lookback"
                   type="number"
-                  min="5"
-                  max="2520"
+                  min={MIN_VOL_LOOKBACK_DAYS}
+                  max={MAX_VOL_LOOKBACK_DAYS}
                   placeholder="63"
                   value={rpVolLookback}
                   onChange={(e) => setRpVolLookback(e.target.value)}
@@ -782,7 +705,8 @@ export function StrategyEditor({
             </p>
             {showRiskParityError && (
               <p className="text-xs text-amber-400">
-                Volatility lookback must be between 5 and 2,520 trading days.
+                Volatility lookback must be between {MIN_VOL_LOOKBACK_DAYS} and{' '}
+                {MAX_VOL_LOOKBACK_DAYS} trading days.
               </p>
             )}
           </div>

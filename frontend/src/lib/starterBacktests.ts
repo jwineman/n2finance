@@ -5,6 +5,7 @@ import {
   upsertBacktest,
   type Backtest,
 } from './portfolioStore';
+import { normalizeName } from '../utils';
 import { normalizePortfolio, portfolioKey, upsertStrategy } from './strategyStore';
 
 export interface StarterBacktestDef {
@@ -137,10 +138,6 @@ function collectPortfolioStrategies(portfolio: Portfolio): Strategy[] {
     slice.kind === 'portfolio' ? collectPortfolioStrategies(slice.portfolio) : []
   );
   return [...own, ...nested];
-}
-
-function normalizeName(name: string): string {
-  return name.trim().toLowerCase();
 }
 
 /**

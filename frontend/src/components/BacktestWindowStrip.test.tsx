@@ -106,7 +106,6 @@ describe('BacktestWindowStrip', () => {
             origin: 'cache',
           },
         ]}
-        showPortfolioCoverage
       />
     );
 
@@ -138,7 +137,6 @@ describe('BacktestWindowStrip', () => {
             origin: 'cache',
           },
         ]}
-        showPortfolioCoverage
       />
     );
 

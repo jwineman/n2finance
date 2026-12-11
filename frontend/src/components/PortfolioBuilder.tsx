@@ -20,10 +20,8 @@ import {
   strategyKey,
 } from '../lib/strategyStore';
 import type { RiskFreeRate, Strategy } from '../types';
-import { formatWeightPct } from '../utils';
+import { DEFAULT_RISK_FREE_RATE_PCT, formatWeightPct } from '../utils';
 import { DisabledTooltip } from './DisabledTooltip';
-
-const DEFAULT_FIXED_RF_PCT = 4.36;
 
 export interface TestRunConfig {
   selectedPortfolioKey: string;
@@ -56,7 +54,6 @@ interface PortfolioBuilderProps {
   loading: boolean;
   portfolios: readonly Portfolio[];
   strategies?: readonly Strategy[];
-  onDeletePortfolio?: (portfolio: Portfolio) => void;
   onDeleteStrategy?: (targetKey: string) => void;
   onManagePortfolios?: () => void;
   onManageStrategies?: () => void;
@@ -71,7 +68,6 @@ export function PortfolioBuilder({
   loading,
   portfolios,
   strategies = [],
-  onDeletePortfolio,
   onDeleteStrategy,
   onManagePortfolios,
   onManageStrategies,
@@ -82,7 +78,7 @@ export function PortfolioBuilder({
   const [fixedRateDraft, setFixedRateDraft] = useState(() =>
     config.riskFreeRate.kind === 'fixed'
       ? String(config.riskFreeRate.rate_pct)
-      : String(DEFAULT_FIXED_RF_PCT)
+      : String(DEFAULT_RISK_FREE_RATE_PCT)
   );
 
   const isHistoricalRf = config.riskFreeRate.kind === 'historical';
@@ -285,17 +281,6 @@ export function PortfolioBuilder({
                               .join(' · ')}
                           </div>
                         </button>
-                        {onDeletePortfolio && (
-                          <button
-                            type="button"
-                            onClick={() => onDeletePortfolio(portfolio)}
-                            aria-label={`Remove saved portfolio ${portfolio.name}`}
-                            title={`Remove ${portfolio.name} from local storage`}
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
                       </div>
                     );
                   })}
@@ -388,7 +373,7 @@ export function PortfolioBuilder({
                   {strategies.length === 0 ? (
                     <p className="text-[11px] text-slate-500">
                       Buy &amp; Hold by default — create reusable Rebalance, Risk Parity, Trend, Vol
-                      Targeting, or DCA rules in Strategies.
+                      Targeting, Leverage, Dividends, Tax Drag, or DCA rules in Strategies.
                     </p>
                   ) : (
                     <div className="space-y-1.5">
@@ -464,9 +449,9 @@ export function PortfolioBuilder({
                       )}
                       {selectedStrategies.length + nativeStrategies.length > 1 && (
                         <p className="text-[10px] text-slate-500">
-                          Strategies run in canonical order (DCA → Risk Parity → Trend → Vol
-                          Targeting → Rebalance), with native rules ordered before overlays in the
-                          same phase.
+                          Strategies run in canonical order (DCA → Dividends → Risk Parity → Trend →
+                          Vol Targeting → Leverage → Rebalance → Tax Drag), with native rules
+                          ordered before overlays in the same phase.
                         </p>
                       )}
                     </div>
@@ -603,7 +588,9 @@ export function PortfolioBuilder({
                               ...config,
                               riskFreeRate: {
                                 kind: 'fixed',
-                                rate_pct: Number.isFinite(parsed) ? parsed : DEFAULT_FIXED_RF_PCT,
+                                rate_pct: Number.isFinite(parsed)
+                                  ? parsed
+                                  : DEFAULT_RISK_FREE_RATE_PCT,
                               },
                             });
                           }}

@@ -1,7 +1,7 @@
 import { ArrowUpDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { CommonBacktestView, PerformanceMetrics } from '../types';
-import { benchmarkSeriesColor, formatCurrency, formatPct, formatRatio } from '../utils';
+import { formatCurrency, formatPct, formatRatio, resolveEntryColors } from '../utils';
 
 interface MetricsTableProps {
   data: CommonBacktestView;
@@ -20,7 +20,6 @@ interface RowItem {
   isPortfolio: boolean;
   sameWindow: boolean;
   windowLabel?: string;
-  rebalances?: number;
   expense_ratio_pct: number | null;
   metrics: PerformanceMetrics;
 }
@@ -46,16 +45,13 @@ export function MetricsTable({
   const [sortAsc, setSortAsc] = useState(false);
 
   const baseRows: RowItem[] = useMemo(() => {
-    let customBenchIdx = 0;
+    const entryColors = resolveEntryColors(data.entries);
     return data.entries
       .map((entry) => ({
         key: entry.ticker,
         label: entry.label,
         subtitle: entry.description,
-        color:
-          entry.kind === 'backtest'
-            ? entry.color
-            : benchmarkSeriesColor(entry.ticker, customBenchIdx++),
+        color: entryColors.get(entry.ticker) ?? '#94a3b8',
         isPortfolio: entry.kind === 'backtest',
         sameWindow: entry.same_window,
         windowLabel: !entry.same_window ? `${entry.start_date} → ${entry.end_date}` : undefined,
@@ -66,7 +62,6 @@ export function MetricsTable({
   }, [data, hidden]);
 
   const rows = useMemo(() => {
-    if (!sortKey) return baseRows;
     return [...baseRows].sort((a, b) => {
       if (sortKey === 'expense_ratio_pct') {
         const av = a.expense_ratio_pct;
@@ -149,7 +144,8 @@ export function MetricsTable({
       <div className="overflow-x-auto">
         {rows.length === 0 ? (
           <div className="px-5 py-8 text-center text-sm text-slate-500">
-            Select at least one strategy on the Growth of $10,000 chart above to compare.
+            Enable at least one strategy on the Chart tab to compare Growth of{' '}
+            {formatCurrency(data.initial_capital, 0)}.
           </div>
         ) : (
         <table

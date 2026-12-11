@@ -3,7 +3,7 @@
 //! Compiled only under `#[cfg(test)]`, keeping production binaries completely clean while
 //! making financial domain tests read like short, self-documenting specifications.
 
-use crate::models::TrendRebalanceFreq;
+use crate::models::{DailyBar, TrendRebalanceFreq};
 use crate::portfolio::{
     Account, AllocationTarget, DayTradePlan, Portfolio, PortfolioSlice, RebalanceTrigger, Trade,
 };
@@ -13,6 +13,31 @@ use crate::strategy::{
 };
 use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeMap;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+/// Polls a ready future to completion without requiring an async runtime crate.
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = pin!(future);
+    loop {
+        if let Poll::Ready(output) = fut.as_mut().poll(&mut cx) {
+            return output;
+        }
+    }
+}
+
+/// Builds daily bars from `(date, close)` pairs with `adj_close == close`.
+pub(crate) fn make_bars(pairs: &[(&str, f64)]) -> Vec<DailyBar> {
+    pairs
+        .iter()
+        .map(|(d, p)| DailyBar {
+            date: (*d).to_string(),
+            close: *p,
+            adj_close: *p,
+        })
+        .collect()
+}
 
 /// Shorthand for a leaf ticker [`PortfolioSlice`].
 pub fn ticker_slice(symbol: &str, weight: f64) -> PortfolioSlice {
@@ -207,7 +232,6 @@ pub struct DayOutcome {
 pub struct TestMarket {
     pub dates: Vec<String>,
     pub series: BTreeMap<String, Vec<f64>>,
-    pub risk_free_rate_pct: f64,
 }
 
 impl TestMarket {
@@ -224,7 +248,6 @@ impl TestMarket {
         Self {
             dates,
             series: BTreeMap::new(),
-            risk_free_rate_pct: 4.0,
         }
     }
 
@@ -263,7 +286,6 @@ impl TestMarket {
             dates: &self.dates,
             prices_by_ticker: &slice_map,
             valuation_prices_by_ticker: &slice_map,
-            risk_free_rate_pct: self.risk_free_rate_pct,
         };
         apply_strategies_recursive(account, &ctx)
     }

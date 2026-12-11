@@ -10,15 +10,6 @@ use futures_util::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
-/// Where a raw daily bar feed originates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Feed<'a> {
-    /// Read from [`DataStore`], fetching from [`PriceApi`] on cache miss.
-    Market(&'a str),
-    /// Read strictly from [`DataStore`] (imported CSV under `bars:IDX-*`); never hits [`PriceApi`].
-    StoredIndex(&'static str),
-}
-
 /// Date boundary at which a pre-inception [`Backfill`] splices into its live series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpliceBoundary {
@@ -28,10 +19,10 @@ pub enum SpliceBoundary {
     BeforeDate(&'static str),
 }
 
-/// Pre-inception history stitched onto the front of a live [`PriceSource`].
+/// Pre-inception store-only index history (`bars:IDX-*`) stitched onto the front of a live [`PriceSource`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Backfill {
-    pub feed: Feed<'static>,
+    pub index_symbol: &'static str,
     pub label: &'static str,
     pub fee_drag_bps: f64,
     pub boundary: SpliceBoundary,
@@ -112,7 +103,7 @@ impl<'a> PriceSource<'a> {
             Self::Live { symbol, .. } => Self::Live {
                 symbol,
                 backfill: Some(Backfill {
-                    feed: Feed::StoredIndex(index_symbol),
+                    index_symbol,
                     label,
                     fee_drag_bps,
                     boundary: SpliceBoundary::LiveInception,
@@ -154,13 +145,9 @@ impl<'a> PriceSource<'a> {
     pub const fn stored_index_symbol(&self) -> Option<&'static str> {
         match *self {
             Self::Live {
-                backfill:
-                    Some(Backfill {
-                        feed: Feed::StoredIndex(sym),
-                        ..
-                    }),
+                backfill: Some(Backfill { index_symbol, .. }),
                 ..
-            } => Some(sym),
+            } => Some(index_symbol),
             _ => None,
         }
     }
@@ -181,16 +168,7 @@ impl<'a> PriceSource<'a> {
                 backfill: Some(backfill),
                 ..
             } => {
-                let Feed::StoredIndex(index_sym) = backfill.feed else {
-                    return Self::finish_materialized(
-                        logical_ticker,
-                        primary.bars,
-                        primary.metadata,
-                        origin,
-                        None,
-                    );
-                };
-                match backfills.get(index_sym).and_then(|bf_bars| {
+                match backfills.get(backfill.index_symbol).and_then(|bf_bars| {
                     stitch_pre_inception_bars(
                         &primary.bars,
                         bf_bars,
@@ -470,42 +448,6 @@ fn assemble_market_data(
     }
 }
 
-/// Returns stored bars from `store` if present; otherwise fetches once from `api` and saves.
-#[cfg(test)]
-async fn get_or_fetch_series<A: PriceApi, S: DataStore>(
-    raw_symbol: &str,
-    api: &A,
-    store: &S,
-    now_unix_secs: i64,
-) -> Result<(PriceSeries, DataOrigin), MarketDataError> {
-    let symbol = normalize_ticker(raw_symbol)?;
-
-    if let Some(series) = store.ticker(&symbol).await?
-        && !series.bars.is_empty()
-    {
-        return Ok((series, DataOrigin::Cache));
-    }
-    if store.is_missing(&symbol).await? {
-        return Err(MarketDataError::NotFound { symbol });
-    }
-
-    let series = match api.fetch_full_history(&symbol, now_unix_secs).await {
-        Ok(s) => s,
-        Err(err @ MarketDataError::NotFound { .. }) => {
-            let _ = store.mark_missing(&symbol, now_unix_secs).await;
-            return Err(err);
-        }
-        Err(err) => return Err(err),
-    };
-    if series.bars.len() < 2 {
-        let _ = store.mark_missing(&symbol, now_unix_secs).await;
-        return Err(crate::error::ParseError::NoValidPrices { symbol }.into());
-    }
-    let metadata = store.save_ticker(&series, now_unix_secs).await?;
-
-    Ok((PriceSeries { metadata, ..series }, DataOrigin::Upstream))
-}
-
 impl MarketData {
     /// Resolves immutable [`MarketData`] for `logical_tickers`, reading from `store`, fetching
     /// cache misses in bounded fail-fast chunks from `api`, applying full proxies (`GLDM -> GLD`,
@@ -667,33 +609,9 @@ impl MarketData {
 mod tests {
     use super::*;
     use crate::backtest::{RiskFreeSchedule, run_portfolio_backtest, validate_portfolio_request};
-    use crate::models::RiskFreeRate;
-    use crate::models::{AllocationInput, BacktestRequest};
+    use crate::models::{AllocationInput, BacktestRequest, RiskFreeRate};
+    use crate::test_support::{block_on, make_bars};
     use std::cell::RefCell;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-
-    /// Polls a ready future to completion without requiring an async runtime crate.
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut fut = pin!(future);
-        loop {
-            if let Poll::Ready(output) = fut.as_mut().poll(&mut cx) {
-                return output;
-            }
-        }
-    }
-
-    fn make_bars(pairs: &[(&str, f64)]) -> Vec<DailyBar> {
-        pairs
-            .iter()
-            .map(|(d, p)| DailyBar {
-                date: (*d).to_string(),
-                close: *p,
-                adj_close: *p,
-            })
-            .collect()
-    }
 
     struct InMemoryDataStore {
         entries: RefCell<HashMap<String, PriceSeries>>,
@@ -824,11 +742,16 @@ mod tests {
         let api = FakePriceApi::with_series(&[]);
 
         // Even years later, cache-miss-only never hits Yahoo again once stored.
-        let (series, origin) =
-            block_on(get_or_fetch_series("spy", &api, &store, 1_900_000_000)).unwrap();
+        let md = block_on(MarketData::load(
+            &["spy".to_string()],
+            &api,
+            &store,
+            1_900_000_000,
+        ))
+        .unwrap();
 
-        assert_eq!(origin, DataOrigin::Cache);
-        assert_eq!(series.bars.len(), 2);
+        assert_eq!(md.coverage("spy").unwrap().origin, DataOrigin::Cache);
+        assert_eq!(md.bars("spy").unwrap().len(), 2);
         assert!(api.calls().is_empty());
     }
 
@@ -838,17 +761,27 @@ mod tests {
             FakePriceApi::with_series(&[("VTI", &[("2024-01-02", 240.0), ("2024-01-03", 242.0)])]);
         let store = InMemoryDataStore::empty();
 
-        let (first, first_origin) =
-            block_on(get_or_fetch_series("vti", &api, &store, 1_700_000_000)).unwrap();
-        assert_eq!(first_origin, DataOrigin::Upstream);
-        assert_eq!(first.bars.len(), 2);
+        let first = block_on(MarketData::load(
+            &["vti".to_string()],
+            &api,
+            &store,
+            1_700_000_000,
+        ))
+        .unwrap();
+        assert_eq!(first.coverage("vti").unwrap().origin, DataOrigin::Upstream);
+        assert_eq!(first.bars("vti").unwrap().len(), 2);
         assert!(store.contains("VTI"));
         assert_eq!(api.calls(), vec!["VTI"]);
 
-        let (second, second_origin) =
-            block_on(get_or_fetch_series("VTI", &api, &store, 1_800_000_000)).unwrap();
-        assert_eq!(second_origin, DataOrigin::Cache);
-        assert_eq!(second.bars.len(), 2);
+        let second = block_on(MarketData::load(
+            &["VTI".to_string()],
+            &api,
+            &store,
+            1_800_000_000,
+        ))
+        .unwrap();
+        assert_eq!(second.coverage("VTI").unwrap().origin, DataOrigin::Cache);
+        assert_eq!(second.bars("VTI").unwrap().len(), 2);
         assert_eq!(api.calls(), vec!["VTI"]);
     }
 
@@ -857,7 +790,13 @@ mod tests {
         let api = FakePriceApi::with_series(&[]);
         let store = InMemoryDataStore::empty();
 
-        let err = block_on(get_or_fetch_series("NOPE", &api, &store, 1_700_000_000)).unwrap_err();
+        let err = block_on(MarketData::load(
+            &["NOPE".to_string()],
+            &api,
+            &store,
+            1_700_000_000,
+        ))
+        .unwrap_err();
         assert!(matches!(err, MarketDataError::NotFound { ref symbol } if symbol == "NOPE"));
         assert!(!store.contains("NOPE"));
     }
@@ -867,7 +806,13 @@ mod tests {
         let api = FakePriceApi::with_series(&[("NEWIPO", &[("2026-12-07", 50.0)])]);
         let store = InMemoryDataStore::empty();
 
-        let err = block_on(get_or_fetch_series("NEWIPO", &api, &store, 1_700_000_000)).unwrap_err();
+        let err = block_on(MarketData::load(
+            &["NEWIPO".to_string()],
+            &api,
+            &store,
+            1_700_000_000,
+        ))
+        .unwrap_err();
         assert!(matches!(
             err,
             MarketDataError::Parse(crate::error::ParseError::NoValidPrices { ref symbol })

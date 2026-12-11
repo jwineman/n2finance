@@ -37,7 +37,7 @@ export const STRAT_TREND_21_126_WEEKLY: Strategy = {
   cash_ticker: null,
 };
 
-export const STRAT_VOL_15_63_2X_WEEKLY: Strategy = {
+export const STRAT_VOL_15_63_WEEKLY_BREADTH: Strategy = {
   kind: 'volatility_targeting',
   name: 'Vol Target 15% 63d Weekly Breadth',
   target_vol_pct: 15,
