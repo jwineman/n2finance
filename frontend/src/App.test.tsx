@@ -1307,6 +1307,15 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: /tax estimate/i })).not.toBeInTheDocument();
 
+    // Trend Following strategy filter starts enabled by default when present; clicking All shows both events
+    const initialFilterGroup = within(growthSection!).getByRole('group', {
+      name: /filter rebalance events by strategy/i,
+    });
+    expect(
+      within(initialFilterGroup).getByRole('button', { name: /trend 21\/126d weekly/i })
+    ).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(initialFilterGroup).getByRole('button', { name: /^all \(/i }));
+
     // Rebalance Event Log starts expanded by default — clicking multiple event rows pins ALL of them on the growth graph at once
     await user.click(within(logSection).getByRole('button', { name: /2024-01-04/i }));
     await user.click(within(logSection).getByRole('button', { name: /2024-01-03/i }));
@@ -1835,6 +1844,107 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     await user.click(within(toggleGroup).getByRole('button', { name: 'Beta Growth' }));
     await waitFor(() => {
       expect(within(toggleGroup).getByRole('button', { name: 'S&P 500' })).toBeInTheDocument();
+    });
+  });
+
+  it('automatically enables the trend-following strategy filter when the selected backtest has Trend Following, and lets the user switch back to All', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/');
+
+    mockedRunBacktest.mockImplementation(async (req) => {
+      const base = makeResponseFor(req);
+      const hasTrend =
+        (req.portfolio.strategies ?? []).some((s) => s.kind === 'trend_following') ||
+        req.portfolio.slices.some(
+          (sl) =>
+            sl.kind === 'portfolio' &&
+            (sl.portfolio.strategies ?? []).some((s) => s.kind === 'trend_following')
+        );
+      if (!hasTrend) return base;
+      return {
+        ...base,
+        portfolio: {
+          ...base.portfolio,
+          strategies: ['Trend 21/126d Weekly'],
+          rebalance_count: 2,
+          rebalance_events: [
+            {
+              date: '2024-01-03',
+              portfolio_value: 10400,
+              triggers: [{ kind: 'signal', strategy: 'Trend 21/126d Weekly' }],
+              weights_before: { VT: 60, GLDM: 30, IBIT: 10 },
+              weights_after: { VT: 60, GLDM: 30, IBIT: 10 },
+            },
+            {
+              date: '2024-01-04',
+              portfolio_value: 10200,
+              triggers: [{ kind: 'drift_band', ticker: 'VT', drift_pct: 3.4 }],
+              weights_before: { VT: 63.4, GLDM: 26.6, IBIT: 10 },
+              weights_after: { VT: 60, GLDM: 30, IBIT: 10 },
+            },
+          ],
+          strategy_telemetry: [
+            {
+              date: '2024-01-02',
+              gross_exposure_pct: 100,
+              trend_exposure: 1,
+              ticker_trend_exposure: { VT: 1, GLDM: 1, IBIT: 1 },
+            },
+            {
+              date: '2024-01-03',
+              gross_exposure_pct: 50,
+              trend_exposure: 0.5,
+              ticker_trend_exposure: { VT: 1, GLDM: 0.5, IBIT: 0 },
+            },
+            {
+              date: '2024-01-04',
+              gross_exposure_pct: 50,
+              trend_exposure: 0.5,
+              ticker_trend_exposure: { VT: 1, GLDM: 0.5, IBIT: 0 },
+            },
+          ],
+        },
+      };
+    });
+
+    render(<App />);
+
+    // Default selected starter is Basic Trend Following, which has Trend 21/126d Weekly
+    const growthSection = await waitFor(() => {
+      const el = document.getElementById('growth-chart-section');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const trendBtn = await within(growthSection).findByRole('button', {
+      name: /^Trend 21\/126d Weekly/i,
+    });
+    const allBtn = within(growthSection).getByRole('button', { name: /^All \(/i });
+
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(allBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Trend shading switcher is enabled (not disabled)
+    const shadingGroup = within(growthSection).getByRole('group', {
+      name: /trend shading asset selector/i,
+    });
+    expect(within(shadingGroup).getByRole('button', { name: 'Portfolio' })).toBeEnabled();
+
+    // Clicking All explicitly turns off the trend filter and stays on All
+    await user.click(allBtn);
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Switching to a non-trend portfolio (Slow & Steady) defaults to All
+    const selector = within(growthSection).getByLabelText(/selected backtest/i);
+    const slowOpt = within(selector).getByRole('option', {
+      name: /Slow & Steady/i,
+    }) as HTMLOptionElement;
+    await user.selectOptions(selector, slowOpt.value);
+
+    await waitFor(() => {
+      const slowAllBtn = within(growthSection).getByRole('button', { name: /^All \(/i });
+      expect(slowAllBtn).toHaveAttribute('aria-pressed', 'true');
     });
   });
 });
