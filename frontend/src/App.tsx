@@ -556,18 +556,24 @@ export default function App() {
   const activeRebalancePortfolioKey = selectedStrategy?.key ?? '';
 
   const activeRebalanceFilter: RebalanceEventFilter = useMemo(() => {
-    if (
-      !selectedRebalancePortfolio ||
-      !rebalanceFilterState ||
-      rebalanceFilterState.portfolioKey !== activeRebalancePortfolioKey
-    ) {
+    if (!selectedRebalancePortfolio) {
       return EMPTY_REBALANCE_FILTER;
     }
-    const raw = rebalanceFilterState.filter;
     const validStrategies = extractRebalanceStrategyOptions(
       selectedRebalancePortfolio.rebalance_events,
       selectedRebalancePortfolio.strategies
     );
+    if (!rebalanceFilterState || rebalanceFilterState.portfolioKey !== activeRebalancePortfolioKey) {
+      const defaultTrendStrategy =
+        validStrategies.find(
+          (opt) => classifyStrategyVisualKind(opt.strategy) === 'trend_following'
+        )?.strategy ?? null;
+      return {
+        ...EMPTY_REBALANCE_FILTER,
+        strategy: defaultTrendStrategy,
+      };
+    }
+    const raw = rebalanceFilterState.filter;
     const strategy =
       raw.strategy && validStrategies.some((opt) => opt.strategy === raw.strategy)
         ? raw.strategy
@@ -640,10 +646,6 @@ export default function App() {
   const handleChangeRebalanceFilter = useCallback(
     (next: RebalanceEventFilter) => {
       if (!activeRebalancePortfolioKey) {
-        setRebalanceFilterState(null);
-        return;
-      }
-      if (!next.strategy && next.tradeSide === 'all' && !next.ticker) {
         setRebalanceFilterState(null);
         return;
       }
