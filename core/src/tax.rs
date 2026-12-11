@@ -4,20 +4,16 @@
 //! positions and the chronological trade log emitted by a backtest run and returns a [`TaxReport`]
 //! with both FIFO and HIFO short-term (`<= 365` days) and long-term (`> 365` days) realized gains.
 
-use crate::portfolio::{REPORTABLE_DOLLAR_EPSILON, Trade, TradeSide};
+use crate::portfolio::{
+    DOLLAR_EPSILON, REPORTABLE_DOLLAR_EPSILON, SHARE_EPSILON, Trade, TradeSide,
+};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// Holding period threshold in calendar days for U.S. long-term capital gains (`> 365` days).
 const LONG_TERM_MIN_DAYS: i64 = 366;
-/// "Close enough to zero" for fractional share counts (one trillionth of a share) so tiny
-/// decimal leftovers do not keep an empty tax lot open forever.
-const SHARE_EPS: f64 = 1e-12;
-/// "Close enough to zero" for dollar amounts (one billionth of a dollar) so tiny floating-point
-/// dust is treated as `$0.00`.
-const DOLLAR_EPS: f64 = 1e-9;
 /// Calendar month when prior-year U.S. federal taxes settle (April).
 const TAX_SETTLEMENT_MONTH: u32 = 4;
 /// Calendar day of month when prior-year U.S. federal taxes settle (the 15th, or next trading day).
@@ -44,7 +40,7 @@ pub struct RealizedGain {
 impl RealizedGain {
     #[must_use]
     pub fn is_zero(&self) -> bool {
-        self.short_term.abs() < 1e-9 && self.long_term.abs() < 1e-9
+        self.short_term.abs() < DOLLAR_EPSILON && self.long_term.abs() < DOLLAR_EPSILON
     }
 
     pub fn add_assign(&mut self, other: Self) {
@@ -219,7 +215,7 @@ impl TaxLedger {
 
     /// Records a share purchase as a new tax lot.
     pub fn record_buy(&mut self, date: NaiveDate, ticker: &str, shares: f64, price: f64) {
-        if !shares.is_finite() || shares <= SHARE_EPS || !price.is_finite() || price <= 0.0 {
+        if !shares.is_finite() || shares <= SHARE_EPSILON || !price.is_finite() || price <= 0.0 {
             return;
         }
         let lot = TaxLot {
@@ -267,7 +263,21 @@ impl TaxLedger {
 
         lot.shares -= take;
         *remaining -= take;
-        lot.shares <= SHARE_EPS
+        lot.shares <= SHARE_EPSILON
+    }
+
+    /// Seeds opening tax lots from initial day-0 leaf share counts and closing prices.
+    pub fn record_initial_positions(
+        &mut self,
+        start_date: NaiveDate,
+        leaf_shares: &BTreeMap<String, f64>,
+        prices: &BTreeMap<String, f64>,
+    ) {
+        for (ticker, &shares) in leaf_shares {
+            if let Some(&price) = prices.get(ticker) {
+                self.record_buy(start_date, ticker, shares, price);
+            }
+        }
     }
 
     /// Consumes tax lots according to the ledger's method and returns realized ST/LT dollar gains.
@@ -281,7 +291,7 @@ impl TaxLedger {
     ) -> RealizedGain {
         let mut realized = RealizedGain::default();
         if !shares.is_finite()
-            || shares <= SHARE_EPS
+            || shares <= SHARE_EPSILON
             || !sale_price.is_finite()
             || sale_price <= 0.0
         {
@@ -294,7 +304,7 @@ impl TaxLedger {
                 let Some(lots) = by_ticker.get_mut(ticker) else {
                     return realized;
                 };
-                while remaining > SHARE_EPS {
+                while remaining > SHARE_EPSILON {
                     let Some(front) = lots.front_mut() else {
                         break;
                     };
@@ -313,7 +323,7 @@ impl TaxLedger {
                 let Some(lots) = lots_by_ticker.get_mut(ticker) else {
                     return realized;
                 };
-                while remaining > SHARE_EPS {
+                while remaining > SHARE_EPSILON {
                     let Some(mut entry) = lots.first_entry() else {
                         break;
                     };
@@ -381,12 +391,10 @@ impl DualTaxLedger {
         leaf_shares: &BTreeMap<String, f64>,
         prices: &BTreeMap<String, f64>,
     ) {
-        for (ticker, &shares) in leaf_shares {
-            if let Some(&price) = prices.get(ticker) {
-                self.fifo.record_buy(start_date, ticker, shares, price);
-                self.hifo.record_buy(start_date, ticker, shares, price);
-            }
-        }
+        self.fifo
+            .record_initial_positions(start_date, leaf_shares, prices);
+        self.hifo
+            .record_initial_positions(start_date, leaf_shares, prices);
     }
 
     /// Feeds one trading day's fills into both FIFO and HIFO ledgers.
@@ -409,10 +417,9 @@ pub struct TaxDragConfig {
     pub dividend_rate_pct: f64,
 }
 
-/// Itemized tax owed for one settled prior calendar year.
+/// Itemized tax owed for settled prior calendar year(s).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnnualTaxBill {
-    pub tax_year: i32,
     pub short_term_tax: f64,
     pub long_term_tax: f64,
     pub dividend_tax: f64,
@@ -446,7 +453,7 @@ pub struct AnnualTaxTracker {
     config: TaxDragConfig,
     ledger: TaxLedger,
     accruals_by_year: BTreeMap<i32, YearTaxAccrual>,
-    settled_years: BTreeMap<i32, ()>,
+    settled_years: BTreeSet<i32>,
     st_loss_carryforward: f64,
     lt_loss_carryforward: f64,
     total_tax_paid: f64,
@@ -466,16 +473,12 @@ impl AnnualTaxTracker {
         initial_prices: &BTreeMap<String, f64>,
     ) -> Self {
         let mut ledger = TaxLedger::new(config.lot_method);
-        for (ticker, &shares) in initial_leaf_shares {
-            if let Some(&price) = initial_prices.get(ticker) {
-                ledger.record_buy(start_date, ticker, shares, price);
-            }
-        }
+        ledger.record_initial_positions(start_date, initial_leaf_shares, initial_prices);
         Self {
             config,
             ledger,
             accruals_by_year: BTreeMap::new(),
-            settled_years: BTreeMap::new(),
+            settled_years: BTreeSet::new(),
             st_loss_carryforward: 0.0,
             lt_loss_carryforward: 0.0,
             total_tax_paid: 0.0,
@@ -506,7 +509,7 @@ impl AnnualTaxTracker {
 
     /// Records gross cash dividends distributed on `date` into `date.year()`.
     pub fn record_dividends(&mut self, date: NaiveDate, gross_dividends_cash: f64) {
-        if !gross_dividends_cash.is_finite() || gross_dividends_cash <= DOLLAR_EPS {
+        if !gross_dividends_cash.is_finite() || gross_dividends_cash <= DOLLAR_EPSILON {
             return;
         }
         let entry = self.accruals_by_year.entry(date.year()).or_default();
@@ -516,8 +519,9 @@ impl AnnualTaxTracker {
     /// Settles all unsettled completed prior calendar years whose tax due date
     /// (`(year + 1)-04-15`) has arrived on or before `date`.
     ///
-    /// Returns `Some(AnnualTaxBill)` when net tax owed exceeds `$0.01`, or `None` when no
-    /// prior year is due or losses fully shelter realized gains (with zero taxable dividends).
+    /// Returns `Some(AnnualTaxBill)` when net tax owed exceeds [`REPORTABLE_DOLLAR_EPSILON`], or
+    /// `None` when no prior year is due or losses fully shelter realized gains (with zero taxable
+    /// dividends).
     #[must_use]
     pub fn settle_due_tax(&mut self, date: NaiveDate) -> Option<AnnualTaxBill> {
         let due_years: Vec<i32> = self
@@ -525,7 +529,7 @@ impl AnnualTaxTracker {
             .keys()
             .copied()
             .filter(|&tax_year| {
-                !self.settled_years.contains_key(&tax_year)
+                !self.settled_years.contains(&tax_year)
                     && NaiveDate::from_ymd_opt(
                         tax_year + 1,
                         TAX_SETTLEMENT_MONTH,
@@ -542,11 +546,9 @@ impl AnnualTaxTracker {
         let mut combined_st_tax = 0.0;
         let mut combined_lt_tax = 0.0;
         let mut combined_div_tax = 0.0;
-        let mut last_settled_year = due_years[0];
 
         for tax_year in due_years {
-            last_settled_year = tax_year;
-            self.settled_years.insert(tax_year, ());
+            self.settled_years.insert(tax_year);
             let accrual = self.accruals_by_year.remove(&tax_year).unwrap_or_default();
 
             let mut net_st = accrual.realized_st + self.st_loss_carryforward;
@@ -564,8 +566,16 @@ impl AnnualTaxTracker {
                 net_st += offset;
             }
 
-            self.st_loss_carryforward = if net_st < -DOLLAR_EPS { net_st } else { 0.0 };
-            self.lt_loss_carryforward = if net_lt < -DOLLAR_EPS { net_lt } else { 0.0 };
+            self.st_loss_carryforward = if net_st < -DOLLAR_EPSILON {
+                net_st
+            } else {
+                0.0
+            };
+            self.lt_loss_carryforward = if net_lt < -DOLLAR_EPSILON {
+                net_lt
+            } else {
+                0.0
+            };
 
             combined_st_tax += net_st.max(0.0) * (self.config.short_term_rate_pct / 100.0);
             combined_lt_tax += net_lt.max(0.0) * (self.config.long_term_rate_pct / 100.0);
@@ -579,7 +589,6 @@ impl AnnualTaxTracker {
         }
 
         Some(AnnualTaxBill {
-            tax_year: last_settled_year,
             short_term_tax: combined_st_tax,
             long_term_tax: combined_lt_tax,
             dividend_tax: combined_div_tax,
@@ -593,7 +602,7 @@ impl AnnualTaxTracker {
         if !actual_paid.is_finite() || actual_paid <= REPORTABLE_DOLLAR_EPSILON {
             return;
         }
-        let scale = if bill.total_tax > DOLLAR_EPS {
+        let scale = if bill.total_tax > DOLLAR_EPSILON {
             (actual_paid / bill.total_tax).clamp(0.0, 1.0)
         } else {
             0.0

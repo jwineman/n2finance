@@ -1,4 +1,6 @@
-//! Stateless portfolio strategy trait and built-in Trend Following and DCA strategies.
+//! Stateless portfolio strategies (DCA, Dividend Reinvestment, Annual Tax Drag, Risk Parity,
+//! Trend Following, Volatility Targeting, Leverage, Drift Band, and Time-Based Rebalancing)
+//! evaluated in deterministic phase order via static enum dispatch.
 
 use crate::backtest::{MIN_REBALANCE_THRESHOLD_PCT, TRADING_DAYS_PER_YEAR};
 use crate::error::BacktestError;
@@ -234,7 +236,6 @@ pub struct MarketContext<'a> {
     pub prices_by_ticker: &'a BTreeMap<String, &'a [f64]>,
     /// Split-adjusted ex-dividend valuation prices matching [`Account`] share units.
     pub valuation_prices_by_ticker: &'a BTreeMap<String, &'a [f64]>,
-    pub risk_free_rate_pct: f64,
 }
 
 impl MarketContext<'_> {
@@ -262,21 +263,25 @@ impl MarketContext<'_> {
             .filter(|p| p.is_finite() && *p > 0.0)
     }
 
+    /// Computes market value of a single direct `holding` at the current `day_index`.
+    #[must_use]
+    pub fn holding_value(&self, holding: &Holding) -> f64 {
+        match &holding.position {
+            Position::Leaf { ticker, shares } => {
+                self.valuation_price_at(ticker, self.day_index)
+                    .unwrap_or(0.0)
+                    * shares
+            }
+            Position::SubAccount(sub) => self.portfolio_value(sub),
+        }
+    }
+
     /// Computes total market value of `portfolio` at the current `day_index`.
     #[must_use]
     pub fn portfolio_value(&self, portfolio: &Account) -> f64 {
         let mut total = portfolio.cash;
         for holding in &portfolio.holdings {
-            match &holding.position {
-                Position::Leaf { ticker, shares } => {
-                    if let Some(price) = self.valuation_price_at(ticker, self.day_index) {
-                        total += shares * price;
-                    }
-                }
-                Position::SubAccount(sub) => {
-                    total += self.portfolio_value(sub);
-                }
-            }
+            total += self.holding_value(holding);
         }
         total
     }
@@ -948,6 +953,28 @@ fn apply_trend_following(
 /// - **Withdrawals (`deployable < 0`)**: drains any zero-target holdings first, then sells from
 ///   the most overweight slice(s) first (highest `value_i / norm_weight_i`) until all active
 ///   slices reach target, then withdraws proportionally across all active slices.
+/// `(idx, normalized_weight, current_value, fullness_ratio = value / norm_weight)`
+fn build_water_fill_items(
+    slice_values: &[f64],
+    active_weights: &[f64],
+    active_sum: f64,
+) -> Vec<(usize, f64, f64, f64)> {
+    slice_values
+        .iter()
+        .zip(active_weights.iter())
+        .enumerate()
+        .filter_map(|(idx, (&val, &w))| {
+            if w > ZERO_DENOMINATOR_EPSILON {
+                let p = w / active_sum;
+                let v = val.max(0.0);
+                Some((idx, p, v, v / p))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn water_fill_slice_deltas(
     slice_values: &[f64],
     active_weights: &[f64],
@@ -969,21 +996,7 @@ pub(crate) fn water_fill_slice_deltas(
         if active_sum <= ZERO_DENOMINATOR_EPSILON {
             return deltas;
         }
-        // `(idx, normalized_weight, current_value, fullness_ratio = value / norm_weight)`
-        let mut items: Vec<(usize, f64, f64, f64)> = slice_values
-            .iter()
-            .zip(active_weights.iter())
-            .enumerate()
-            .filter_map(|(idx, (&val, &w))| {
-                if w > ZERO_DENOMINATOR_EPSILON {
-                    let p = w / active_sum;
-                    let v = val.max(0.0);
-                    Some((idx, p, v, v / p))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let mut items = build_water_fill_items(slice_values, active_weights, active_sum);
         if items.is_empty() {
             return deltas;
         }
@@ -1033,20 +1046,7 @@ pub(crate) fn water_fill_slice_deltas(
         return deltas;
     }
 
-    let mut items: Vec<(usize, f64, f64, f64)> = slice_values
-        .iter()
-        .zip(active_weights.iter())
-        .enumerate()
-        .filter_map(|(idx, (&val, &w))| {
-            if w > ZERO_DENOMINATOR_EPSILON {
-                let p = w / active_sum;
-                let v = val.max(0.0);
-                Some((idx, p, v, v / p))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let mut items = build_water_fill_items(slice_values, active_weights, active_sum);
     if items.is_empty() {
         return deltas;
     }
@@ -1092,14 +1092,7 @@ fn apply_dca(
     frequency: DcaFrequency,
 ) -> (Account, DayTradePlan) {
     let sim_offset = ctx.sim_day_offset();
-    if sim_offset == 0 {
-        return (account, plan);
-    }
-    let triggered = match frequency {
-        DcaFrequency::Biweekly => sim_offset.is_multiple_of(10),
-        _ => should_trigger_dca(frequency, ctx.day_index, ctx.dates),
-    };
-    if !triggered {
+    if !should_trigger_dca_with_offset(frequency, ctx.day_index, sim_offset, ctx.dates) {
         return (account, plan);
     }
 
@@ -1128,13 +1121,7 @@ fn apply_dca(
             .iter()
             .enumerate()
             .map(|(i, h)| {
-                let base_val = match &h.position {
-                    Position::Leaf { ticker, shares } => {
-                        ctx.valuation_price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
-                    }
-                    Position::SubAccount(sub) => ctx.portfolio_value(sub),
-                };
-                (base_val + existing_deltas.get(i).copied().unwrap_or(0.0)).max(0.0)
+                (ctx.holding_value(h) + existing_deltas.get(i).copied().unwrap_or(0.0)).max(0.0)
             })
             .collect();
         let active_weights: Vec<f64> = account
@@ -1170,13 +1157,8 @@ fn worst_slice_drift(
     let mut worst_label = portfolio.name.clone();
 
     for (i, holding) in portfolio.holdings.iter().enumerate() {
-        let raw_val = match &holding.position {
-            Position::Leaf { ticker, shares } => {
-                ctx.valuation_price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
-            }
-            Position::SubAccount(sub) => ctx.portfolio_value(sub),
-        };
-        let child_val = (raw_val + pending_deltas.get(i).copied().unwrap_or(0.0)).max(0.0);
+        let child_val =
+            (ctx.holding_value(holding) + pending_deltas.get(i).copied().unwrap_or(0.0)).max(0.0);
         let current_w = child_val / total_value;
         let drift = current_w - holding.active_target_weight;
         let abs_d = drift.abs();
@@ -1405,6 +1387,40 @@ fn assign_residual_cash(portfolio: &mut Account, gross_active: f64) -> bool {
     changed
 }
 
+fn collect_eligible_vol_returns(
+    account: &Account,
+    ctx: &MarketContext<'_>,
+    vol_lookback_days: usize,
+    min_eligible: usize,
+) -> Option<(Vec<usize>, Vec<Vec<f64>>)> {
+    let eligible_indices: Vec<usize> = account
+        .holdings
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.base_target_weight > 0.0)
+        .map(|(i, _)| i)
+        .collect();
+    if eligible_indices.len() < min_eligible {
+        return None;
+    }
+
+    let win = eligible_indices
+        .iter()
+        .map(|&idx| holding_available_returns(&account.holdings[idx], ctx, vol_lookback_days))
+        .min()
+        .unwrap_or(0);
+    if win < MIN_VOL_LOOKBACK_DAYS {
+        return None;
+    }
+
+    let mut return_rows = Vec::with_capacity(eligible_indices.len());
+    for &idx in &eligible_indices {
+        let row = holding_daily_returns(&account.holdings[idx], ctx, win)?;
+        return_rows.push(row);
+    }
+    Some((eligible_indices, return_rows))
+}
+
 /// Inverse-volatility risk parity: reweights direct holdings inversely to trailing realized
 /// volatility (`1 / σ_i`) while preserving any active `exposure_scale` multiplier.
 fn apply_risk_parity(
@@ -1424,33 +1440,11 @@ fn apply_risk_parity(
         return (account, plan);
     }
 
-    let eligible_indices: Vec<usize> = account
-        .holdings
-        .iter()
-        .enumerate()
-        .filter(|(_, h)| h.base_target_weight > 0.0)
-        .map(|(i, _)| i)
-        .collect();
-    if eligible_indices.len() < 2 {
+    let Some((eligible_indices, return_rows)) =
+        collect_eligible_vol_returns(&account, ctx, vol_lookback_days, 2)
+    else {
         return (account, plan);
-    }
-
-    let win = eligible_indices
-        .iter()
-        .map(|&idx| holding_available_returns(&account.holdings[idx], ctx, vol_lookback_days))
-        .min()
-        .unwrap_or(0);
-    if win < MIN_VOL_LOOKBACK_DAYS {
-        return (account, plan);
-    }
-
-    let mut return_rows = Vec::with_capacity(eligible_indices.len());
-    for &idx in &eligible_indices {
-        let Some(row) = holding_daily_returns(&account.holdings[idx], ctx, win) else {
-            return (account, plan);
-        };
-        return_rows.push(row);
-    }
+    };
     let slices: Vec<&[f64]> = return_rows.iter().map(Vec::as_slice).collect();
     let vols = compute_annualized_vols(&slices);
 
@@ -1512,36 +1506,17 @@ fn apply_volatility_targeting(
         return (account, plan);
     }
 
-    let eligible_indices: Vec<usize> = account
-        .holdings
-        .iter()
-        .enumerate()
-        .filter(|(_, h)| h.base_target_weight > 0.0)
-        .map(|(i, _)| i)
-        .collect();
-    if eligible_indices.is_empty() {
+    let Some((eligible_indices, return_rows)) =
+        collect_eligible_vol_returns(&account, ctx, vol_lookback_days, 1)
+    else {
         return (account, plan);
-    }
+    };
 
-    let win = eligible_indices
-        .iter()
-        .map(|&idx| holding_available_returns(&account.holdings[idx], ctx, vol_lookback_days))
-        .min()
-        .unwrap_or(0);
-    if win < MIN_VOL_LOOKBACK_DAYS {
-        return (account, plan);
-    }
-
-    let mut return_rows = Vec::with_capacity(eligible_indices.len());
     let mut unscaled = Vec::with_capacity(eligible_indices.len());
     let mut breadth_sum = 0.0;
 
     for &idx in &eligible_indices {
         let holding = &account.holdings[idx];
-        let Some(row) = holding_daily_returns(holding, ctx, win) else {
-            return (account, plan);
-        };
-        return_rows.push(row);
         let sig = match &holding.position {
             Position::Leaf { .. } => holding.exposure_scale.clamp(0.0, 1.0),
             Position::SubAccount(sub) => {
@@ -1636,13 +1611,8 @@ fn account_deviates_from_targets(
     let deployed_sum: f64 = pending_deltas.iter().sum();
 
     for (i, holding) in account.holdings.iter().enumerate() {
-        let raw_val = match &holding.position {
-            Position::Leaf { ticker, shares } => {
-                ctx.valuation_price_at(ticker, ctx.day_index).unwrap_or(0.0) * shares
-            }
-            Position::SubAccount(sub) => ctx.portfolio_value(sub),
-        };
-        let current_val = (raw_val + pending_deltas.get(i).copied().unwrap_or(0.0)).max(0.0);
+        let current_val =
+            (ctx.holding_value(holding) + pending_deltas.get(i).copied().unwrap_or(0.0)).max(0.0);
         let target_val = total_value * holding.active_target_weight;
         if (current_val - target_val).abs() > REPORTABLE_DOLLAR_EPSILON {
             return true;
@@ -1826,28 +1796,35 @@ fn should_check_trend(
     sim_offset: usize,
     dates: &[String],
 ) -> bool {
+    let check_freq = match freq {
+        TrendRebalanceFreq::Daily => LeverageCheckFreq::Daily,
+        TrendRebalanceFreq::Weekly => LeverageCheckFreq::Weekly,
+        TrendRebalanceFreq::Monthly => LeverageCheckFreq::Monthly,
+    };
+    should_check_leverage(check_freq, day_index, sim_offset, dates)
+}
+
+fn should_trigger_dca_with_offset(
+    freq: DcaFrequency,
+    day_index: usize,
+    sim_offset: usize,
+    dates: &[String],
+) -> bool {
     if sim_offset == 0 {
-        return true;
+        return false;
     }
     match freq {
-        TrendRebalanceFreq::Daily => true,
-        TrendRebalanceFreq::Weekly => date_changed_week(dates, day_index),
-        TrendRebalanceFreq::Monthly => date_changed_month(dates, day_index),
+        DcaFrequency::Weekly => date_changed_week(dates, day_index),
+        DcaFrequency::Biweekly => sim_offset.is_multiple_of(10),
+        DcaFrequency::Monthly => date_changed_month(dates, day_index),
+        DcaFrequency::Quarterly => date_changed_quarter(dates, day_index),
     }
 }
 
 /// Returns true when a scheduled DCA cashflow should execute on `day_index`.
 #[must_use]
 pub fn should_trigger_dca(freq: DcaFrequency, day_index: usize, dates: &[String]) -> bool {
-    if day_index == 0 {
-        return false;
-    }
-    match freq {
-        DcaFrequency::Weekly => date_changed_week(dates, day_index),
-        DcaFrequency::Biweekly => day_index.is_multiple_of(10),
-        DcaFrequency::Monthly => date_changed_month(dates, day_index),
-        DcaFrequency::Quarterly => date_changed_quarter(dates, day_index),
-    }
+    should_trigger_dca_with_offset(freq, day_index, day_index, dates)
 }
 
 fn parse_pair(dates: &[String], day_index: usize) -> Option<(NaiveDate, NaiveDate)> {
@@ -1898,16 +1875,7 @@ pub fn apply_strategies_recursive(
     let mut revived_triggers: Vec<RebalanceTrigger> = Vec::new();
     for holding in &mut account.holdings {
         if let Position::SubAccount(sub) = &mut holding.position {
-            let owned_sub = mem::replace(
-                sub.as_mut(),
-                Account {
-                    name: String::new(),
-                    cash: 0.0,
-                    cash_target_weight: 0.0,
-                    strategies: Vec::new(),
-                    holdings: Vec::new(),
-                },
-            );
+            let owned_sub = mem::take(sub.as_mut());
             let (child_account, child_plan) = apply_strategies_recursive(owned_sub, ctx);
             **sub = child_account;
 
@@ -1978,24 +1946,7 @@ pub fn apply_strategies_recursive(
 mod tests {
     use super::*;
     use crate::portfolio::{AllocationTarget, Portfolio, PortfolioSlice, TradeSide};
-
-    fn ticker_slice(symbol: &str, weight: f64) -> PortfolioSlice {
-        PortfolioSlice {
-            target: AllocationTarget::Ticker {
-                symbol: symbol.to_string(),
-            },
-            weight,
-        }
-    }
-
-    fn sub_slice(portfolio: Portfolio, weight: f64) -> PortfolioSlice {
-        PortfolioSlice {
-            target: AllocationTarget::Portfolio {
-                portfolio: Box::new(portfolio),
-            },
-            weight,
-        }
-    }
+    use crate::test_support::{sub_slice, ticker_slice};
 
     fn day_prices(
         prices_by_ticker: &BTreeMap<String, &[f64]>,
@@ -2105,7 +2056,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
         let (out_a, plan_a) = trend.apply(live.clone(), DayTradePlan::default(), &ctx);
         let (out_b, plan_b) = trend.apply(live.clone(), DayTradePlan::default(), &ctx);
@@ -2159,7 +2109,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
 
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
@@ -2214,7 +2163,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
         let (_acct_same, plan_same) = apply_strategies_recursive(live.clone(), &ctx_same);
         assert_eq!(plan_same.cash_flow(), 0.0);
@@ -2225,7 +2173,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
         let (acct_new, plan_new) = apply_strategies_recursive(live.clone(), &ctx_new);
         assert!((plan_new.cash_flow() - 1_000.0).abs() < 1e-9);
@@ -2276,7 +2223,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
 
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
@@ -2335,7 +2281,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
 
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
@@ -2412,7 +2357,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
         let p1 = day_prices(&map, 1);
         let (planned1, plan1) = apply_strategies_recursive(live.clone(), &ctx1);
@@ -2427,7 +2371,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
         let p2 = day_prices(&map, 2);
         let (planned2, plan2) = apply_strategies_recursive(after1.clone(), &ctx2);
@@ -2487,7 +2430,6 @@ mod tests {
                 sim_start_index: 0,
                 prices_by_ticker: &map,
                 valuation_prices_by_ticker: &map,
-                risk_free_rate_pct: 4.36,
             };
             let p = day_prices(&map, day_index);
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
@@ -2606,7 +2548,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.0,
         };
 
         let (out_a, plan_a) = apply_strategies_recursive(live.clone(), &ctx);
@@ -2667,7 +2608,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 5.0,
         };
 
         let (planned, plan) = apply_strategies_recursive(live, &ctx);
@@ -2718,7 +2658,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &wild_map,
             valuation_prices_by_ticker: &wild_map,
-            risk_free_rate_pct: 4.0,
         };
         let (pass1, _) = apply_strategies_recursive(wlive, &wctx);
         let w1 = pass1.holdings[0].active_target_weight;
@@ -2799,7 +2738,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.0,
         };
 
         let (out_breadth, _) = apply_strategies_recursive(
@@ -2900,7 +2838,6 @@ mod tests {
                 sim_start_index: 0,
                 prices_by_ticker: &map,
                 valuation_prices_by_ticker: &map,
-                risk_free_rate_pct: 4.0,
             };
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
 
@@ -3065,7 +3002,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.0,
         };
 
         let out_canonical = apply_strategies_recursive(
@@ -3103,7 +3039,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
 
         let run_case = |amount: f64| {
@@ -3210,7 +3145,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
 
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
@@ -3270,7 +3204,6 @@ mod tests {
             sim_start_index: 0,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.36,
         };
 
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
@@ -3426,7 +3359,6 @@ mod tests {
                 dates: &dates,
                 prices_by_ticker: &map,
                 valuation_prices_by_ticker: &map,
-                risk_free_rate_pct: 4.0,
             };
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
             let dp = day_prices(&map, day_idx);
@@ -3465,7 +3397,6 @@ mod tests {
                 dates: &dates,
                 prices_by_ticker: &map,
                 valuation_prices_by_ticker: &map,
-                risk_free_rate_pct: 4.0,
             };
             let (planned, plan) = apply_strategies_recursive(live, &ctx);
             let dp = day_prices(&map, day_idx);
@@ -3568,7 +3499,6 @@ mod tests {
             dates: &dates,
             prices_by_ticker: &map,
             valuation_prices_by_ticker: &map,
-            risk_free_rate_pct: 4.0,
         };
         let (planned, plan) = apply_strategies_recursive(live, &ctx);
         let dp = day_prices(&map, 19);

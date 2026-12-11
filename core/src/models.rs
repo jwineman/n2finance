@@ -1,7 +1,8 @@
 //! Shared request, response, and market-data DTOs serialized across the
 //! Cloudflare Worker and React frontend.
 
-use crate::backtest::{RISK_FREE_RATE_TICKER, required_benchmark_tickers};
+use crate::backtest::RISK_FREE_RATE_TICKER;
+use crate::benchmarks::all_benchmark_tickers;
 use crate::portfolio::{Portfolio, RebalanceTrigger, Trade};
 use crate::tax::{DailyRealizedGains, TaxDragSummary, TaxLotRealization};
 use serde::{Deserialize, Serialize};
@@ -73,7 +74,7 @@ impl BacktestRequest {
             }
         }
         if self.include_benchmarks {
-            for bench in required_benchmark_tickers() {
+            for bench in all_benchmark_tickers() {
                 if seen.insert(bench.to_string()) {
                     tickers.push(bench.to_string());
                 }
@@ -256,18 +257,6 @@ pub struct BacktestResponse {
     pub benchmark_series: Vec<BenchmarkPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dca_summary: Option<DcaSummary>,
-}
-
-/// Standalone full-history market benchmarks response served by `GET /api/benchmarks`.
-#[derive(Debug, Clone, Serialize)]
-pub struct BenchmarksResponse {
-    pub start_date: String,
-    pub end_date: String,
-    pub initial_capital: f64,
-    pub risk_free_rate: RiskFreeRate,
-    pub risk_free_rate_pct: f64,
-    pub benchmarks: Vec<BenchmarkResult>,
-    pub series: Vec<BenchmarkPoint>,
 }
 
 /// Stored metadata for a ticker's daily bar series in [`crate::market_data::DataStore`].
