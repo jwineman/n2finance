@@ -46,6 +46,24 @@ export const SERIES_COLORS: Record<string, string> = {
   BETA: '#f87171',
 };
 
+const CUSTOM_BENCHMARK_FALLBACK_COLORS: readonly string[] = [
+  '#94a3b8', // Neutral Slate
+  '#38bdf8', // Glacier Sky
+  '#fbbf24', // Warm Amber
+  '#c084fc', // Soft Amethyst
+  '#2dd4bf', // Cool Teal
+  '#f87171', // Soft Coral
+];
+
+/** Returns a deterministic, high-contrast color for any benchmark ticker (known or custom). */
+export function benchmarkSeriesColor(ticker: string, customIndex = 0): string {
+  const fixed = SERIES_COLORS[ticker.trim().toUpperCase()];
+  if (fixed) return fixed;
+  return CUSTOM_BENCHMARK_FALLBACK_COLORS[
+    Math.max(0, customIndex) % CUSTOM_BENCHMARK_FALLBACK_COLORS.length
+  ];
+}
+
 const RESERVED_BENCHMARK_HEXES = new Set(
   Object.values(BENCHMARK_SERIES_COLORS).map((hex) => hex.toLowerCase())
 );

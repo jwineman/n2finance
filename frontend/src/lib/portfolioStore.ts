@@ -38,17 +38,60 @@ export const BACKTESTS_STORAGE_KEY = 'portfolio-backtester:saved-backtests:v1';
 export const MAX_SAVED_PORTFOLIOS = 12;
 export const MAX_SAVED_BACKTESTS = 12;
 export const PORTFOLIO_SERIES_COLORS = CUSTOM_PORTFOLIO_PALETTE;
+export const DEFAULT_BACKTEST_BENCHMARK = 'VT';
 
 /** A distinct immutable backtest run pairing a `Portfolio` value with optional overlay strategies. */
 export interface Backtest {
   portfolio: Portfolio;
   /** User-added strategies executed on top of the portfolio's native strategies (e.g. DCA, Drift Rebalance). */
   overlay_strategies: Strategy[];
+  /** Benchmark ticker compared against this backtest (defaults to `'VT'`). */
+  benchmark_ticker?: string;
   initial_capital: number;
   risk_free_rate: RiskFreeRate;
   align_to_benchmarks: boolean;
   start_date: string | null;
   end_date: string | null;
+}
+
+export function resolveBacktestBenchmarkTicker(
+  backtest: Pick<Backtest, 'benchmark_ticker'>
+): string {
+  const clean = backtest.benchmark_ticker?.trim().toUpperCase() ?? '';
+  return clean || DEFAULT_BACKTEST_BENCHMARK;
+}
+
+/**
+ * Collects unique normalized benchmark tickers across the given backtests (preserving first-seen order).
+ * Falls back to deduplicated `fallbackTickers` (default `['VT']`) when no backtests are provided.
+ */
+export function collectUniqueBenchmarkTickers(
+  backtests: readonly Pick<Backtest, 'benchmark_ticker'>[],
+  fallbackTickers: readonly string[] = [DEFAULT_BACKTEST_BENCHMARK]
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushUnique = (raw: string) => {
+    const clean = raw.trim().toUpperCase();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  if (backtests.length > 0) {
+    for (const bt of backtests) {
+      pushUnique(resolveBacktestBenchmarkTicker(bt));
+    }
+  } else {
+    for (const ticker of fallbackTickers) {
+      pushUnique(ticker);
+    }
+  }
+
+  if (out.length === 0) {
+    out.push(DEFAULT_BACKTEST_BENCHMARK);
+  }
+  return out;
 }
 
 export interface BacktestSnapshot {
@@ -498,6 +541,9 @@ export function upsertBacktest(
     ...input,
     portfolio: normalizePortfolio(input.portfolio),
     overlay_strategies: dedupeStrategyValues(input.overlay_strategies),
+    ...(input.benchmark_ticker !== undefined
+      ? { benchmark_ticker: resolveBacktestBenchmarkTicker(input) }
+      : {}),
   };
   const targetKey = backtestKey(normalized);
   const existingIdx = existing.findIndex((item) => backtestKey(item) === targetKey);
@@ -629,6 +675,99 @@ export function buildBenchmarksResponseFromSingleBacktest(
           ? { benchmark_divs: { [cleanTicker]: pt.div_yield } }
           : {}),
       })),
+  };
+}
+
+/**
+ * Combines one or more single-ticker `BenchmarksResponse` objects into a unified `BenchmarksResponse`,
+ * deduplicating benchmark entries by ticker and unioning all trading dates chronologically.
+ */
+export function combineBenchmarksResponses(
+  responses: readonly BenchmarksResponse[]
+): BenchmarksResponse | null {
+  if (responses.length === 0) return null;
+  if (responses.length === 1) return responses[0];
+
+  const seenTickers = new Set<string>();
+  const mergedBenchmarks: BenchmarksResponse['benchmarks'] = [];
+  const pointsByDate = new Map<
+    string,
+    {
+      date: string;
+      benchmarks: Record<string, number>;
+      benchmark_dds: Record<string, number>;
+      benchmark_divs?: Record<string, number>;
+      rf_pct?: number;
+    }
+  >();
+
+  let minStart = '';
+  let maxEnd = '';
+
+  for (const resp of responses) {
+    const newTickers: string[] = [];
+    for (const bench of resp.benchmarks) {
+      const upper = bench.ticker.trim().toUpperCase();
+      if (seenTickers.has(upper)) continue;
+      seenTickers.add(upper);
+      newTickers.push(upper);
+      mergedBenchmarks.push({ ...bench, ticker: upper });
+    }
+    if (newTickers.length === 0) continue;
+
+    if (!minStart || (resp.start_date && resp.start_date < minStart)) {
+      minStart = resp.start_date;
+    }
+    if (!maxEnd || (resp.end_date && resp.end_date > maxEnd)) {
+      maxEnd = resp.end_date;
+    }
+
+    for (const pt of resp.series) {
+      let existing = pointsByDate.get(pt.date);
+      if (!existing) {
+        existing = {
+          date: pt.date,
+          benchmarks: {},
+          benchmark_dds: {},
+          ...(typeof pt.rf_pct === 'number' ? { rf_pct: pt.rf_pct } : {}),
+        };
+        pointsByDate.set(pt.date, existing);
+      } else if (existing.rf_pct === undefined && typeof pt.rf_pct === 'number') {
+        existing.rf_pct = pt.rf_pct;
+      }
+
+      for (const ticker of newTickers) {
+        const val = pt.benchmarks[ticker];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          existing.benchmarks[ticker] = val;
+        }
+        const dd = pt.benchmark_dds[ticker];
+        if (typeof dd === 'number' && Number.isFinite(dd)) {
+          existing.benchmark_dds[ticker] = dd;
+        }
+        const div = pt.benchmark_divs?.[ticker];
+        if (typeof div === 'number' && div > 0) {
+          existing.benchmark_divs ??= {};
+          existing.benchmark_divs[ticker] = div;
+        }
+      }
+    }
+  }
+
+  if (mergedBenchmarks.length === 0) return null;
+
+  const sortedSeries = Array.from(pointsByDate.values()).sort((a, b) =>
+    a.date < b.date ? -1 : a.date > b.date ? 1 : 0
+  );
+  const first = responses[0];
+  return {
+    start_date: sortedSeries[0]?.date ?? minStart,
+    end_date: sortedSeries[sortedSeries.length - 1]?.date ?? maxEnd,
+    initial_capital: first.initial_capital,
+    risk_free_rate_pct: first.risk_free_rate_pct,
+    risk_free_rate: first.risk_free_rate,
+    benchmarks: mergedBenchmarks,
+    series: sortedSeries,
   };
 }
 

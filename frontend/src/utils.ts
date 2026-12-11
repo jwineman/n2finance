@@ -1,4 +1,4 @@
-export { SERIES_COLORS } from './lib/seriesColors';
+export { benchmarkSeriesColor, SERIES_COLORS } from './lib/seriesColors';
 
 export const HOLDING_COLORS = [
   '#10b981', // emerald

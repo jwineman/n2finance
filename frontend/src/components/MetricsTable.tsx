@@ -1,7 +1,7 @@
 import { ArrowUpDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { CommonBacktestView, PerformanceMetrics } from '../types';
-import { formatCurrency, formatPct, formatRatio, SERIES_COLORS } from '../utils';
+import { benchmarkSeriesColor, formatCurrency, formatPct, formatRatio } from '../utils';
 
 interface MetricsTableProps {
   data: CommonBacktestView;
@@ -46,6 +46,7 @@ export function MetricsTable({
   const [sortAsc, setSortAsc] = useState(false);
 
   const baseRows: RowItem[] = useMemo(() => {
+    let customBenchIdx = 0;
     return data.entries
       .map((entry) => ({
         key: entry.ticker,
@@ -54,7 +55,7 @@ export function MetricsTable({
         color:
           entry.kind === 'backtest'
             ? entry.color
-            : (SERIES_COLORS[entry.ticker] ?? '#94a3b8'),
+            : benchmarkSeriesColor(entry.ticker, customBenchIdx++),
         isPortfolio: entry.kind === 'backtest',
         sameWindow: entry.same_window,
         windowLabel: !entry.same_window ? `${entry.start_date} → ${entry.end_date}` : undefined,

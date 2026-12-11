@@ -36,7 +36,7 @@ import {
   type RebalanceStrategyFilterOption,
 } from '../lib/rebalanceEvents';
 import type { CommonBacktestView, DcaSummary, RebalanceEvent } from '../types';
-import { formatCurrency, formatPct, SERIES_COLORS } from '../utils';
+import { benchmarkSeriesColor, formatCurrency, formatPct } from '../utils';
 
 export type DcaChartMode = 'dollar' | 'twr';
 
@@ -303,19 +303,18 @@ export function EquityChart({
     }
   };
 
-  const seriesMeta = useMemo(
-    () =>
-      data.entries.map((entry) => ({
-        key: entry.ticker,
-        label: entry.label,
-        color:
-          entry.kind === 'backtest'
-            ? entry.color
-            : (SERIES_COLORS[entry.ticker] ?? '#94a3b8'),
-        isCustomBacktest: entry.kind === 'backtest',
-      })),
-    [data]
-  );
+  const seriesMeta = useMemo(() => {
+    let customBenchIdx = 0;
+    return data.entries.map((entry) => ({
+      key: entry.ticker,
+      label: entry.label,
+      color:
+        entry.kind === 'backtest'
+          ? entry.color
+          : benchmarkSeriesColor(entry.ticker, customBenchIdx++),
+      isCustomBacktest: entry.kind === 'backtest',
+    }));
+  }, [data]);
 
   const sourceRebalanceDates = useMemo(
     () => data.activeRebalanceDates ?? [],

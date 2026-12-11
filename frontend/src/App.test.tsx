@@ -1730,4 +1730,83 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       ).toHaveAttribute('aria-pressed', 'true');
     });
   });
+
+  it('shows all unique benchmarks across enabled backtests without duplicates, syncs KPI boxes to each backtest benchmark, and hides benchmarks of disabled backtests', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      PORTFOLIOS_STORAGE_KEY,
+      JSON.stringify([
+        { name: 'Alpha Core', slices: [{ kind: 'ticker', symbol: 'VTI', weight: 100 }] },
+        { name: 'Beta Growth', slices: [{ kind: 'ticker', symbol: 'QQQ', weight: 100 }] },
+        { name: 'Gamma Income', slices: [{ kind: 'ticker', symbol: 'SCHD', weight: 100 }] },
+      ])
+    );
+
+    render(<App />);
+    const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
+
+    // 1. Run Alpha Core with benchmark VTI
+    await user.click(screen.getByRole('button', { name: /^create backtest$/i }));
+    const portfoliosGroup = screen.getByRole('group', { name: /saved portfolios/i });
+    const benchInput = screen.getByLabelText(/^benchmark ticker/i);
+    await user.click(within(portfoliosGroup).getByRole('button', { name: /^alpha core/i }));
+    await user.clear(benchInput);
+    await user.type(benchInput, 'VTI');
+    await user.click(screen.getByRole('button', { name: /^test$/i }));
+
+    await waitFor(() => {
+      expect(within(toggleGroup).getByRole('button', { name: 'Alpha Core' })).toBeInTheDocument();
+      expect(within(toggleGroup).getByRole('button', { name: 'VTI' })).toBeInTheDocument();
+    });
+
+    // 2. Run Beta Growth with benchmark SPY -> BOTH VTI and S&P 500 appear as options
+    await user.click(within(portfoliosGroup).getByRole('button', { name: /^beta growth/i }));
+    await user.clear(benchInput);
+    await user.type(benchInput, 'SPY');
+    await user.click(screen.getByRole('button', { name: /^test$/i }));
+
+    await waitFor(() => {
+      expect(within(toggleGroup).getByRole('button', { name: 'Beta Growth' })).toBeInTheDocument();
+      expect(within(toggleGroup).getByRole('button', { name: 'VTI' })).toBeInTheDocument();
+      expect(within(toggleGroup).getByRole('button', { name: 'S&P 500' })).toBeInTheDocument();
+    });
+
+    // Selecting Beta Growth compares KPI boxes vs SPY; selecting Alpha Core compares vs VTI
+    const growthSection = document.getElementById('growth-chart-section')!;
+    expect(within(growthSection).getAllByText(/^vs SPY /i)).toHaveLength(4);
+    const selector = within(growthSection).getByLabelText(/selected backtest/i);
+    const alphaOpt = within(selector).getByRole('option', {
+      name: 'Alpha Core',
+    }) as HTMLOptionElement;
+    await user.selectOptions(selector, alphaOpt.value);
+    expect(within(growthSection).getAllByText(/^vs VTI /i)).toHaveLength(4);
+
+    // 3. Run Gamma Income with benchmark VTI (same as Alpha Core) -> VTI still appears ONLY ONCE
+    await user.click(within(portfoliosGroup).getByRole('button', { name: /^gamma income/i }));
+    await user.clear(benchInput);
+    await user.type(benchInput, 'VTI');
+    await user.click(screen.getByRole('button', { name: /^test$/i }));
+
+    await waitFor(() => {
+      expect(within(toggleGroup).getByRole('button', { name: 'Gamma Income' })).toBeInTheDocument();
+    });
+    expect(within(toggleGroup).getAllByRole('button', { name: 'VTI' })).toHaveLength(1);
+    expect(within(toggleGroup).getAllByRole('button', { name: 'S&P 500' })).toHaveLength(1);
+    expect(within(selector).getAllByRole('option', { name: 'VTI' })).toHaveLength(1);
+    expect(within(selector).getAllByRole('option', { name: 'S&P 500' })).toHaveLength(1);
+
+    // 4. Disabling Beta Growth hides S&P 500 from benchmark options; re-enabling restores it
+    await user.click(within(toggleGroup).getByRole('button', { name: 'Beta Growth' }));
+    await waitFor(() => {
+      expect(
+        within(toggleGroup).queryByRole('button', { name: 'S&P 500' })
+      ).not.toBeInTheDocument();
+    });
+    expect(within(toggleGroup).getAllByRole('button', { name: 'VTI' })).toHaveLength(1);
+
+    await user.click(within(toggleGroup).getByRole('button', { name: 'Beta Growth' }));
+    await waitFor(() => {
+      expect(within(toggleGroup).getByRole('button', { name: 'S&P 500' })).toBeInTheDocument();
+    });
+  });
 });

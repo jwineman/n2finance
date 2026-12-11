@@ -89,6 +89,8 @@ export interface UrlPortfolio {
   portfolio?: Portfolio;
   /** Explicit user-added overlay strategies when encoded from a Backtest object. */
   overlay_strategies?: Strategy[];
+  /** Benchmark ticker associated with this backtest (defaults to `'VT'` when omitted). */
+  benchmark_ticker?: string;
 }
 
 interface CompactCustomPortfolioPayload {
@@ -104,6 +106,8 @@ interface CompactCustomPortfolioPayload {
   /** Native built-in portfolio strategies for flat portfolios (compact v1 format). */
   ns?: Strategy[];
   o?: Strategy[];
+  /** Benchmark ticker for this backtest when different from `'VT'`. */
+  bm?: string;
 }
 
 interface CompressedShareEnvelope {
@@ -125,8 +129,10 @@ export type SelectedUrlSeries =
 export interface ChartUrlState {
   hasSeriesParam: boolean;
   hidden: Record<string, boolean>;
-  /** Single active benchmark ticker on the chart (defaults to `'VT'` when no URL series param is given, or `null` when omitted). */
+  /** First active benchmark ticker on the chart (defaults to `'VT'` when no URL series param is given, or `null` when omitted). */
   benchmarkTicker: string | null;
+  /** All deduplicated active benchmark tickers parsed from the URL (defaults to `['VT']` when no URL series param is given). */
+  benchmarkTickers: string[];
   portfolios: UrlPortfolio[];
   scale: ChartScale;
   showRebalances: boolean;
@@ -449,6 +455,10 @@ function buildCompactV1FromUrlPortfolio(
   if (portfolio.overlay_strategies && portfolio.overlay_strategies.length > 0) {
     payload.o = portfolio.overlay_strategies;
   }
+  const cleanBench = portfolio.benchmark_ticker?.trim().toUpperCase();
+  if (cleanBench && cleanBench !== DEFAULT_BENCHMARK_TICKER && isValidTickerSymbol(cleanBench)) {
+    payload.bm = cleanBench;
+  }
 
   return payload;
 }
@@ -459,6 +469,7 @@ function buildCompactV1FromBacktest(backtest: Backtest): CompactCustomPortfolioP
   const hasNested = portfolio.slices.some((s) => s.kind === 'portfolio');
   const overlayStrategies = backtest.overlay_strategies;
   const needsSpec = hasNested || nativeStrategies.length > 0;
+  const cleanBench = backtest.benchmark_ticker?.trim().toUpperCase();
 
   return buildCompactV1FromUrlPortfolio({
     name: portfolio.name,
@@ -471,6 +482,9 @@ function buildCompactV1FromBacktest(backtest: Backtest): CompactCustomPortfolioP
     end_date: backtest.end_date,
     ...(needsSpec ? { portfolio } : {}),
     ...(overlayStrategies.length > 0 ? { overlay_strategies: overlayStrategies } : {}),
+    ...(cleanBench && cleanBench !== DEFAULT_BENCHMARK_TICKER
+      ? { benchmark_ticker: cleanBench }
+      : {}),
   });
 }
 
@@ -612,6 +626,14 @@ function decodeCompactPayloadObject(
     };
   }
 
+  let benchmarkTicker: string | undefined;
+  if (typeof obj.bm === 'string') {
+    const cleanBm = obj.bm.trim().toUpperCase();
+    if (cleanBm && cleanBm !== 'PORTFOLIO' && TICKER_PATTERN.test(cleanBm)) {
+      benchmarkTicker = cleanBm;
+    }
+  }
+
   return {
     name,
     allocations,
@@ -623,6 +645,7 @@ function decodeCompactPayloadObject(
     end_date: endDate,
     ...(portfolioSpec ? { portfolio: portfolioSpec } : {}),
     ...(overlayStrategies !== undefined ? { overlay_strategies: overlayStrategies } : {}),
+    ...(benchmarkTicker ? { benchmark_ticker: benchmarkTicker } : {}),
   };
 }
 
@@ -767,6 +790,7 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
       ? { ...hiddenMapFromVisible(builtInVisible), portfolio: true }
       : { ...hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES), portfolio: true },
     benchmarkTicker: hasSeries ? (builtInVisible[0] ?? null) : DEFAULT_BENCHMARK_TICKER,
+    benchmarkTickers: hasSeries ? builtInVisible : [DEFAULT_BENCHMARK_TICKER],
     portfolios,
     scale,
     showRebalances,
@@ -836,7 +860,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
       }
 
       const upper = trimmed.toUpperCase();
-      if (upper !== 'PORTFOLIO') {
+      if (upper !== 'PORTFOLIO' && TICKER_PATTERN.test(upper) && !builtInVisible.includes(upper)) {
         builtInVisible.push(upper);
       }
     }
@@ -846,6 +870,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
         hasSeriesParam: true,
         hidden: { ...hiddenMapFromVisible(builtInVisible), portfolio: true },
         benchmarkTicker: builtInVisible[0] ?? null,
+        benchmarkTickers: builtInVisible,
         portfolios,
         scale,
         showRebalances,
@@ -860,6 +885,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
     hasSeriesParam: false,
     hidden: { ...hiddenMapFromVisible(DEFAULT_VISIBLE_SERIES), portfolio: true },
     benchmarkTicker: DEFAULT_BENCHMARK_TICKER,
+    benchmarkTickers: [DEFAULT_BENCHMARK_TICKER],
     portfolios: [],
     scale,
     showRebalances,
