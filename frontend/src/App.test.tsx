@@ -1025,7 +1025,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(await screen.findByRole('button', { name: /^test$/i })).toBeInTheDocument();
   });
 
-  it('prepopulates Slow & Steady, Risk Adjusted Growth, and Basic Trend Following into localStorage when there is no ?d in the URL', async () => {
+  it('prepopulates Slow & Steady, Risk Adjusted Growth, Basic Trend Following, and Blended 80/20 into localStorage when there is no ?d in the URL', async () => {
     window.history.replaceState(null, '', '/');
 
     render(<App />);
@@ -1048,6 +1048,11 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       expect(
         within(toggleGroup).getByRole('button', { name: 'Basic Trend Following' })
       ).toHaveAttribute('aria-pressed', 'true');
+      expect(
+        within(toggleGroup).getByRole('button', {
+          name: 'Blended 80/20 Risk Adj Growth / Basic Trend Foll',
+        })
+      ).toHaveAttribute('aria-pressed', 'true');
     });
 
     const storedPortfolios = JSON.parse(
@@ -1057,32 +1062,47 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       'Slow & Steady',
       'Risk Adjusted Growth',
       'Basic Trend Following',
+      'Blended 80/20 Risk Adj Growth / Basic Trend Foll',
     ]);
     const basicTrend = storedPortfolios[2];
     expect(basicTrend.slices).toEqual([
       { kind: 'ticker', symbol: 'VT', weight: 60 },
-      { kind: 'ticker', symbol: 'USFR', weight: 15 },
-      { kind: 'ticker', symbol: 'GLDM', weight: 15 },
+      { kind: 'ticker', symbol: 'GLDM', weight: 30 },
       { kind: 'ticker', symbol: 'IBIT', weight: 10 },
     ]);
-    expect(basicTrend.strategies).toHaveLength(4);
+    expect(basicTrend.strategies.map((s: { name: string }) => s.name)).toEqual([
+      'Trend 21/126d Weekly',
+      'Risk Parity 63d Weekly',
+    ]);
+
+    const blended = storedPortfolios[3];
+    expect(blended.slices).toHaveLength(2);
+    expect(blended.slices[0]).toMatchObject({ kind: 'portfolio', weight: 80 });
+    expect(blended.slices[0].portfolio.name).toBe('Risk Adjusted Growth');
+    expect(blended.slices[1]).toMatchObject({ kind: 'portfolio', weight: 20 });
+    expect(blended.slices[1].portfolio.name).toBe('Basic Trend Following');
+    expect(blended.strategies.map((s: { name: string }) => s.name)).toEqual(['Drift Band ±3%']);
 
     const storedStrategies = JSON.parse(
       window.localStorage.getItem(STRATEGIES_STORAGE_KEY) ?? '[]'
     );
     expect(storedStrategies.map((s: { name: string }) => s.name)).toEqual([
       'Drift Band ±3%',
-      'Risk Parity 63d Weekly',
       'Trend 21/126d Weekly',
-      'Vol Target 15% 63d Weekly Breadth',
-      'Max Leverage 2x (^IRX + 1.5%)',
+      'Risk Parity 63d Weekly',
       'DCA +$100 Weekly',
     ]);
 
     const storedBacktests = JSON.parse(
       window.localStorage.getItem(BACKTESTS_STORAGE_KEY) ?? '[]'
     );
-    expect(storedBacktests).toHaveLength(3);
+    expect(storedBacktests).toHaveLength(4);
+
+    // Synced URL selects the 4th backtest (index 3: Blended 80/20) by default
+    await waitFor(() => {
+      const synced = parseChartUrlState(window.location.search);
+      expect(synced.selectedSeries).toEqual({ kind: 'custom', index: 3 });
+    });
   });
 
   it('does not overwrite or evict saved localStorage portfolios and strategies when opening a crafted share URL', async () => {
