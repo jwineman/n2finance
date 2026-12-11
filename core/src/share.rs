@@ -254,21 +254,13 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             }
             _ => format!("Trend {fast_lookback_days}/{slow_lookback_days}"),
         },
-        Strategy::VolatilityTargeting {
-            target_vol_pct,
-            max_leverage,
-            ..
-        } => {
-            let vol = if (target_vol_pct - target_vol_pct.round()).abs() < 1e-6 {
+        Strategy::VolatilityTargeting { target_vol_pct, .. } => {
+            let vol = if (target_vol_pct - target_vol_pct.round()).abs() < WHOLE_NUMBER_EPSILON {
                 format!("{:.0}%", target_vol_pct.round())
             } else {
                 format!("{target_vol_pct:.1}%")
             };
-            if (*max_leverage - 1.0).abs() > 1e-6 {
-                format!("{vol} vol {max_leverage}x")
-            } else {
-                format!("{vol} vol")
-            }
+            format!("{vol} vol")
         }
         Strategy::Leverage { mode, .. } => match mode {
             LeverageMode::FixedRatio {

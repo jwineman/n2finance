@@ -246,12 +246,11 @@ fn positive_cash_earns_risk_free_while_margin_debt_pays_borrow_rate() {
 }
 
 #[test]
-fn vol_targeting_defaults_to_unlevered_and_unlocks_margin_with_max_leverage() {
+fn vol_targeting_stays_unlevered_alone_and_unlocks_margin_with_max_leverage() {
     // Very low-volatility asset (~2.5% annualized vol) over 40 trading days.
     // Target vol = 15% wants ~6x exposure:
-    // - Standalone unlevered VolatilityTargeting (max_leverage omitted -> defaults to 1.0) MUST cap at <= 100%.
+    // - Standalone VolatilityTargeting does one thing only (adjust vol target, unlevered <= 100%).
     // - Pairing it with Strategy::Leverage(MaxLeverage { max_leverage: 2.0 }) unlocks up to 200% gross exposure.
-    // - Legacy JSON with explicit "max_leverage": 2.0 (no Leverage strategy) still honors 200% for backwards compat.
     let dates = trading_dates("2024-01-02", 40);
     let mut prices = Vec::with_capacity(40);
     let mut p = 100.0;
@@ -264,18 +263,13 @@ fn vol_targeting_defaults_to_unlevered_and_unlocks_margin_with_max_leverage() {
     }
     let md = market_data_from(vec![("LOWV", bars_from_prices(&dates, &prices))]);
 
-    // Deserialize Vol Targeting WITHOUT max_leverage field to prove serde defaults to 1.0
-    let unlevered_vt: Strategy = serde_json::from_str(
-        r#"{
-            "kind": "volatility_targeting",
-            "name": "Vol Target 15% 10d Weekly",
-            "target_vol_pct": 15.0,
-            "vol_lookback_days": 10,
-            "scale_by_breadth": false,
-            "check_frequency": "weekly"
-        }"#,
-    )
-    .expect("vol targeting without max_leverage should deserialize with default 1.0");
+    let unlevered_vt = Strategy::VolatilityTargeting {
+        name: "Vol Target 15% 10d Weekly".to_string(),
+        target_vol_pct: 15.0,
+        vol_lookback_days: 10,
+        scale_by_breadth: false,
+        check_frequency: TrendRebalanceFreq::Weekly,
+    };
 
     let unlevered_resp = run_bt(
         Portfolio {
@@ -324,40 +318,6 @@ fn vol_targeting_defaults_to_unlevered_and_unlocks_margin_with_max_leverage() {
     assert!(
         (max_paired_exp - 200.0).abs() < 1.5,
         "VT + Max Leverage 2x should scale up to ~200% gross exposure, got {max_paired_exp}%"
-    );
-
-    // Legacy JSON with max_leverage: 2.0 and NO Leverage strategy still honors 2.0x
-    let legacy_vt: Strategy = serde_json::from_str(
-        r#"{
-            "kind": "volatility_targeting",
-            "name": "Legacy VT 2x",
-            "target_vol_pct": 15.0,
-            "vol_lookback_days": 10,
-            "max_leverage": 2.0,
-            "scale_by_breadth": false,
-            "check_frequency": "weekly"
-        }"#,
-    )
-    .expect("legacy vol targeting json");
-    let legacy_resp = run_bt(
-        Portfolio {
-            name: "Legacy VT".to_string(),
-            slices: vec![ticker_slice("LOWV", 100.0)],
-            strategies: vec![legacy_vt],
-        },
-        &md,
-        10_000.0,
-        RiskFreeRate::Fixed { rate_pct: 4.0 },
-    );
-    let max_legacy_exp = legacy_resp
-        .portfolio
-        .strategy_telemetry
-        .iter()
-        .map(|pt| pt.gross_exposure_pct)
-        .fold(0.0_f64, f64::max);
-    assert!(
-        (max_legacy_exp - 200.0).abs() < 1.5,
-        "legacy Vol Targeting max_leverage: 2.0 must remain backwards-compatible, got {max_legacy_exp}%"
     );
 }
 
@@ -456,7 +416,6 @@ fn portfolio_validation_guards_leverage_combinations() {
         name: "VT 15%".to_string(),
         target_vol_pct: 15.0,
         vol_lookback_days: 63,
-        max_leverage: 1.0,
         scale_by_breadth: true,
         check_frequency: TrendRebalanceFreq::Weekly,
     };

@@ -239,7 +239,6 @@ export function StrategyEditor({
         name: '',
         target_vol_pct: targetVol,
         vol_lookback_days: lookback,
-        max_leverage: 1,
         scale_by_breadth: scaleByBreadth,
         check_frequency: vtFrequency,
       };

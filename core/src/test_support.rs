@@ -178,7 +178,6 @@ pub fn trend_following(
 pub fn vol_targeting(
     target_vol_pct: f64,
     vol_lookback_days: usize,
-    max_leverage: f64,
     scale_by_breadth: bool,
     check_frequency: TrendRebalanceFreq,
 ) -> Strategy {
@@ -186,7 +185,6 @@ pub fn vol_targeting(
         name: format!("Vol Target {target_vol_pct}% {vol_lookback_days}d"),
         target_vol_pct,
         vol_lookback_days,
-        max_leverage,
         scale_by_breadth,
         check_frequency,
     }

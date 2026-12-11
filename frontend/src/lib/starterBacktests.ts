@@ -41,7 +41,6 @@ const VOL_TARGET_15_63_WEEKLY_BREADTH: Strategy = {
   name: 'Vol Target 15% 63d Weekly Breadth',
   target_vol_pct: 15,
   vol_lookback_days: 63,
-  max_leverage: 1,
   scale_by_breadth: true,
   check_frequency: 'weekly',
 };

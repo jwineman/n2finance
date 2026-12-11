@@ -69,7 +69,6 @@ export type Strategy =
       name: string;
       target_vol_pct: number;
       vol_lookback_days: number;
-      max_leverage?: number;
       scale_by_breadth: boolean;
       check_frequency: TrendRebalanceFreq;
     }

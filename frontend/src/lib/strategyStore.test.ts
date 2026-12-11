@@ -264,10 +264,9 @@ describe('strategyStore', () => {
     });
     const { items: all } = upsertStrategy(afterRp, {
       kind: 'volatility_targeting',
-      name: 'Vol Target 15% (2x)',
+      name: 'Vol Target 15%',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      max_leverage: 2,
       scale_by_breadth: true,
       check_frequency: 'weekly',
     });
@@ -283,10 +282,9 @@ describe('strategyStore', () => {
     });
     expect(loaded[1]).toEqual({
       kind: 'volatility_targeting',
-      name: 'Vol Target 15% 63d 2x Weekly Breadth',
+      name: 'Vol Target 15% 63d Weekly Breadth',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      max_leverage: 2,
       scale_by_breadth: true,
       check_frequency: 'weekly',
     });
@@ -345,7 +343,6 @@ describe('strategyStore', () => {
         name: '',
         target_vol_pct: 15,
         vol_lookback_days: 63,
-        max_leverage: 1,
         scale_by_breadth: true,
         check_frequency: 'weekly',
       })
@@ -447,7 +444,6 @@ describe('strategyStore', () => {
             name: 'Vol Target 15%',
             target_vol_pct: 15,
             vol_lookback_days: 63,
-            max_leverage: 2,
             scale_by_breadth: true,
             check_frequency: 'weekly',
           },
@@ -457,10 +453,9 @@ describe('strategyStore', () => {
           id: 'strat-4',
           spec: {
             kind: 'volatility_targeting',
-            name: 'Vol Target 15% (2x)',
+            name: 'Vol Target 15% Custom',
             target_vol_pct: 15,
             vol_lookback_days: 63,
-            max_leverage: 2,
             scale_by_breadth: true,
             check_frequency: 'weekly',
           },
@@ -474,7 +469,7 @@ describe('strategyStore', () => {
     expect(migrated.strategies).toHaveLength(2);
     expect(migrated.strategies.map((s) => s.name)).toEqual([
       'Drift Band ±3%',
-      'Vol Target 15% 63d 2x Weekly Breadth',
+      'Vol Target 15% 63d Weekly Breadth',
     ]);
     expect(migrated.legacyById.get('strat-2')).toEqual(migrated.strategies[0]);
 
@@ -516,10 +511,9 @@ describe('strategyStore', () => {
     };
     const vt = {
       kind: 'volatility_targeting' as const,
-      name: 'Vol Target 15% (2x)',
+      name: 'Vol Target 15%',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      max_leverage: 2,
       scale_by_breadth: true,
       check_frequency: 'weekly' as const,
     };
@@ -550,7 +544,7 @@ describe('strategyStore', () => {
     );
     expect(formatPortfolioDisplayName('Kai Wealth', [])).toBe('Kai Wealth');
     expect(formatPortfolioDisplayName('Prometheus', [vt, trend, rp])).toBe(
-      'Prometheus RP 63d Trend 21/126 15% vol 2x'
+      'Prometheus RP 63d Trend 21/126 15% vol'
     );
     expect(formatPortfolioDisplayName('Retirement', [quarterlyRebal, withdrawMonthly])).toBe(
       'Retirement -$500/mo quarterly rebalance'
