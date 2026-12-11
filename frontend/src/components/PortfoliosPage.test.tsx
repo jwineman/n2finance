@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Portfolio } from '../lib/portfolioStore';
-import { portfolioKey } from '../lib/strategyStore';
+import { portfolioKey, type Strategy } from '../lib/strategyStore';
 import { PortfoliosPage } from './PortfoliosPage';
 
 function makePortfolio(overrides: Partial<Portfolio> = {}): Portfolio {
