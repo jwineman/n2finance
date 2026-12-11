@@ -11,7 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { CommonBacktestView } from '../types';
-import { formatPct, SERIES_COLORS } from '../utils';
+import { benchmarkSeriesColor, formatPct } from '../utils';
 
 interface DrawdownChartProps {
   data: CommonBacktestView;
@@ -184,25 +184,28 @@ export function DrawdownChart({
                 )}
               />
 
-              {data.entries.map((entry) =>
-                hidden[entry.ticker] ? null : (
-                  <Line
-                    key={entry.ticker}
-                    type="monotone"
-                    dataKey={entry.ticker}
-                    name={entry.label}
-                    stroke={
-                      entry.kind === 'backtest'
-                        ? entry.color
-                        : (SERIES_COLORS[entry.ticker] ?? '#94a3b8')
-                    }
-                    strokeWidth={entry.kind === 'backtest' ? 2.2 : 1.5}
-                    strokeOpacity={0.9}
-                    dot={false}
-                    isAnimationActive={false}
-                  />
-                )
-              )}
+              {(() => {
+                let customBenchIdx = 0;
+                return data.entries.map((entry) => {
+                  const color =
+                    entry.kind === 'backtest'
+                      ? entry.color
+                      : benchmarkSeriesColor(entry.ticker, customBenchIdx++);
+                  return hidden[entry.ticker] ? null : (
+                    <Line
+                      key={entry.ticker}
+                      type="monotone"
+                      dataKey={entry.ticker}
+                      name={entry.label}
+                      stroke={color}
+                      strokeWidth={entry.kind === 'backtest' ? 2.2 : 1.5}
+                      strokeOpacity={0.9}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                  );
+                });
+              })()}
             </LineChart>
           </ResponsiveContainer>
         </div>

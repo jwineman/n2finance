@@ -15,6 +15,8 @@ import {
   buildBaseViewFromBenchmarks,
   buildBenchmarksResponseFromSingleBacktest,
   buildEmptyBaseView,
+  collectUniqueBenchmarkTickers,
+  combineBenchmarksResponses,
   dedupePortfolios,
   loadPortfolios,
   mergeBacktestsIntoView,
@@ -835,5 +837,63 @@ describe('portfolioStore persistence', () => {
     expect(soloView.start_date).toBe('2024-01-02');
     expect(soloView.end_date).toBe('2024-01-04');
     expect(soloView.series).toHaveLength(3);
+  });
+
+  it('collects deduplicated benchmark tickers across enabled backtests and combines multiple benchmark responses', () => {
+    const btA = makeBacktest({
+      portfolio: makePortfolio('Mix A', [['VTI', 100]]),
+      benchmark_ticker: 'VT',
+    });
+    const btB = makeBacktest({
+      portfolio: makePortfolio('Mix B', [['QQQ', 100]]),
+      benchmark_ticker: 'spy',
+    });
+    const btC = makeBacktest({
+      portfolio: makePortfolio('Mix C', [['BND', 100]]),
+      benchmark_ticker: 'VT',
+    });
+
+    expect(collectUniqueBenchmarkTickers([btA, btB, btC])).toEqual(['VT', 'SPY']);
+    expect(collectUniqueBenchmarkTickers([btA, btC])).toEqual(['VT']);
+    expect(collectUniqueBenchmarkTickers([], ['QQQ', 'VT', 'QQQ'])).toEqual(['QQQ', 'VT']);
+
+    const vtResp = buildBenchmarksResponseFromSingleBacktest(
+      'VT',
+      makeBacktestResponse({
+        start_date: '2024-01-02',
+        end_date: '2024-01-04',
+        series: [
+          { date: '2024-01-02', value: 10000, dd: 0 },
+          { date: '2024-01-03', value: 10100, dd: 0 },
+          { date: '2024-01-04', value: 10200, dd: 0 },
+        ],
+      })
+    );
+    const spyResp = buildBenchmarksResponseFromSingleBacktest(
+      'SPY',
+      makeBacktestResponse({
+        start_date: '2024-01-03',
+        end_date: '2024-01-05',
+        series: [
+          { date: '2024-01-03', value: 10000, dd: 0 },
+          { date: '2024-01-04', value: 10300, dd: 0 },
+          { date: '2024-01-05', value: 10400, dd: 0 },
+        ],
+      })
+    );
+
+    // Passing VT twice + SPY once deduplicates VT and merges all trading dates chronologically
+    const combined = combineBenchmarksResponses([vtResp, spyResp, vtResp])!;
+    expect(combined.benchmarks.map((b) => b.ticker)).toEqual(['VT', 'SPY']);
+    expect(combined.start_date).toBe('2024-01-02');
+    expect(combined.end_date).toBe('2024-01-05');
+    expect(combined.series.map((p) => p.date)).toEqual([
+      '2024-01-02',
+      '2024-01-03',
+      '2024-01-04',
+      '2024-01-05',
+    ]);
+    expect(combined.series[1].benchmarks).toEqual({ VT: 10100, SPY: 10000 });
+    expect(combined.series[3].benchmarks).toEqual({ SPY: 10400 });
   });
 });

@@ -678,7 +678,26 @@ describe('buildChartSearchParams', () => {
     const noBenchParams = buildChartSearchParams([], {}, 'linear', true, undefined, [customOnlyBt]);
     const parsedNoBench = parseChartUrlState(`?${noBenchParams.toString()}`);
     expect(parsedNoBench.benchmarkTicker).toBeNull();
+    expect(parsedNoBench.benchmarkTickers).toEqual([]);
     expect(parsedNoBench.portfolios).toHaveLength(1);
+
+    // Round-trips multiple active benchmarks and per-backtest benchmark_ticker cleanly
+    const spyBenchBt: Backtest = {
+      ...customOnlyBt,
+      benchmark_ticker: 'SPY',
+    };
+    const multiBenchParams = buildChartSearchParams(
+      ['VT', 'SPY'],
+      { VT: false, SPY: false },
+      'linear',
+      true,
+      undefined,
+      [customOnlyBt, spyBenchBt]
+    );
+    const parsedMulti = parseChartUrlState(`?${multiBenchParams.toString()}`);
+    expect(parsedMulti.benchmarkTickers).toEqual(['VT', 'SPY']);
+    expect(parsedMulti.portfolios[0].benchmark_ticker).toBeUndefined();
+    expect(parsedMulti.portfolios[1].benchmark_ticker).toBe('SPY');
   });
 });
 

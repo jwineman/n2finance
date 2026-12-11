@@ -50,7 +50,10 @@ import {
   backtestKey,
   buildBaseViewFromBenchmarks,
   buildEmptyBaseView,
+  collectUniqueBenchmarkTickers,
+  combineBenchmarksResponses,
   mergeBacktestsIntoView,
+  resolveBacktestBenchmarkTicker,
   type Portfolio,
 } from './lib/portfolioStore';
 import {
@@ -64,13 +67,14 @@ import {
 import { formatBacktestLabel, portfolioKey, strategyKey } from './lib/strategyStore';
 import type {
   BenchmarkResult,
+  BenchmarksResponse,
   CommonBacktestView,
   PortfolioResult,
   RebalanceEvent,
   SeriesEntry,
   Strategy,
 } from './types';
-import { SERIES_COLORS } from './utils';
+import { benchmarkSeriesColor } from './utils';
 
 export { DEFAULT_RISK_FREE_RATE_PCT };
 
@@ -78,7 +82,8 @@ export default function App() {
   const {
     initialStore,
     benchmarkTicker,
-    benchmarkData,
+    fallbackBenchmarkTickers,
+    benchmarkCacheByTicker,
     portfolios,
     pickerPortfolios,
     backtests,
@@ -151,7 +156,29 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const allSeriesKeys = useMemo(() => [benchmarkTicker], [benchmarkTicker]);
+  const enabledBacktests = useMemo(
+    () => backtests.filter((bt) => !hiddenSeries[backtestKey(bt)]),
+    [backtests, hiddenSeries]
+  );
+
+  // Deduplicated benchmarks across currently enabled backtests (falling back to URL/default
+  // benchmarks when no backtests are enabled so benchmark-only views still work cleanly).
+  const activeBenchmarkTickers = useMemo(
+    () => collectUniqueBenchmarkTickers(enabledBacktests, fallbackBenchmarkTickers),
+    [enabledBacktests, fallbackBenchmarkTickers]
+  );
+
+  const benchmarkData = useMemo(
+    () =>
+      combineBenchmarksResponses(
+        activeBenchmarkTickers
+          .map((ticker) => benchmarkCacheByTicker[ticker])
+          .filter((resp): resp is BenchmarksResponse => resp !== undefined)
+      ),
+    [activeBenchmarkTickers, benchmarkCacheByTicker]
+  );
+
+  const allSeriesKeys = activeBenchmarkTickers;
 
   const currentSearch = useMemo(() => {
     const params = buildChartSearchParams(
@@ -322,17 +349,21 @@ export default function App() {
 
   const strategyOptions: StrategySummary[] = useMemo(() => {
     if (!commonView) return [];
-    return commonView.entries.map((entry) => ({
-      key: entry.ticker,
-      label: entry.label,
-      color:
+    let customBenchIdx = 0;
+    return commonView.entries.map((entry) => {
+      const color =
         entry.kind === 'backtest'
           ? entry.color
-          : (SERIES_COLORS[entry.ticker] ?? '#94a3b8'),
-      metrics: entry.metrics,
-      rebalanceCount:
-        entry.kind === 'backtest' && entry.rebalance_count > 0 ? entry.rebalance_count : null,
-    }));
+          : benchmarkSeriesColor(entry.ticker, customBenchIdx++);
+      return {
+        key: entry.ticker,
+        label: entry.label,
+        color,
+        metrics: entry.metrics,
+        rebalanceCount:
+          entry.kind === 'backtest' && entry.rebalance_count > 0 ? entry.rebalance_count : null,
+      };
+    });
   }, [commonView]);
 
   const backtestKeys = useMemo(() => new Set(backtests.map(backtestKey)), [backtests]);
@@ -755,8 +786,17 @@ export default function App() {
       ),
     [commonView]
   );
-  const refBenchmark = builtInBenchmarks.find((b) => b.ticker !== selectedStrategy?.key);
-  const refBenchLabel = refBenchmark?.ticker ?? benchmarkTicker;
+  const selectedBacktest = selectedStrategy
+    ? backtests.find((bt) => backtestKey(bt) === selectedStrategy.key)
+    : undefined;
+  const preferredBenchmarkTicker = selectedBacktest
+    ? resolveBacktestBenchmarkTicker(selectedBacktest)
+    : undefined;
+  const refBenchmark = selectedBacktest
+    ? (builtInBenchmarks.find((b) => b.ticker === preferredBenchmarkTicker) ??
+        builtInBenchmarks.find((b) => b.ticker !== selectedStrategy?.key))
+    : undefined;
+  const refBenchLabel = refBenchmark?.ticker ?? preferredBenchmarkTicker ?? benchmarkTicker;
 
   return (
     <div className="min-h-screen bg-[#060a12] text-slate-100">
