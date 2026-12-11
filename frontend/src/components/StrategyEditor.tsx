@@ -1296,7 +1296,6 @@ export function StrategyEditor({
             type="button"
             onClick={handleSave}
             disabled={!canSave}
-            title={saveDisabledReason ?? undefined}
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
           >
             {isDuplicate ? (
