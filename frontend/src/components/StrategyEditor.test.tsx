@@ -260,4 +260,89 @@ describe('StrategyEditor deterministic strategy names', () => {
       policy: 'drip',
     });
   });
+
+  it('creates Fixed Ratio, Fixed Debt, and Max Leverage strategies with default ^IRX + 1.5% and custom fixed borrow rates', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+
+    render(<StrategyEditor strategies={[]} onSaveStrategy={onSave} />);
+
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'leverage');
+
+    // Default mode is Fixed Ratio with ^IRX + 1.5% spread pre-filled
+    expect(screen.getByLabelText(/spread above \^irx/i)).toHaveValue(1.5);
+    await user.type(screen.getByLabelText(/target leverage/i), '1.5');
+    expect(screen.getByText('Fixed Leverage 1.5x Monthly (^IRX + 1.5%)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'leverage',
+      name: 'Fixed Leverage 1.5x Monthly (^IRX + 1.5%)',
+      mode: {
+        mode: 'fixed_ratio',
+        target_leverage: 1.5,
+        check_frequency: 'monthly',
+      },
+      borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+    });
+
+    // Switch to Leverage -> Fixed Debt with custom Fixed 6.5% borrow rate
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'leverage');
+    await user.click(screen.getByRole('button', { name: /^fixed debt$/i }));
+    await user.type(screen.getByLabelText(/debt amount/i), '5000');
+    await user.selectOptions(screen.getByLabelText(/check cadence/i), 'quarterly');
+    await user.click(screen.getByRole('button', { name: /^fixed %$/i }));
+    await user.type(screen.getByLabelText(/annual borrow rate/i), '6.5');
+    expect(screen.getByText('Fixed Debt $5,000 Quarterly (6.5% fixed)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'leverage',
+      name: 'Fixed Debt $5,000 Quarterly (6.5% fixed)',
+      mode: {
+        mode: 'fixed_debt',
+        debt_amount: 5000,
+        check_frequency: 'quarterly',
+      },
+      borrow_rate: { kind: 'fixed', rate_pct: 6.5 },
+    });
+
+    // Switch to Leverage -> Max Leverage
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'leverage');
+    await user.click(screen.getByRole('button', { name: /^max leverage$/i }));
+    await user.type(screen.getByLabelText(/max leverage \(x\)/i), '2');
+    expect(screen.getByText('Max Leverage 2x (^IRX + 1.5%)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'leverage',
+      name: 'Max Leverage 2x (^IRX + 1.5%)',
+      mode: {
+        mode: 'max_leverage',
+        max_leverage: 2,
+      },
+      borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+    });
+  });
+
+  it('creates unlevered Volatility Targeting without a Max Leverage input', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+
+    render(<StrategyEditor strategies={[]} onSaveStrategy={onSave} />);
+
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'volatility_targeting');
+    expect(screen.queryByLabelText(/max leverage/i)).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/^target volatility \(%\)$/i), '15');
+    await user.type(screen.getByLabelText(/vol lookback/i), '63');
+    expect(screen.getByText('Vol Target 15% 63d Weekly Breadth')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'volatility_targeting',
+      name: 'Vol Target 15% 63d Weekly Breadth',
+      target_vol_pct: 15,
+      vol_lookback_days: 63,
+      max_leverage: 1,
+      scale_by_breadth: true,
+      check_frequency: 'weekly',
+    });
+  });
 });

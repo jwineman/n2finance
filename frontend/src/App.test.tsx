@@ -1065,7 +1065,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       { kind: 'ticker', symbol: 'GLDM', weight: 15 },
       { kind: 'ticker', symbol: 'IBIT', weight: 10 },
     ]);
-    expect(basicTrend.strategies).toHaveLength(3);
+    expect(basicTrend.strategies).toHaveLength(4);
 
     const storedStrategies = JSON.parse(
       window.localStorage.getItem(STRATEGIES_STORAGE_KEY) ?? '[]'
@@ -1074,7 +1074,8 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       'Drift Band ±3%',
       'Risk Parity 63d Weekly',
       'Trend 21/126d Weekly',
-      'Vol Target 15% 63d 2x Weekly Breadth',
+      'Vol Target 15% 63d Weekly Breadth',
+      'Max Leverage 2x (^IRX + 1.5%)',
       'DCA +$100 Weekly',
     ]);
 

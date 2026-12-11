@@ -339,6 +339,90 @@ describe('strategyStore', () => {
         frequency: 'weekly',
       })
     ).toBe('DCA +$100 Weekly');
+    expect(
+      formatStrategyName({
+        kind: 'volatility_targeting',
+        name: '',
+        target_vol_pct: 15,
+        vol_lookback_days: 63,
+        max_leverage: 1,
+        scale_by_breadth: true,
+        check_frequency: 'weekly',
+      })
+    ).toBe('Vol Target 15% 63d Weekly Breadth');
+    expect(
+      formatStrategyName({
+        kind: 'leverage',
+        name: '',
+        mode: { mode: 'fixed_ratio', target_leverage: 1.5, check_frequency: 'monthly' },
+        borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+      })
+    ).toBe('Fixed Leverage 1.5x Monthly (^IRX + 1.5%)');
+    expect(
+      formatStrategyName({
+        kind: 'leverage',
+        name: '',
+        mode: { mode: 'fixed_debt', debt_amount: 5000, check_frequency: 'quarterly' },
+        borrow_rate: { kind: 'fixed', rate_pct: 6.5 },
+      })
+    ).toBe('Fixed Debt $5,000 Quarterly (6.5% fixed)');
+    expect(
+      formatStrategyName({
+        kind: 'leverage',
+        name: '',
+        mode: { mode: 'max_leverage', max_leverage: 2 },
+        borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+      })
+    ).toBe('Max Leverage 2x (^IRX + 1.5%)');
+  });
+
+  it('validates, persists, and formats short tags for all Leverage strategy modes', () => {
+    const store = createMemoryStorage();
+    const fixedRatio: Strategy = {
+      kind: 'leverage',
+      name: 'ignored',
+      mode: { mode: 'fixed_ratio', target_leverage: 1.5, check_frequency: 'monthly' },
+      borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+    };
+    const fixedDebt: Strategy = {
+      kind: 'leverage',
+      name: 'ignored',
+      mode: { mode: 'fixed_debt', debt_amount: 5000, check_frequency: 'weekly' },
+      borrow_rate: { kind: 'fixed', rate_pct: 6.5 },
+    };
+    const maxLev: Strategy = {
+      kind: 'leverage',
+      name: 'ignored',
+      mode: { mode: 'max_leverage', max_leverage: 2 },
+      borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+    };
+
+    expect(isValidStrategy(fixedRatio)).toBe(true);
+    expect(isValidStrategy(fixedDebt)).toBe(true);
+    expect(isValidStrategy(maxLev)).toBe(true);
+    expect(
+      isValidStrategy({
+        kind: 'leverage',
+        name: 'bad',
+        mode: { mode: 'fixed_ratio', target_leverage: 10, check_frequency: 'monthly' },
+        borrow_rate: { kind: 'risk_free_plus_spread', spread_pct: 1.5 },
+      })
+    ).toBe(false);
+
+    let items: Strategy[] = [];
+    items = upsertStrategy(items, fixedRatio).items;
+    items = upsertStrategy(items, fixedDebt).items;
+    items = upsertStrategy(items, maxLev).items;
+    persistStrategies(items, store);
+
+    const loaded = loadStrategies(store);
+    expect(loaded).toHaveLength(3);
+    expect(formatShortStrategyTag(loaded[0])).toBe('1.5x lev');
+    expect(formatShortStrategyTag(loaded[1])).toBe('$5,000 debt');
+    expect(formatShortStrategyTag(loaded[2])).toBe('max 2x lev');
+    expect(formatStrategySummary(loaded[0])).toBe('Fixed Leverage · 1.5x · monthly · ^IRX + 1.5%');
+    expect(formatStrategySummary(loaded[1])).toBe('Fixed Debt · $5,000 · weekly · 6.5% fixed');
+    expect(formatStrategySummary(loaded[2])).toBe('Max Leverage · up to 2x · ^IRX + 1.5%');
   });
 
   it('deduplicates legacy strategies that normalize to the same deterministic name and builds an ID remap table', () => {

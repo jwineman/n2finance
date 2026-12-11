@@ -87,8 +87,13 @@ describe('ExposureAllocationSection', () => {
     const disabledToggle = screen.getByRole('button', { name: /exposure & allocation/i });
     expect(disabledToggle).toBeDisabled();
     expect(disabledToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(disabledToggle).toHaveAttribute('title', expect.stringMatching(/volatility targeting or risk parity/i));
-    expect(screen.getByText(/requires volatility targeting or risk parity/i)).toBeInTheDocument();
+    expect(disabledToggle).toHaveAttribute(
+      'title',
+      expect.stringMatching(/volatility targeting, leverage, or risk parity/i)
+    );
+    expect(
+      screen.getByText(/requires volatility targeting, leverage, or risk parity/i)
+    ).toBeInTheDocument();
     expect(screen.queryByText(/gross exposure & leverage/i)).not.toBeInTheDocument();
     await user.click(disabledToggle);
     expect(screen.queryByText(/gross exposure & leverage/i)).not.toBeInTheDocument();

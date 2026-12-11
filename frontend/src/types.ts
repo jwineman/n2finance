@@ -17,6 +17,16 @@ export type CashFlowDirection = 'contribute' | 'withdraw';
 export type DcaFrequency = 'weekly' | 'biweekly' | 'monthly' | 'quarterly';
 export type RebalanceCadence = 'daily' | 'monthly' | 'quarterly' | 'yearly';
 export type DividendPolicy = 'water_fill' | 'drip';
+export type LeverageCheckFreq = 'daily' | 'weekly' | 'monthly' | 'quarterly';
+
+export type BorrowRate =
+  | { kind: 'risk_free_plus_spread'; spread_pct: number }
+  | { kind: 'fixed'; rate_pct: number };
+
+export type LeverageMode =
+  | { mode: 'fixed_ratio'; target_leverage: number; check_frequency: LeverageCheckFreq }
+  | { mode: 'fixed_debt'; debt_amount: number; check_frequency: LeverageCheckFreq }
+  | { mode: 'max_leverage'; max_leverage: number };
 
 export type RebalanceSchedule =
   | { mode: 'calendar'; cadence: RebalanceCadence }
@@ -59,9 +69,15 @@ export type Strategy =
       name: string;
       target_vol_pct: number;
       vol_lookback_days: number;
-      max_leverage: number;
+      max_leverage?: number;
       scale_by_breadth: boolean;
       check_frequency: TrendRebalanceFreq;
+    }
+  | {
+      kind: 'leverage';
+      name: string;
+      mode: LeverageMode;
+      borrow_rate: BorrowRate;
     }
   | {
       kind: 'dividend_reinvestment';

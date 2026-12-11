@@ -3,7 +3,9 @@
 use crate::backtest::MAX_PORTFOLIO_ALLOCATIONS;
 use crate::error::BacktestError;
 use crate::models::AllocationInput;
-use crate::strategy::{DividendPolicy, Strategy, water_fill_slice_deltas};
+use crate::strategy::{
+    BorrowRate, DividendPolicy, LeverageMode, Strategy, water_fill_slice_deltas,
+};
 use crate::yahoo_parse::normalize_ticker;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -396,6 +398,8 @@ impl Portfolio {
         let mut has_risk_parity = false;
         let mut has_vol_targeting = false;
         let mut has_dividend_reinvestment = false;
+        let mut has_leverage = false;
+        let mut has_fixed_leverage = false;
         for strategy in &self.strategies {
             let valid_strategy = strategy.validate()?;
             match &valid_strategy {
@@ -417,6 +421,17 @@ impl Portfolio {
                     has_vol_targeting = true;
                     *total_vol_strategies = total_vol_strategies.saturating_add(1);
                 }
+                Strategy::Leverage { mode, .. } => {
+                    if has_leverage {
+                        return Err(BacktestError::Validation(format!(
+                            "Portfolio '{name}' may attach at most one leverage strategy."
+                        )));
+                    }
+                    has_leverage = true;
+                    if !matches!(mode, LeverageMode::MaxLeverage { .. }) {
+                        has_fixed_leverage = true;
+                    }
+                }
                 Strategy::DividendReinvestment { .. } => {
                     if has_dividend_reinvestment {
                         return Err(BacktestError::Validation(format!(
@@ -431,6 +446,12 @@ impl Portfolio {
                 unique_tickers.insert(extra.to_string());
             }
             normalized_strategies.push(valid_strategy);
+        }
+
+        if has_vol_targeting && has_fixed_leverage {
+            return Err(BacktestError::Validation(format!(
+                "Portfolio '{name}': use Leverage (Max Leverage) instead of Fixed Ratio or Fixed Debt alongside Volatility Targeting."
+            )));
         }
 
         // Enforce canonical execution order (CashFlow -> BaseAllocation -> SignalOverlay ->
@@ -586,7 +607,8 @@ impl Portfolio {
     }
 
     /// Returns true if any node in this portfolio tree uses a continuous or regime strategy
-    /// (`RiskParity`, `VolatilityTargeting`, or `TrendFollowing`) that benefits from telemetry snapshots.
+    /// (`RiskParity`, `VolatilityTargeting`, `Leverage`, or `TrendFollowing`) that benefits from
+    /// telemetry snapshots.
     #[must_use]
     pub fn has_telemetry_strategy(&self) -> bool {
         let local = self.strategies.iter().any(|s| {
@@ -594,6 +616,7 @@ impl Portfolio {
                 s,
                 Strategy::RiskParity { .. }
                     | Strategy::VolatilityTargeting { .. }
+                    | Strategy::Leverage { .. }
                     | Strategy::TrendFollowing { .. }
             )
         });
@@ -844,12 +867,31 @@ impl Account {
         }
     }
 
+    /// Returns the explicit [`BorrowRate`] attached directly to this node via [`Strategy::Leverage`],
+    /// if any.
+    fn explicit_borrow_rate(&self) -> Option<BorrowRate> {
+        self.strategies.iter().find_map(|s| match s {
+            Strategy::Leverage { borrow_rate, .. } => Some(*borrow_rate),
+            _ => None,
+        })
+    }
+
     /// Returns a new [`Account`] with daily risk-free return accrued on positive cash balances
-    /// and financing cost accrued on negative cash (margin borrowing) balances across the tree.
+    /// and margin financing cost (from any attached [`Strategy::Leverage`] [`BorrowRate`], or
+    /// `^IRX + 0%` for legacy unconfigured margin) accrued on negative cash balances across the tree.
     #[must_use]
     pub fn accrue_cash(self, daily_rf_rate: f64) -> Self {
-        let cash = if self.cash.abs() > DOLLAR_EPSILON {
+        let default_legacy_borrow = BorrowRate::RiskFreePlusSpread { spread_pct: 0.0 };
+        self.accrue_cash_with_borrow(daily_rf_rate, default_legacy_borrow)
+    }
+
+    fn accrue_cash_with_borrow(self, daily_rf_rate: f64, inherited_borrow: BorrowRate) -> Self {
+        let effective_borrow = self.explicit_borrow_rate().unwrap_or(inherited_borrow);
+        let cash = if self.cash > DOLLAR_EPSILON {
             self.cash * (1.0 + daily_rf_rate)
+        } else if self.cash < -DOLLAR_EPSILON {
+            let daily_borrow = effective_borrow.daily_rate(daily_rf_rate);
+            self.cash * (1.0 + daily_borrow)
         } else {
             self.cash
         };
@@ -858,9 +900,9 @@ impl Account {
             .into_iter()
             .map(|h| Holding {
                 position: match h.position {
-                    Position::SubAccount(sub) => {
-                        Position::SubAccount(Box::new(sub.accrue_cash(daily_rf_rate)))
-                    }
+                    Position::SubAccount(sub) => Position::SubAccount(Box::new(
+                        sub.accrue_cash_with_borrow(daily_rf_rate, effective_borrow),
+                    )),
                     leaf @ Position::Leaf { .. } => leaf,
                 },
                 ..h
@@ -868,6 +910,35 @@ impl Account {
             .collect();
         Self {
             cash,
+            holdings,
+            ..self
+        }
+    }
+
+    /// Returns a new [`Account`] with all cash, margin debt, and share holdings across the tree
+    /// zeroed out after a margin wipeout (`equity <= $0`).
+    #[must_use]
+    pub fn liquidate_to_zero(self) -> Self {
+        let holdings = self
+            .holdings
+            .into_iter()
+            .map(|h| Holding {
+                active_target_weight: 0.0,
+                position: match h.position {
+                    Position::Leaf { ticker, .. } => Position::Leaf {
+                        ticker,
+                        shares: 0.0,
+                    },
+                    Position::SubAccount(sub) => {
+                        Position::SubAccount(Box::new(sub.liquidate_to_zero()))
+                    }
+                },
+                ..h
+            })
+            .collect();
+        Self {
+            cash: 0.0,
+            cash_target_weight: 1.0,
             holdings,
             ..self
         }
