@@ -301,7 +301,6 @@ fn every_strategy_across_every_portfolio_shape_conserves_value_and_produces_fini
                 name: "VT 12%".to_string(),
                 target_vol_pct: 12.0,
                 vol_lookback_days: 20,
-                max_leverage: 1.5,
                 scale_by_breadth: true,
                 check_frequency: TrendRebalanceFreq::Weekly,
             }],

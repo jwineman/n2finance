@@ -24,10 +24,9 @@ describe('StrategyEditor deterministic strategy names', () => {
       },
       {
         kind: 'volatility_targeting',
-        name: 'Vol Target 15% 63d 2x Weekly Breadth',
+        name: 'Vol Target 15% 63d Weekly Breadth',
         target_vol_pct: 15,
         vol_lookback_days: 63,
-        max_leverage: 2,
         scale_by_breadth: true,
         check_frequency: 'weekly',
       },
@@ -340,7 +339,6 @@ describe('StrategyEditor deterministic strategy names', () => {
       name: 'Vol Target 15% 63d Weekly Breadth',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      max_leverage: 1,
       scale_by_breadth: true,
       check_frequency: 'weekly',
     });

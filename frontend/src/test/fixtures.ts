@@ -39,10 +39,9 @@ export const STRAT_TREND_21_126_WEEKLY: Strategy = {
 
 export const STRAT_VOL_15_63_2X_WEEKLY: Strategy = {
   kind: 'volatility_targeting',
-  name: 'Vol Target 15% 63d 2x Weekly Breadth',
+  name: 'Vol Target 15% 63d Weekly Breadth',
   target_vol_pct: 15,
   vol_lookback_days: 63,
-  max_leverage: 2,
   scale_by_breadth: true,
   check_frequency: 'weekly',
 };

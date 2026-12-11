@@ -227,7 +227,6 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
   }
 
   if (c.kind === 'volatility_targeting') {
-    const maxLev = c.max_leverage === undefined ? 1 : c.max_leverage;
     return (
       typeof c.target_vol_pct === 'number' &&
       Number.isFinite(c.target_vol_pct) &&
@@ -237,10 +236,6 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
       Number.isInteger(c.vol_lookback_days) &&
       c.vol_lookback_days >= 5 &&
       c.vol_lookback_days <= 504 &&
-      typeof maxLev === 'number' &&
-      Number.isFinite(maxLev) &&
-      maxLev >= 0.1 &&
-      maxLev <= 5 &&
       typeof c.scale_by_breadth === 'boolean' &&
       typeof c.check_frequency === 'string' &&
       VALID_TREND_FREQS.has(c.check_frequency as TrendRebalanceFreq)
@@ -283,7 +278,7 @@ export function strategyKey(strategy: Strategy): string {
     case 'trend_following':
       return `trend_following:${norm.fast_lookback_days}:${norm.slow_lookback_days}:${norm.check_frequency}:${norm.cash_ticker ?? ''}`;
     case 'volatility_targeting':
-      return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.max_leverage ?? 1}:${norm.scale_by_breadth}:${norm.check_frequency}`;
+      return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.scale_by_breadth}:${norm.check_frequency}`;
     case 'leverage': {
       const rateKey =
         norm.borrow_rate.kind === 'fixed'
@@ -414,9 +409,7 @@ export function formatStrategyName(strategy: Strategy): string {
     }
     case 'volatility_targeting': {
       const breadth = strategy.scale_by_breadth ? ' Breadth' : '';
-      const maxLev = strategy.max_leverage ?? 1;
-      const levPart = maxLev !== 1 ? ` ${maxLev}x` : '';
-      return `Vol Target ${strategy.target_vol_pct}% ${strategy.vol_lookback_days}d${levPart} ${capitalizeWord(strategy.check_frequency)}${breadth}`;
+      return `Vol Target ${strategy.target_vol_pct}% ${strategy.vol_lookback_days}d ${capitalizeWord(strategy.check_frequency)}${breadth}`;
     }
     case 'leverage': {
       const rate = formatBorrowRate(strategy.borrow_rate);
@@ -478,8 +471,12 @@ export function normalizeStrategy(strategy: Strategy): Strategy {
   }
   if (strategy.kind === 'volatility_targeting') {
     const cleaned: Strategy = {
-      ...strategy,
-      max_leverage: strategy.max_leverage ?? 1,
+      kind: 'volatility_targeting',
+      name: '',
+      target_vol_pct: strategy.target_vol_pct,
+      vol_lookback_days: strategy.vol_lookback_days,
+      scale_by_breadth: strategy.scale_by_breadth,
+      check_frequency: strategy.check_frequency,
     };
     return {
       ...cleaned,
@@ -743,9 +740,7 @@ export function formatStrategySummary(strategy: Strategy): string {
   }
   if (strategy.kind === 'volatility_targeting') {
     const breadth = strategy.scale_by_breadth ? ' · breadth-scaled' : '';
-    const maxLev = strategy.max_leverage ?? 1;
-    const levPart = maxLev !== 1 ? ` · max ${maxLev}x` : '';
-    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${levPart}${breadth}`;
+    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${breadth}`;
   }
   if (strategy.kind === 'leverage') {
     const rate = formatBorrowRate(strategy.borrow_rate);
@@ -829,9 +824,7 @@ export function formatShortStrategyTag(strategy: Strategy): string {
     }
     return `max ${strategy.mode.max_leverage}x lev`;
   }
-  const maxLev = strategy.max_leverage ?? 1;
-  const lev = maxLev !== 1 ? ` ${maxLev}x` : '';
-  return `${strategy.target_vol_pct}% vol${lev}`;
+  return `${strategy.target_vol_pct}% vol`;
 }
 
 /** Formats `PORTFOLIO_NAME` + abbreviated strategy tags in canonical phase order. */

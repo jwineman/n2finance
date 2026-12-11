@@ -1656,7 +1656,6 @@ mod tests {
             name: "VT".to_string(),
             target_vol_pct: 12.0,
             vol_lookback_days: 63,
-            max_leverage: 1.5,
             scale_by_breadth: false,
             check_frequency: TrendRebalanceFreq::Daily,
         };
@@ -1685,7 +1684,6 @@ mod tests {
             name: "VT".to_string(),
             target_vol_pct: 12.0,
             vol_lookback_days: 63,
-            max_leverage: 1.5,
             scale_by_breadth: false,
             check_frequency: TrendRebalanceFreq::Daily,
         };

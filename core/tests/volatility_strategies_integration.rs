@@ -2,7 +2,7 @@ mod common;
 
 use backtester_core::models::{RiskFreeRate, TrendRebalanceFreq};
 use backtester_core::portfolio::Portfolio;
-use backtester_core::strategy::Strategy;
+use backtester_core::strategy::{BorrowRate, LeverageMode, Strategy};
 use common::{
     bars_from_prices, market_data_from, multi_asset_matrix, run_bt, ticker_slice, trading_dates,
 };
@@ -107,17 +107,21 @@ fn vol_targeting_delevers_in_high_vol_and_applies_bounded_leverage_with_rf_borro
         bars_from_prices(&dates, &oscillating_prices(dates.len(), 0.03, 0.0002)),
     )]);
     let vt = Strategy::VolatilityTargeting {
-        name: "Vol Target 12% 20d 2x".to_string(),
+        name: "Vol Target 12% 20d".to_string(),
         target_vol_pct: 12.0,
         vol_lookback_days: 20,
-        max_leverage: 2.0,
         scale_by_breadth: false,
         check_frequency: TrendRebalanceFreq::Weekly,
+    };
+    let max_lev = Strategy::Leverage {
+        name: "Max Leverage 2x".to_string(),
+        mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+        borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.0 },
     };
     let port = Portfolio {
         name: "Single Asset".to_string(),
         slices: vec![ticker_slice("AAA", 100.0)],
-        strategies: vec![vt],
+        strategies: vec![vt, max_lev],
     };
 
     let high_resp = run_bt(
@@ -223,16 +227,20 @@ fn prometheus_pipeline_risk_parity_trend_and_breadth_vol_target_composes_identic
         cash_ticker: None,
     };
     let vt = Strategy::VolatilityTargeting {
-        name: "Vol Target 15% 20d 2x Breadth".to_string(),
+        name: "Vol Target 15% 20d Breadth".to_string(),
         target_vol_pct: 15.0,
         vol_lookback_days: 20,
-        max_leverage: 2.0,
         scale_by_breadth: true,
         check_frequency: TrendRebalanceFreq::Weekly,
     };
+    let max_lev = Strategy::Leverage {
+        name: "Max Leverage 2x (^IRX + 1.5%)".to_string(),
+        mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+        borrow_rate: BorrowRate::default(),
+    };
 
-    let canonical = vec![rp.clone(), trend.clone(), vt.clone()];
-    let reversed = vec![vt, trend, rp];
+    let canonical = vec![rp.clone(), trend.clone(), vt.clone(), max_lev.clone()];
+    let reversed = vec![max_lev, vt, trend, rp];
 
     for ((shape, port_a), (_, port_b)) in multi_asset_matrix(&canonical)
         .into_iter()

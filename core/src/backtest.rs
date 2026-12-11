@@ -3248,12 +3248,16 @@ mod tests {
                         cash_ticker: None,
                     },
                     Strategy::VolatilityTargeting {
-                        name: "Vol Target 40% 5d 2x Daily".to_string(),
+                        name: "Vol Target 40% 5d Daily".to_string(),
                         target_vol_pct: 40.0,
                         vol_lookback_days: 5,
-                        max_leverage: 2.0,
                         scale_by_breadth: true,
                         check_frequency: TrendRebalanceFreq::Daily,
+                    },
+                    Strategy::Leverage {
+                        name: "Max Leverage 2x".to_string(),
+                        mode: crate::strategy::LeverageMode::MaxLeverage { max_leverage: 2.0 },
+                        borrow_rate: crate::strategy::BorrowRate::default(),
                     },
                 ],
             },

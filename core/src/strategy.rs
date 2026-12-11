@@ -23,10 +23,6 @@ pub const MAX_DCA_AMOUNT: f64 = 1e9;
 pub const MAX_REBALANCE_INTERVAL_DAYS: u32 = 3650;
 /// Minimum rolling lookback window (trading days) for volatility estimation.
 pub const MIN_VOL_LOOKBACK_DAYS: usize = 5;
-/// Minimum allowed leverage cap for volatility targeting.
-pub const MIN_VOL_TARGET_LEVERAGE: f64 = 0.1;
-/// Maximum allowed leverage cap for volatility targeting.
-pub const MAX_VOL_TARGET_LEVERAGE: f64 = 5.0;
 /// Default annualized margin borrowing spread above the risk-free rate (`^IRX + 1.50%`),
 /// matching typical retail institutional-style margin tiers (e.g. Interactive Brokers).
 pub const DEFAULT_BORROW_SPREAD_PCT: f64 = 1.5;
@@ -321,8 +317,6 @@ pub enum Strategy {
         name: String,
         target_vol_pct: f64,
         vol_lookback_days: usize,
-        #[serde(default = "default_unlevered_max_leverage")]
-        max_leverage: f64,
         #[serde(default = "default_scale_by_breadth")]
         scale_by_breadth: bool,
         check_frequency: TrendRebalanceFreq,
@@ -340,10 +334,6 @@ pub enum Strategy {
         #[serde(default, alias = "mode")]
         policy: DividendPolicy,
     },
-}
-
-const fn default_unlevered_max_leverage() -> f64 {
-    1.0
 }
 
 fn default_scale_by_breadth() -> bool {
@@ -518,7 +508,6 @@ impl Strategy {
                 name,
                 target_vol_pct,
                 vol_lookback_days,
-                max_leverage,
                 scale_by_breadth,
                 check_frequency,
             } => {
@@ -536,19 +525,10 @@ impl Strategy {
                         "Strategy '{clean_name}': volatility lookback must be between {MIN_VOL_LOOKBACK_DAYS} and {MAX_VOL_LOOKBACK_DAYS} trading days."
                     )));
                 }
-                if !max_leverage.is_finite()
-                    || *max_leverage < MIN_VOL_TARGET_LEVERAGE
-                    || *max_leverage > MAX_VOL_TARGET_LEVERAGE
-                {
-                    return Err(BacktestError::Validation(format!(
-                        "Strategy '{clean_name}': max leverage must be between {MIN_VOL_TARGET_LEVERAGE}x and {MAX_VOL_TARGET_LEVERAGE}x."
-                    )));
-                }
                 Ok(Self::VolatilityTargeting {
                     name: clean_name,
                     target_vol_pct: *target_vol_pct,
                     vol_lookback_days: *vol_lookback_days,
-                    max_leverage: *max_leverage,
                     scale_by_breadth: *scale_by_breadth,
                     check_frequency: *check_frequency,
                 })
@@ -711,7 +691,6 @@ impl Strategy {
                 name,
                 target_vol_pct,
                 vol_lookback_days,
-                max_leverage,
                 scale_by_breadth,
                 check_frequency,
             } => apply_volatility_targeting(
@@ -721,7 +700,7 @@ impl Strategy {
                 name,
                 *target_vol_pct,
                 *vol_lookback_days,
-                explicit_max_leverage.unwrap_or(*max_leverage),
+                explicit_max_leverage.unwrap_or(1.0),
                 *scale_by_breadth,
                 *check_frequency,
             ),
@@ -2510,21 +2489,19 @@ mod tests {
             name: "Zero Vol".to_string(),
             target_vol_pct: 0.0,
             vol_lookback_days: 20,
-            max_leverage: 2.0,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Weekly,
         };
         assert!(bad_vt_vol.validate().is_err());
 
-        let bad_vt_lev = Strategy::VolatilityTargeting {
-            name: "Too Levered".to_string(),
+        let bad_vt_lookback = Strategy::VolatilityTargeting {
+            name: "Too Short".to_string(),
             target_vol_pct: 15.0,
-            vol_lookback_days: 20,
-            max_leverage: 10.0,
+            vol_lookback_days: 2,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Weekly,
         };
-        assert!(bad_vt_lev.validate().is_err());
+        assert!(bad_vt_lookback.validate().is_err());
     }
 
     #[test]
@@ -2588,17 +2565,23 @@ mod tests {
             name: "Vol Target 15%".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            max_leverage: 2.0,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Daily,
         }
         .validate()
         .expect("valid vt");
+        let max_lev = Strategy::Leverage {
+            name: "Max Leverage 2x".to_string(),
+            mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+            borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.0 },
+        }
+        .validate()
+        .expect("valid max lev");
 
         let spec = Portfolio {
             name: "Calm Bond".to_string(),
             slices: vec![ticker_slice("BOND", 100.0)],
-            strategies: vec![vt_lever],
+            strategies: vec![vt_lever, max_lev],
         }
         .validate()
         .expect("valid spec");
@@ -2646,7 +2629,6 @@ mod tests {
             name: "Vol Target 10%".to_string(),
             target_vol_pct: 10.0,
             vol_lookback_days: 10,
-            max_leverage: 1.5,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Daily,
         }
@@ -2705,7 +2687,6 @@ mod tests {
             name: "VT Breadth".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            max_leverage: 3.0,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Daily,
         };
@@ -2713,22 +2694,26 @@ mod tests {
             name: "VT Fixed".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            max_leverage: 3.0,
             scale_by_breadth: false,
             check_frequency: TrendRebalanceFreq::Daily,
+        };
+        let max_lev = Strategy::Leverage {
+            name: "Max Leverage 3x".to_string(),
+            mode: LeverageMode::MaxLeverage { max_leverage: 3.0 },
+            borrow_rate: BorrowRate::default(),
         };
 
         let spec_breadth = Portfolio {
             name: "Prometheus".to_string(),
             slices: vec![ticker_slice("UP", 50.0), ticker_slice("DOWN", 50.0)],
-            strategies: vec![rp.clone(), trend.clone(), vt_breadth],
+            strategies: vec![rp.clone(), trend.clone(), vt_breadth, max_lev.clone()],
         }
         .validate()
         .expect("valid");
         let spec_fixed = Portfolio {
             name: "Prometheus Fixed".to_string(),
             slices: vec![ticker_slice("UP", 50.0), ticker_slice("DOWN", 50.0)],
-            strategies: vec![rp, trend, vt_fixed],
+            strategies: vec![rp, trend, vt_fixed, max_lev],
         }
         .validate()
         .expect("valid");
@@ -2795,15 +2780,19 @@ mod tests {
             name: "VT 15%".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            max_leverage: 3.0,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Daily,
+        };
+        let max_lev = Strategy::Leverage {
+            name: "Max Leverage 3x".to_string(),
+            mode: LeverageMode::MaxLeverage { max_leverage: 3.0 },
+            borrow_rate: BorrowRate::default(),
         };
 
         let spec = Portfolio {
             name: "Prometheus Multi-Day".to_string(),
             slices: vec![ticker_slice("CALM", 50.0), ticker_slice("CYCLICAL", 50.0)],
-            strategies: vec![rp, trend, vt],
+            strategies: vec![rp, trend, vt, max_lev],
         }
         .validate()
         .expect("valid prometheus spec");
@@ -2952,7 +2941,6 @@ mod tests {
             name: "VT".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            max_leverage: 3.0,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Daily,
         };
@@ -3291,7 +3279,6 @@ mod tests {
             name: "Vol Target 15%".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            max_leverage: 2.0,
             scale_by_breadth: true,
             check_frequency: TrendRebalanceFreq::Weekly,
         }
@@ -3320,7 +3307,14 @@ mod tests {
                     weight: 10.0,
                 },
             ],
-            strategies: vec![parent_vol],
+            strategies: vec![
+                parent_vol,
+                Strategy::Leverage {
+                    name: "Max Leverage 2x".to_string(),
+                    mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+                    borrow_rate: BorrowRate::default(),
+                },
+            ],
         }
         .validate()
         .expect("valid spec");
@@ -3596,7 +3590,12 @@ mod tests {
                 .strategies([
                     risk_parity(10, TrendRebalanceFreq::Weekly),
                     trend_following(3, 8, TrendRebalanceFreq::Weekly),
-                    vol_targeting(15.0, 10, 2.0, true, TrendRebalanceFreq::Weekly),
+                    vol_targeting(15.0, 10, true, TrendRebalanceFreq::Weekly),
+                    Strategy::Leverage {
+                        name: "Max Leverage 2x".to_string(),
+                        mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+                        borrow_rate: BorrowRate::default(),
+                    },
                     drift_band(3.0),
                 ])
                 .build(),
@@ -3616,13 +3615,12 @@ mod tests {
                     10.0,
                     vec![trend_following(2, 5, TrendRebalanceFreq::Daily)],
                 )
-                .strategy(vol_targeting(
-                    15.0,
-                    10,
-                    2.0,
-                    true,
-                    TrendRebalanceFreq::Weekly,
-                ))
+                .strategy(vol_targeting(15.0, 10, true, TrendRebalanceFreq::Weekly))
+                .strategy(Strategy::Leverage {
+                    name: "Max Leverage 2x".to_string(),
+                    mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
+                    borrow_rate: BorrowRate::default(),
+                })
                 .build(),
             portfolio("DCA In + Drift")
                 .ticker("VT", 60.0)
@@ -3738,7 +3736,7 @@ mod tests {
         let canonical_strats = vec![
             risk_parity(10, TrendRebalanceFreq::Daily),
             trend_following(2, 6, TrendRebalanceFreq::Daily),
-            vol_targeting(15.0, 10, 2.0, true, TrendRebalanceFreq::Daily),
+            vol_targeting(15.0, 10, true, TrendRebalanceFreq::Daily),
             drift_band(3.0),
         ];
         let mut reversed_strats = canonical_strats.clone();
