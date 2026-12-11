@@ -1,9 +1,4 @@
-import type {
-  BacktestRequest,
-  BacktestResponse,
-  BenchmarksResponse,
-  RiskFreeRate,
-} from './types';
+import type { BacktestRequest, BacktestResponse } from './types';
 
 async function parseResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
@@ -31,23 +26,4 @@ export async function runBacktest(req: BacktestRequest): Promise<BacktestRespons
     body: JSON.stringify(req),
   });
   return parseResponse<BacktestResponse>(res);
-}
-
-export async function fetchBenchmarks(params?: {
-  initial_capital?: number;
-  risk_free_rate?: RiskFreeRate;
-}): Promise<BenchmarksResponse> {
-  const query = new URLSearchParams();
-  if (params?.initial_capital !== undefined) {
-    query.set('initial_capital', String(params.initial_capital));
-  }
-  if (params?.risk_free_rate) {
-    query.set('risk_free_mode', params.risk_free_rate.kind);
-    if (params.risk_free_rate.kind === 'fixed') {
-      query.set('risk_free_rate_pct', String(params.risk_free_rate.rate_pct));
-    }
-  }
-  const qs = query.toString();
-  const res = await fetch(qs ? `/api/benchmarks?${qs}` : '/api/benchmarks');
-  return parseResponse<BenchmarksResponse>(res);
 }

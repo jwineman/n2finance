@@ -4,10 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { DEFAULT_RISK_FREE_RATE_PCT } from './App';
 import { runBacktest } from './api';
 import { encodeCustomPortfolioParam, parseChartUrlState } from './lib/chartUrlState';
-import {
-  BACKTESTS_STORAGE_KEY,
-  PORTFOLIOS_STORAGE_KEY,
-} from './lib/portfolioStore';
+import { PORTFOLIOS_STORAGE_KEY } from './lib/portfolioStore';
 import {
   computePortfolioLeafAllocations,
   STRATEGIES_STORAGE_KEY,
@@ -1100,14 +1097,10 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       'DCA +$100 Weekly',
     ]);
 
-    const storedBacktests = JSON.parse(
-      window.localStorage.getItem(BACKTESTS_STORAGE_KEY) ?? '[]'
-    );
-    expect(storedBacktests).toHaveLength(4);
-
-    // Synced URL selects the 4th backtest (index 3: Basic Trend Following) by default
+    // Synced URL carries all 4 starter backtests and selects the 4th (Basic Trend Following) by default
     await waitFor(() => {
       const synced = parseChartUrlState(window.location.search);
+      expect(synced.portfolios).toHaveLength(4);
       expect(synced.selectedSeries).toEqual({ kind: 'custom', index: 3 });
     });
   });

@@ -1,72 +1,32 @@
 import { deflateSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import {
-  makeMetrics,
   STRAT_DCA_WEEKLY_100,
   STRAT_DRIFT_3,
   STRAT_RP_63_WEEKLY,
   STRAT_TREND_21_126_WEEKLY,
-  STRAT_VOL_15_63_2X_WEEKLY,
+  STRAT_VOL_15_63_WEEKLY_BREADTH,
 } from '../test/fixtures';
-import type { BacktestResponse } from '../types';
 import {
   buildChartSearchParams,
   decodeCustomPortfolioParam,
   DEFAULT_VISIBLE_SERIES,
-  encodeBacktestParam,
   encodeCustomPortfolioParam,
   parseBacktestTabFromPathname,
   parseChartUrlState,
   parsePageFromPathname,
   pathForBacktestTab,
   pathForPage,
-  pickHighestSharpeVisible,
 } from './chartUrlState';
 import { backtestKey, type Backtest, type Portfolio } from './portfolioStore';
 import { importSharedPortfolioSpec, type Strategy } from './strategyStore';
 
-function makeResponse(sharpes: { portfolio: number; benchmarks: Record<string, number> }): BacktestResponse {
-  const baseMetrics = (sharpe: number) =>
-    makeMetrics({ cagr: 0.1, annualized_volatility: 0.12, max_drawdown: -0.15, sharpe_ratio: sharpe });
-
-  return {
-    start_date: '2024-01-02',
-    end_date: '2025-12-31',
-    trading_days: 500,
-    years: 2,
-    initial_capital: 10000,
-    risk_free_rate_pct: 0,
-    limiting_ticker: 'IBIT',
-    ticker_coverage: [],
-    portfolio: {
-      label: 'Bogle 3-Fund',
-      allocations: [{ ticker: 'VTI', weight: 100 }],
-      rebalance_count: 1,
-      rebalance_events: [],
-      expense_ratio_pct: 0.04,
-      metrics: baseMetrics(sharpes.portfolio),
-    },
-    benchmarks: Object.entries(sharpes.benchmarks).map(([ticker, sharpe]) => ({
-      ticker,
-      label: ticker,
-      description: ticker,
-      start_date: '2024-01-02',
-      end_date: '2025-12-31',
-      same_window: true,
-      expense_ratio_pct: 0.07,
-      metrics: baseMetrics(sharpe),
-    })),
-    series: [],
-  };
-}
-
 describe('parseChartUrlState', () => {
-  it('defaults to only VT visible with portfolio, AOR, SPY, and QQQ hidden and linear scale', () => {
+  it('defaults to only VT visible with AOR, SPY, and QQQ hidden and linear scale', () => {
     const state = parseChartUrlState('');
     expect(state.hasSeriesParam).toBe(false);
     expect(state.scale).toBe('linear');
     expect(state.showRebalances).toBe(true);
-    expect(state.hidden.portfolio).toBe(true);
     expect(DEFAULT_VISIBLE_SERIES).toEqual(['VT']);
     for (const key of DEFAULT_VISIBLE_SERIES) {
       expect(state.hidden[key]).toBeFalsy();
@@ -76,7 +36,7 @@ describe('parseChartUrlState', () => {
     expect(state.hidden.QQQ).toBe(true);
   });
 
-  it('parses ?data (and legacy ?series), log scale, and disabled ticks while keeping portfolio hidden on load', () => {
+  it('parses ?data (and legacy ?series), log scale, and disabled ticks while ignoring legacy portfolio slot', () => {
     const state = parseChartUrlState('?data=spy,qqq,portfolio&scale=log&ticks=0');
     expect(state.hasSeriesParam).toBe(true);
     expect(state.scale).toBe('log');
@@ -84,7 +44,7 @@ describe('parseChartUrlState', () => {
     expect(state.hidden.SPY).toBeFalsy();
     expect(state.hidden.QQQ).toBeFalsy();
     expect(state.hidden.VT).toBe(true);
-    expect(state.hidden.portfolio).toBe(true);
+    expect(state.benchmarkTickers).toEqual(['SPY', 'QQQ']);
 
     // Backwards-compatible decoding of legacy ?series=... links
     const legacy = parseChartUrlState('?series=spy');
@@ -138,7 +98,6 @@ describe('buildChartSearchParams', () => {
     expect(parsed.hidden.AOR).toBeFalsy();
     expect(parsed.hidden.SPY).toBeFalsy();
     expect(parsed.hidden.VT).toBe(true);
-    expect(parsed.hidden.portfolio).toBe(true);
     expect(parsed.scale).toBe('log');
     expect(parsed.showRebalances).toBe(false);
 
@@ -371,7 +330,7 @@ describe('buildChartSearchParams', () => {
     const sDrift = STRAT_DRIFT_3;
     const sRp = STRAT_RP_63_WEEKLY;
     const sTrend = STRAT_TREND_21_126_WEEKLY;
-    const sVol = STRAT_VOL_15_63_2X_WEEKLY;
+    const sVol = STRAT_VOL_15_63_WEEKLY_BREADTH;
     const kaiPortfolio: Portfolio = {
       name: 'Kai Wealth',
       slices: [
@@ -479,18 +438,21 @@ describe('buildChartSearchParams', () => {
       end_date: null,
     };
 
-    const token = encodeBacktestParam(backtest);
-    const decoded = decodeCustomPortfolioParam(token);
-    expect(decoded).not.toBeNull();
-    expect(decoded?.portfolio?.strategies?.map((s) => s.name)).toEqual([
+    const params = buildChartSearchParams(['VT'], { VT: true }, 'linear', true, undefined, [
+      backtest,
+    ]);
+    const parsed = parseChartUrlState(`?${params.toString()}`);
+    expect(parsed.portfolios).toHaveLength(1);
+    const decoded = parsed.portfolios[0];
+    expect(decoded.portfolio?.strategies?.map((s) => s.name)).toEqual([
       'Risk Parity 63d Weekly',
     ]);
-    expect(decoded?.overlay_strategies?.map((s) => s.name)).toEqual(['DCA +$100 Weekly']);
+    expect(decoded.overlay_strategies?.map((s) => s.name)).toEqual(['DCA +$100 Weekly']);
 
     const imported = importSharedPortfolioSpec(
-      decoded!.portfolio!,
+      decoded.portfolio!,
       {
-        overlay_strategies: decoded!.overlay_strategies,
+        overlay_strategies: decoded.overlay_strategies,
       },
       [],
       []
@@ -757,25 +719,5 @@ describe('buildChartSearchParams', () => {
     expect(parsedMulti.benchmarkTickers).toEqual(['VT', 'SPY']);
     expect(parsedMulti.portfolios[0].benchmark_ticker).toBeUndefined();
     expect(parsedMulti.portfolios[1].benchmark_ticker).toBe('SPY');
-  });
-});
-
-describe('pickHighestSharpeVisible', () => {
-  it('selects the highest-Sharpe currently visible strategy and falls back when all are hidden', () => {
-    const resp = makeResponse({
-      portfolio: 1.4,
-      benchmarks: { AOR: 1.9, VT: 0.9, SPY: 1.2 },
-    });
-
-    expect(pickHighestSharpeVisible(resp, { portfolio: true, AOR: false })).toBe('AOR');
-    expect(pickHighestSharpeVisible(resp, { portfolio: false, AOR: true })).toBe('portfolio');
-    expect(
-      pickHighestSharpeVisible(resp, {
-        portfolio: true,
-        AOR: true,
-        VT: true,
-        SPY: true,
-      })
-    ).toBe('AOR');
   });
 });

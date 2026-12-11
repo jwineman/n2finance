@@ -11,13 +11,12 @@ import {
   YAxis,
 } from 'recharts';
 import type { CommonBacktestView } from '../types';
-import { benchmarkSeriesColor, formatPct } from '../utils';
+import { downsampleSeries, formatPct, resolveEntryColors } from '../utils';
 
 interface DrawdownChartProps {
   data: CommonBacktestView;
   hidden: Record<string, boolean>;
   className?: string;
-  embedded?: boolean;
 }
 
 interface DrawdownTooltipEntry {
@@ -71,59 +70,39 @@ export function DrawdownChart({
   data,
   hidden,
   className = '',
-  embedded = false,
 }: DrawdownChartProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const chartData = useMemo(() => {
-    const raw = data.series;
-    const stride = raw.length > 1400 ? Math.ceil(raw.length / 1000) : 1;
-    const out: Array<Record<string, string | number>> = [];
-    for (let i = 0; i < raw.length; i++) {
-      const p = raw[i];
-      if (stride === 1 || i === 0 || i === raw.length - 1 || i % stride === 0) {
-        const row: Record<string, string | number> = {
-          date: p.date,
-        };
+  const chartData = useMemo(
+    () =>
+      downsampleSeries(data.series).map((p) => {
+        const row: Record<string, string | number> = { date: p.date };
         for (const [k, v] of Object.entries(p.benchmark_dds)) {
           row[k] = v * 100;
         }
-        out.push(row);
-      }
-    }
-    return out;
-  }, [data.series]);
+        return row;
+      }),
+    [data.series]
+  );
+
+  const entryColors = useMemo(() => resolveEntryColors(data.entries), [data.entries]);
 
   return (
     <div
-      className={
-        embedded
-          ? `overflow-hidden rounded-xl border border-slate-800/90 bg-slate-950/60 ${className}`.trim()
-          : `rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-xl shadow-black/30 ${className}`.trim()
-      }
+      className={`overflow-hidden rounded-xl border border-slate-800/90 bg-slate-950/60 ${className}`.trim()}
     >
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
         aria-controls="drawdown-chart-panel"
-        className={
-          embedded
-            ? 'flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-900/50'
-            : 'flex w-full items-center justify-between gap-3 text-left transition hover:opacity-90'
-        }
+        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-900/50"
       >
         <div>
-          <h3
-            className={
-              embedded
-                ? 'text-xs font-semibold tracking-wide text-slate-100 uppercase'
-                : 'text-sm font-semibold tracking-wide text-slate-100 uppercase'
-            }
-          >
+          <h3 className="text-xs font-semibold tracking-wide text-slate-100 uppercase">
             Drawdown (Underwater Curve)
           </h3>
-          <p className={embedded ? 'mt-0.5 text-[11px] text-slate-400' : 'mt-0.5 text-xs text-slate-400'}>
+          <p className="mt-0.5 text-[11px] text-slate-400">
             Peak-to-trough decline from running all-time high
           </p>
         </div>
@@ -145,11 +124,7 @@ export function DrawdownChart({
       {expanded && (
         <div
           id="drawdown-chart-panel"
-          className={
-            embedded
-              ? 'h-[260px] w-full border-t border-slate-800/80 bg-slate-950/35 p-4'
-              : 'mt-4 h-[260px] w-full'
-          }
+          className="h-[260px] w-full border-t border-slate-800/80 bg-slate-950/35 p-4"
         >
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
@@ -184,28 +159,21 @@ export function DrawdownChart({
                 )}
               />
 
-              {(() => {
-                let customBenchIdx = 0;
-                return data.entries.map((entry) => {
-                  const color =
-                    entry.kind === 'backtest'
-                      ? entry.color
-                      : benchmarkSeriesColor(entry.ticker, customBenchIdx++);
-                  return hidden[entry.ticker] ? null : (
-                    <Line
-                      key={entry.ticker}
-                      type="monotone"
-                      dataKey={entry.ticker}
-                      name={entry.label}
-                      stroke={color}
-                      strokeWidth={entry.kind === 'backtest' ? 2.2 : 1.5}
-                      strokeOpacity={0.9}
-                      dot={false}
-                      isAnimationActive={false}
-                    />
-                  );
-                });
-              })()}
+              {data.entries.map((entry) =>
+                hidden[entry.ticker] ? null : (
+                  <Line
+                    key={entry.ticker}
+                    type="monotone"
+                    dataKey={entry.ticker}
+                    name={entry.label}
+                    stroke={entryColors.get(entry.ticker) ?? '#94a3b8'}
+                    strokeWidth={entry.kind === 'backtest' ? 2.2 : 1.5}
+                    strokeOpacity={0.9}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                )
+              )}
             </LineChart>
           </ResponsiveContainer>
         </div>
