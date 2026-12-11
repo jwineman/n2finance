@@ -10,7 +10,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BacktestWindowStrip } from './components/BacktestWindowStrip';
+import {
+  BacktestWindowStrip,
+  resolveChartStartLimiter,
+  type VisibleSeriesStartBound,
+} from './components/BacktestWindowStrip';
 import { DrawdownChart } from './components/DrawdownChart';
 import { EquityChart, type DcaChartMode } from './components/EquityChart';
 import { MetricsTable } from './components/MetricsTable';
@@ -753,9 +757,38 @@ export default function App() {
 
     if (focusedSnap) {
       const rfRate = focusedSnap.risk_free_rate ?? benchmarkData?.risk_free_rate;
+      const visibleBounds: VisibleSeriesStartBound[] = [];
+      for (const bt of backtests) {
+        const key = backtestKey(bt);
+        const snap = snapshots[key];
+        if (!hiddenSeries[key] && snap) {
+          visibleBounds.push({
+            startDate: snap.start_date,
+            limitingTicker: snap.limiting_ticker ?? bt.portfolio.name,
+            seriesLabel:
+              commonView?.entries.find((e) => e.ticker === key)?.label ?? formatBacktestLabel(bt),
+            isFocused: snap === focusedSnap,
+          });
+        }
+      }
+      for (const bench of benchmarkData?.benchmarks ?? []) {
+        if (!hiddenSeries[bench.ticker]) {
+          visibleBounds.push({
+            startDate: bench.start_date,
+            limitingTicker: bench.ticker,
+            seriesLabel: bench.label,
+            isFocused: false,
+          });
+        }
+      }
       return {
         limitingTicker: focusedSnap.limiting_ticker,
         focusedPortfolioLabel: focusedLabel,
+        chartStartLimiter: resolveChartStartLimiter(
+          focusedSnap.start_date,
+          visibleBounds,
+          config.alignToBenchmarks
+        ),
         tickerCoverage: focusedSnap.ticker_coverage ?? [],
         historicalRfUsed: rfRate ? rfRate.kind === 'historical' : true,
         showCoverage: true,
@@ -773,6 +806,7 @@ export default function App() {
     return {
       limitingTicker: youngestBench?.ticker,
       focusedPortfolioLabel: undefined,
+      chartStartLimiter: null,
       tickerCoverage: [],
       historicalRfUsed: (benchmarkData?.risk_free_rate?.kind ?? 'historical') === 'historical',
       showCoverage: false,
@@ -786,6 +820,7 @@ export default function App() {
     backtests,
     commonView?.entries,
     benchmarkData,
+    config.alignToBenchmarks,
   ]);
 
   const builtInBenchmarks: BenchmarkResult[] = useMemo(
@@ -1235,6 +1270,7 @@ export default function App() {
                               historicalRfUsed={windowStripMeta.historicalRfUsed}
                               limitingTicker={windowStripMeta.limitingTicker}
                               focusedPortfolioLabel={windowStripMeta.focusedPortfolioLabel}
+                              chartStartLimiter={windowStripMeta.chartStartLimiter}
                               tickerCoverage={windowStripMeta.tickerCoverage}
                               showPortfolioCoverage={windowStripMeta.showCoverage}
                             />

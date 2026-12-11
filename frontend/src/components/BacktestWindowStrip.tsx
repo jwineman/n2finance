@@ -1,11 +1,59 @@
 import type { TickerCoverage } from '../types';
 
+export interface ChartStartLimiter {
+  readonly ticker: string;
+  readonly startDate: string;
+  readonly seriesLabel: string;
+}
+
+export interface VisibleSeriesStartBound {
+  readonly startDate: string;
+  readonly limitingTicker: string;
+  readonly seriesLabel: string;
+  readonly isFocused: boolean;
+}
+
+/**
+ * Resolves the visible series that actually clamps the shared synced chart start date when
+ * another enabled series starts strictly later than the currently selected portfolio.
+ * Returns `null` when common-window syncing is off or the focused portfolio already sets
+ * (or ties for) the latest start date.
+ */
+export function resolveChartStartLimiter(
+  focusedStartDate: string,
+  visibleSeries: readonly VisibleSeriesStartBound[],
+  alignToCommonWindow: boolean
+): ChartStartLimiter | null {
+  if (!alignToCommonWindow || visibleSeries.length === 0) return null;
+
+  let latest = visibleSeries[0];
+  for (let i = 1; i < visibleSeries.length; i++) {
+    const candidate = visibleSeries[i];
+    if (candidate.startDate > latest.startDate) {
+      latest = candidate;
+    } else if (candidate.startDate === latest.startDate && candidate.isFocused) {
+      latest = candidate;
+    }
+  }
+
+  if (latest.isFocused || latest.startDate <= focusedStartDate) {
+    return null;
+  }
+
+  return {
+    ticker: latest.limitingTicker,
+    startDate: latest.startDate,
+    seriesLabel: latest.seriesLabel,
+  };
+}
+
 interface BacktestWindowStripProps {
   startDate: string;
   avgRfPct: number;
   historicalRfUsed?: boolean;
   limitingTicker?: string;
   focusedPortfolioLabel?: string;
+  chartStartLimiter?: ChartStartLimiter | null;
   tickerCoverage?: readonly TickerCoverage[];
   showPortfolioCoverage: boolean;
 }
@@ -16,6 +64,7 @@ export function BacktestWindowStrip({
   historicalRfUsed = true,
   limitingTicker,
   focusedPortfolioLabel,
+  chartStartLimiter = null,
   tickerCoverage = [],
   showPortfolioCoverage,
 }: BacktestWindowStripProps) {
@@ -24,11 +73,31 @@ export function BacktestWindowStrip({
       ? tickerCoverage.find((c) => c.ticker === limitingTicker)?.first_date.slice(0, 4)
       : undefined) ?? startDate.slice(0, 4);
 
+  const limiterYear = chartStartLimiter?.startDate.slice(0, 4);
+
   return (
     <div className="mt-4 space-y-2.5 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3.5 py-3">
       <div className="flex flex-wrap items-center gap-2 text-xs">
+        {chartStartLimiter && (
+          <span
+            title={`Synced chart MAX start (${chartStartLimiter.startDate}) is clamped by ${chartStartLimiter.ticker} in ${chartStartLimiter.seriesLabel} — toggle off newer series above to expand MAX back to ${limitingYear}.`}
+            className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] text-amber-200"
+          >
+            Chart limited by:{' '}
+            <strong className="font-mono">
+              {chartStartLimiter.ticker} ({limiterYear})
+            </strong>{' '}
+            <span className="text-amber-200/80">in {chartStartLimiter.seriesLabel}</span>
+          </span>
+        )}
         {limitingTicker && (
-          <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] text-amber-200">
+          <span
+            className={
+              chartStartLimiter
+                ? 'rounded-full border border-slate-700/80 bg-slate-900/80 px-2.5 py-0.5 text-[11px] text-slate-300'
+                : 'rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] text-amber-200'
+            }
+          >
             Youngest ticker:{' '}
             <strong className="font-mono">
               {limitingTicker} ({limitingYear})
@@ -57,7 +126,18 @@ export function BacktestWindowStrip({
             ) : (
               'the active portfolio'
             )}{' '}
-            (selected above) — earliest price history sets the backtest start date;{' '}
+            (selected above) —{' '}
+            {chartStartLimiter ? (
+              <>
+                synced chart start ({chartStartLimiter.startDate}) is clamped by{' '}
+                <strong className="font-mono font-medium text-amber-200">
+                  {chartStartLimiter.ticker}
+                </strong>{' '}
+                in {chartStartLimiter.seriesLabel} (hide newer series above to expand MAX);{' '}
+              </>
+            ) : (
+              'earliest price history sets the backtest start date; '
+            )}
             <span className="font-mono text-amber-300">→</span> shows pre-launch proxy backfill.
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
