@@ -1061,10 +1061,23 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(storedPortfolios.map((p: { name: string }) => p.name)).toEqual([
       'Slow & Steady',
       'Risk Adjusted Growth',
-      'Basic Trend Following',
       'Blended 80/20 Risk Adj Growth / Basic Trend Foll',
+      'Basic Trend Following',
     ]);
-    const basicTrend = storedPortfolios[2];
+
+    const blended = storedPortfolios[2];
+    expect(blended.slices).toHaveLength(2);
+    expect(blended.slices[0]).toMatchObject({ kind: 'portfolio', weight: 80 });
+    expect(blended.slices[0].portfolio.name).toBe('Risk Adjusted Growth');
+    expect(blended.slices[1]).toMatchObject({ kind: 'portfolio', weight: 20 });
+    expect(blended.slices[1].portfolio.name).toBe('Basic Trend Following');
+    expect(blended.slices[1].portfolio.strategies.map((s: { name: string }) => s.name)).toEqual([
+      'Trend 21/126d Weekly',
+      'Risk Parity 63d Weekly',
+    ]);
+    expect(blended.strategies.map((s: { name: string }) => s.name)).toEqual(['Drift Band ±3%']);
+
+    const basicTrend = storedPortfolios[3];
     expect(basicTrend.slices).toEqual([
       { kind: 'ticker', symbol: 'VT', weight: 60 },
       { kind: 'ticker', symbol: 'GLDM', weight: 30 },
@@ -1072,16 +1085,9 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     ]);
     expect(basicTrend.strategies.map((s: { name: string }) => s.name)).toEqual([
       'Trend 21/126d Weekly',
+      'Vol Target 15% 63d Weekly Breadth',
       'Risk Parity 63d Weekly',
     ]);
-
-    const blended = storedPortfolios[3];
-    expect(blended.slices).toHaveLength(2);
-    expect(blended.slices[0]).toMatchObject({ kind: 'portfolio', weight: 80 });
-    expect(blended.slices[0].portfolio.name).toBe('Risk Adjusted Growth');
-    expect(blended.slices[1]).toMatchObject({ kind: 'portfolio', weight: 20 });
-    expect(blended.slices[1].portfolio.name).toBe('Basic Trend Following');
-    expect(blended.strategies.map((s: { name: string }) => s.name)).toEqual(['Drift Band ±3%']);
 
     const storedStrategies = JSON.parse(
       window.localStorage.getItem(STRATEGIES_STORAGE_KEY) ?? '[]'
@@ -1090,6 +1096,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       'Drift Band ±3%',
       'Trend 21/126d Weekly',
       'Risk Parity 63d Weekly',
+      'Vol Target 15% 63d Weekly Breadth',
       'DCA +$100 Weekly',
     ]);
 
@@ -1098,7 +1105,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     );
     expect(storedBacktests).toHaveLength(4);
 
-    // Synced URL selects the 4th backtest (index 3: Blended 80/20) by default
+    // Synced URL selects the 4th backtest (index 3: Basic Trend Following) by default
     await waitFor(() => {
       const synced = parseChartUrlState(window.location.search);
       expect(synced.selectedSeries).toEqual({ kind: 'custom', index: 3 });
