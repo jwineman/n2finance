@@ -17,6 +17,7 @@ import type {
   RebalanceCadence,
   Strategy,
   TrendRebalanceFreq,
+  VolTargetMode,
 } from '../types';
 import { DisabledTooltip } from './DisabledTooltip';
 
@@ -75,7 +76,7 @@ export function StrategyEditor({
   // Volatility Targeting fields (unlevered <= 1x; pair with Leverage Max Leverage for margin)
   const [targetVolPct, setTargetVolPct] = useState('');
   const [vtVolLookback, setVtVolLookback] = useState('');
-  const [scaleByBreadth, setScaleByBreadth] = useState(true);
+  const [vtTargetMode, setVtTargetMode] = useState<VolTargetMode>('breadth_scaled');
   const [vtFrequency, setVtFrequency] = useState<TrendRebalanceFreq>('weekly');
 
   // Leverage fields
@@ -239,7 +240,7 @@ export function StrategyEditor({
         name: '',
         target_vol_pct: targetVol,
         vol_lookback_days: lookback,
-        scale_by_breadth: scaleByBreadth,
+        target_mode: vtTargetMode,
         check_frequency: vtFrequency,
       };
     } else if (category === 'leverage') {
@@ -399,7 +400,7 @@ export function StrategyEditor({
     setCashTicker('');
     setTargetVolPct('');
     setVtVolLookback('');
-    setScaleByBreadth(true);
+    setVtTargetMode('breadth_scaled');
     setVtFrequency('weekly');
     setLeverageMode('fixed_ratio');
     setTargetLeverageRatio('');
@@ -875,18 +876,37 @@ export function StrategyEditor({
                 </div>
               </div>
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
-              <input
-                type="checkbox"
-                checked={scaleByBreadth}
-                onChange={(e) => setScaleByBreadth(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500"
-              />
-              <span>Scale target volatility by active trend breadth</span>
-            </label>
-            <p className="text-[11px] text-slate-500">
-              Scales exposure using rolling covariance to hit target vol (unlevered ≤ 1x on its
-              own). Pair with a Leverage (Max Leverage) strategy to unlock dynamic margin borrowing.
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-400">Target Mode</span>
+              <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setVtTargetMode('breadth_scaled')}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    vtTargetMode === 'breadth_scaled'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Breadth-Scaled
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVtTargetMode('fixed')}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    vtTargetMode === 'fixed'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Fixed
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              {vtTargetMode === 'breadth_scaled'
+                ? 'Scales your volatility target down proportionally when upstream strategies (like Trend Following) move assets into cash, so idle risk budget is not concentrated into remaining holdings. Unlevered ≤ 1x on its own; pair with Leverage (Max Leverage) for margin.'
+                : 'Always targets the full portfolio volatility across whichever holdings remain active. Unlevered ≤ 1x on its own; pair with Leverage (Max Leverage) for margin.'}
             </p>
             {showVolTargetError && (
               <p className="text-xs text-amber-400">

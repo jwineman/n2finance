@@ -27,7 +27,7 @@ describe('StrategyEditor deterministic strategy names', () => {
         name: 'Vol Target 15% 63d Weekly Breadth',
         target_vol_pct: 15,
         vol_lookback_days: 63,
-        scale_by_breadth: true,
+        target_mode: 'breadth_scaled',
         check_frequency: 'weekly',
       },
     ];
@@ -321,7 +321,7 @@ describe('StrategyEditor deterministic strategy names', () => {
     });
   });
 
-  it('creates unlevered Volatility Targeting without a Max Leverage input', async () => {
+  it('creates Volatility Targeting with explicit Breadth-Scaled and Fixed target modes without a Max Leverage input', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
 
@@ -339,7 +339,23 @@ describe('StrategyEditor deterministic strategy names', () => {
       name: 'Vol Target 15% 63d Weekly Breadth',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      scale_by_breadth: true,
+      target_mode: 'breadth_scaled',
+      check_frequency: 'weekly',
+    });
+
+    // Switch to Fixed mode
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'volatility_targeting');
+    await user.click(screen.getByRole('button', { name: /^fixed$/i }));
+    await user.type(screen.getByLabelText(/^target volatility \(%\)$/i), '12');
+    await user.type(screen.getByLabelText(/vol lookback/i), '20');
+    expect(screen.getByText('Vol Target 12% 20d Weekly')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'volatility_targeting',
+      name: 'Vol Target 12% 20d Weekly',
+      target_vol_pct: 12,
+      vol_lookback_days: 20,
+      target_mode: 'fixed',
       check_frequency: 'weekly',
     });
   });

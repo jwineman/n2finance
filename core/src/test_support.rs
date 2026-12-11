@@ -8,7 +8,7 @@ use crate::portfolio::{
     Account, AllocationTarget, DayTradePlan, Portfolio, PortfolioSlice, RebalanceTrigger, Trade,
 };
 use crate::strategy::{
-    CashFlowDirection, DcaFrequency, MarketContext, RebalanceCadence, Strategy,
+    CashFlowDirection, DcaFrequency, MarketContext, RebalanceCadence, Strategy, VolTargetMode,
     apply_strategies_recursive,
 };
 use chrono::{Datelike, NaiveDate};
@@ -178,14 +178,14 @@ pub fn trend_following(
 pub fn vol_targeting(
     target_vol_pct: f64,
     vol_lookback_days: usize,
-    scale_by_breadth: bool,
+    target_mode: VolTargetMode,
     check_frequency: TrendRebalanceFreq,
 ) -> Strategy {
     Strategy::VolatilityTargeting {
         name: format!("Vol Target {target_vol_pct}% {vol_lookback_days}d"),
         target_vol_pct,
         vol_lookback_days,
-        scale_by_breadth,
+        target_mode,
         check_frequency,
     }
     .validate()

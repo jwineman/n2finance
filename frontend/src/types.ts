@@ -17,6 +17,7 @@ export type CashFlowDirection = 'contribute' | 'withdraw';
 export type DcaFrequency = 'weekly' | 'biweekly' | 'monthly' | 'quarterly';
 export type RebalanceCadence = 'daily' | 'monthly' | 'quarterly' | 'yearly';
 export type DividendPolicy = 'water_fill' | 'drip';
+export type VolTargetMode = 'fixed' | 'breadth_scaled';
 export type LeverageCheckFreq = 'daily' | 'weekly' | 'monthly' | 'quarterly';
 
 export type BorrowRate =
@@ -69,7 +70,7 @@ export type Strategy =
       name: string;
       target_vol_pct: number;
       vol_lookback_days: number;
-      scale_by_breadth: boolean;
+      target_mode: VolTargetMode;
       check_frequency: TrendRebalanceFreq;
     }
   | {

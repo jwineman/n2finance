@@ -112,6 +112,18 @@ pub enum DividendPolicy {
     Drip,
 }
 
+/// Controls how [`Strategy::VolatilityTargeting`] adjusts its volatility target when upstream
+/// strategies (such as [`Strategy::TrendFollowing`]) move part of the portfolio into cash.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolTargetMode {
+    /// Always target the full `target_vol_pct` across whichever holdings remain active.
+    Fixed,
+    /// Scale `target_vol_pct` proportionally by active trend breadth so idle risk budget sits in cash.
+    #[default]
+    BreadthScaled,
+}
+
 /// Annualized financing rate charged on negative (borrowed) cash balances.
 ///
 /// Positive cash balances always earn the prevailing risk-free rate (`^IRX` or fixed RF);
@@ -317,8 +329,8 @@ pub enum Strategy {
         name: String,
         target_vol_pct: f64,
         vol_lookback_days: usize,
-        #[serde(default = "default_scale_by_breadth")]
-        scale_by_breadth: bool,
+        #[serde(default)]
+        target_mode: VolTargetMode,
         check_frequency: TrendRebalanceFreq,
     },
     Leverage {
@@ -334,10 +346,6 @@ pub enum Strategy {
         #[serde(default, alias = "mode")]
         policy: DividendPolicy,
     },
-}
-
-fn default_scale_by_breadth() -> bool {
-    true
 }
 
 impl Strategy {
@@ -508,7 +516,7 @@ impl Strategy {
                 name,
                 target_vol_pct,
                 vol_lookback_days,
-                scale_by_breadth,
+                target_mode,
                 check_frequency,
             } => {
                 let clean_name = sanitize_strategy_name(name, "Volatility Targeting");
@@ -529,7 +537,7 @@ impl Strategy {
                     name: clean_name,
                     target_vol_pct: *target_vol_pct,
                     vol_lookback_days: *vol_lookback_days,
-                    scale_by_breadth: *scale_by_breadth,
+                    target_mode: *target_mode,
                     check_frequency: *check_frequency,
                 })
             }
@@ -691,7 +699,7 @@ impl Strategy {
                 name,
                 target_vol_pct,
                 vol_lookback_days,
-                scale_by_breadth,
+                target_mode,
                 check_frequency,
             } => apply_volatility_targeting(
                 account,
@@ -701,7 +709,7 @@ impl Strategy {
                 *target_vol_pct,
                 *vol_lookback_days,
                 explicit_max_leverage.unwrap_or(1.0),
-                *scale_by_breadth,
+                *target_mode,
                 *check_frequency,
             ),
             Self::Leverage { name, mode, .. } => apply_leverage(account, plan, ctx, name, mode),
@@ -1437,7 +1445,7 @@ fn apply_volatility_targeting(
     target_vol_pct: f64,
     vol_lookback_days: usize,
     max_leverage: f64,
-    scale_by_breadth: bool,
+    target_mode: VolTargetMode,
     check_frequency: TrendRebalanceFreq,
 ) -> (Account, DayTradePlan) {
     if !should_check_trend(
@@ -1493,10 +1501,9 @@ fn apply_volatility_targeting(
 
     let breadth = breadth_sum / (eligible_indices.len() as f64);
     let max_vol = target_vol_pct / 100.0;
-    let effective_target_vol = if scale_by_breadth {
-        max_vol * breadth
-    } else {
-        max_vol
+    let effective_target_vol = match target_mode {
+        VolTargetMode::BreadthScaled => max_vol * breadth,
+        VolTargetMode::Fixed => max_vol,
     };
 
     let mut final_weights = if effective_target_vol <= WEIGHT_EPSILON {
@@ -2489,7 +2496,7 @@ mod tests {
             name: "Zero Vol".to_string(),
             target_vol_pct: 0.0,
             vol_lookback_days: 20,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Weekly,
         };
         assert!(bad_vt_vol.validate().is_err());
@@ -2498,7 +2505,7 @@ mod tests {
             name: "Too Short".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 2,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Weekly,
         };
         assert!(bad_vt_lookback.validate().is_err());
@@ -2565,7 +2572,7 @@ mod tests {
             name: "Vol Target 15%".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Daily,
         }
         .validate()
@@ -2629,7 +2636,7 @@ mod tests {
             name: "Vol Target 10%".to_string(),
             target_vol_pct: 10.0,
             vol_lookback_days: 10,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Daily,
         }
         .validate()
@@ -2687,14 +2694,14 @@ mod tests {
             name: "VT Breadth".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Daily,
         };
         let vt_fixed = Strategy::VolatilityTargeting {
             name: "VT Fixed".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            scale_by_breadth: false,
+            target_mode: VolTargetMode::Fixed,
             check_frequency: TrendRebalanceFreq::Daily,
         };
         let max_lev = Strategy::Leverage {
@@ -2780,7 +2787,7 @@ mod tests {
             name: "VT 15%".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Daily,
         };
         let max_lev = Strategy::Leverage {
@@ -2941,7 +2948,7 @@ mod tests {
             name: "VT".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Daily,
         };
         let drift = Strategy::DriftBandRebalance {
@@ -3279,7 +3286,7 @@ mod tests {
             name: "Vol Target 15%".to_string(),
             target_vol_pct: 15.0,
             vol_lookback_days: 10,
-            scale_by_breadth: true,
+            target_mode: VolTargetMode::BreadthScaled,
             check_frequency: TrendRebalanceFreq::Weekly,
         }
         .validate()
@@ -3590,7 +3597,12 @@ mod tests {
                 .strategies([
                     risk_parity(10, TrendRebalanceFreq::Weekly),
                     trend_following(3, 8, TrendRebalanceFreq::Weekly),
-                    vol_targeting(15.0, 10, true, TrendRebalanceFreq::Weekly),
+                    vol_targeting(
+                        15.0,
+                        10,
+                        VolTargetMode::BreadthScaled,
+                        TrendRebalanceFreq::Weekly,
+                    ),
                     Strategy::Leverage {
                         name: "Max Leverage 2x".to_string(),
                         mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
@@ -3615,7 +3627,12 @@ mod tests {
                     10.0,
                     vec![trend_following(2, 5, TrendRebalanceFreq::Daily)],
                 )
-                .strategy(vol_targeting(15.0, 10, true, TrendRebalanceFreq::Weekly))
+                .strategy(vol_targeting(
+                    15.0,
+                    10,
+                    VolTargetMode::BreadthScaled,
+                    TrendRebalanceFreq::Weekly,
+                ))
                 .strategy(Strategy::Leverage {
                     name: "Max Leverage 2x".to_string(),
                     mode: LeverageMode::MaxLeverage { max_leverage: 2.0 },
@@ -3736,7 +3753,12 @@ mod tests {
         let canonical_strats = vec![
             risk_parity(10, TrendRebalanceFreq::Daily),
             trend_following(2, 6, TrendRebalanceFreq::Daily),
-            vol_targeting(15.0, 10, true, TrendRebalanceFreq::Daily),
+            vol_targeting(
+                15.0,
+                10,
+                VolTargetMode::BreadthScaled,
+                TrendRebalanceFreq::Daily,
+            ),
             drift_band(3.0),
         ];
         let mut reversed_strats = canonical_strats.clone();
