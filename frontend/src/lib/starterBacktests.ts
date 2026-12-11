@@ -1,9 +1,8 @@
 import type { Portfolio, Strategy } from '../types';
 import {
   backtestKey,
-  savePortfolioByAllocationKey,
+  MAX_SAVED_PORTFOLIOS,
   upsertBacktest,
-  upsertPortfolio,
   type Backtest,
 } from './portfolioStore';
 import { normalizePortfolio, portfolioKey, upsertStrategy } from './strategyStore';
@@ -28,6 +27,15 @@ const TREND_21_126_WEEKLY: Strategy = {
   slow_lookback_days: 126,
   check_frequency: 'weekly',
   cash_ticker: null,
+};
+
+const VOL_TARGET_15_63_WEEKLY_BREADTH: Strategy = {
+  kind: 'volatility_targeting',
+  name: 'Vol Target 15% 63d Weekly Breadth',
+  target_vol_pct: 15,
+  vol_lookback_days: 63,
+  target_mode: 'breadth_scaled',
+  check_frequency: 'weekly',
 };
 
 const RISK_PARITY_63D_WEEKLY: Strategy = {
@@ -74,7 +82,7 @@ const RISK_ADJUSTED_GROWTH_PORTFOLIO: Portfolio = {
   ],
 };
 
-const BASIC_TREND_FOLLOWING_PORTFOLIO: Portfolio = {
+const BLENDED_BASIC_TREND_SLICE: Portfolio = {
   name: 'Basic Trend Following',
   slices: [
     { kind: 'ticker', symbol: 'VT', weight: 60 },
@@ -88,9 +96,19 @@ const BLENDED_80_20_PORTFOLIO: Portfolio = {
   name: 'Blended 80/20 Risk Adj Growth / Basic Trend Foll',
   slices: [
     { kind: 'portfolio', portfolio: RISK_ADJUSTED_GROWTH_PORTFOLIO, weight: 80 },
-    { kind: 'portfolio', portfolio: BASIC_TREND_FOLLOWING_PORTFOLIO, weight: 20 },
+    { kind: 'portfolio', portfolio: BLENDED_BASIC_TREND_SLICE, weight: 20 },
   ],
   strategies: [DRIFT_BAND_3_PCT],
+};
+
+const BASIC_TREND_FOLLOWING_PORTFOLIO: Portfolio = {
+  name: 'Basic Trend Following',
+  slices: [
+    { kind: 'ticker', symbol: 'VT', weight: 60 },
+    { kind: 'ticker', symbol: 'GLDM', weight: 30 },
+    { kind: 'ticker', symbol: 'IBIT', weight: 10 },
+  ],
+  strategies: [TREND_21_126_WEEKLY, VOL_TARGET_15_63_WEEKLY_BREADTH, RISK_PARITY_63D_WEEKLY],
 };
 
 export const DEFAULT_STARTER_BACKTESTS: readonly StarterBacktestDef[] = [
@@ -103,11 +121,11 @@ export const DEFAULT_STARTER_BACKTESTS: readonly StarterBacktestDef[] = [
     overlayStrategies: [DRIFT_BAND_3_PCT],
   },
   {
-    portfolio: BASIC_TREND_FOLLOWING_PORTFOLIO,
+    portfolio: BLENDED_80_20_PORTFOLIO,
     overlayStrategies: [],
   },
   {
-    portfolio: BLENDED_80_20_PORTFOLIO,
+    portfolio: BASIC_TREND_FOLLOWING_PORTFOLIO,
     overlayStrategies: [],
     defaultSelected: true,
   },
@@ -121,10 +139,17 @@ function collectPortfolioStrategies(portfolio: Portfolio): Strategy[] {
   return [...own, ...nested];
 }
 
+function normalizeName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
 /**
  * Ensures the default starter portfolios, strategies, and backtests are populated when the user
  * visits the app without a `?d` (or legacy `?data`/`?series`) URL parameter.
- * Reuses any existing identical portfolios/strategies so user data is never duplicated.
+ *
+ * When a user's localStorage contains a conflicting portfolio (matching a starter's name or
+ * structural content key), the canonical starter definition takes precedence while unrelated
+ * user portfolios are preserved up to `MAX_SAVED_PORTFOLIOS`.
  */
 export function prepopulateStarterBacktests(
   existingPortfolios: readonly Portfolio[],
@@ -136,10 +161,10 @@ export function prepopulateStarterBacktests(
   backtests: Backtest[];
   selectedBacktestKey: string | null;
 } {
-  let portfolios = [...existingPortfolios];
   let strategies = [...existingStrategies];
   let backtests = [...existingBacktests];
   let selectedBacktestKey: string | null = null;
+  const starterPortfolios: Portfolio[] = [];
 
   for (const starter of DEFAULT_STARTER_BACKTESTS) {
     for (const strat of collectPortfolioStrategies(starter.portfolio)) {
@@ -153,38 +178,11 @@ export function prepopulateStarterBacktests(
       overlayStrategies.push(res.saved);
     }
 
-    const candidate = normalizePortfolio(starter.portfolio);
-    const targetKey = portfolioKey(candidate);
-    const identicalExisting = portfolios.find((p) => portfolioKey(p) === targetKey);
-
-    let portfolio: Portfolio;
-    if (identicalExisting) {
-      portfolio = identicalExisting;
-    } else {
-      const attempt = savePortfolioByAllocationKey(portfolios, candidate);
-      if (attempt.ok) {
-        portfolios = attempt.items;
-        portfolio = attempt.saved;
-      } else {
-        let suffix = 2;
-        let candidateName = `${candidate.name} ${suffix}`;
-        while (
-          portfolios.some((p) => p.name.trim().toLowerCase() === candidateName.toLowerCase())
-        ) {
-          suffix += 1;
-          candidateName = `${candidate.name} ${suffix}`;
-        }
-        const upserted = upsertPortfolio(portfolios, {
-          ...candidate,
-          name: candidateName,
-        });
-        portfolios = upserted.items;
-        portfolio = upserted.saved;
-      }
-    }
+    const canonical = normalizePortfolio(starter.portfolio);
+    starterPortfolios.push(canonical);
 
     const btRes = upsertBacktest(backtests, {
-      portfolio,
+      portfolio: canonical,
       overlay_strategies: overlayStrategies,
       initial_capital: 10000,
       risk_free_rate: { kind: 'historical' },
@@ -201,6 +199,17 @@ export function prepopulateStarterBacktests(
   for (const strat of DEFAULT_STARTER_STRATEGIES) {
     strategies = upsertStrategy(strategies, strat).items;
   }
+
+  const starterNames = new Set(starterPortfolios.map((p) => normalizeName(p.name)));
+  const starterKeys = new Set(starterPortfolios.map((p) => portfolioKey(p)));
+  const nonConflictingUserPortfolios = existingPortfolios
+    .map((p) => normalizePortfolio(p))
+    .filter((p) => !starterNames.has(normalizeName(p.name)) && !starterKeys.has(portfolioKey(p)));
+
+  const portfolios = [...starterPortfolios, ...nonConflictingUserPortfolios].slice(
+    0,
+    MAX_SAVED_PORTFOLIOS
+  );
 
   return { portfolios, strategies, backtests, selectedBacktestKey };
 }
