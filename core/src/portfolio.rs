@@ -39,7 +39,7 @@ pub(crate) const REPORTABLE_DOLLAR_EPSILON: f64 = 1e-6;
 
 /// Same "close enough to zero" rounding-dust cutoff as [`DOLLAR_EPSILON`], but for share counts
 /// (one trillionth of a share).
-const SHARE_EPSILON: f64 = 1e-12;
+pub(crate) const SHARE_EPSILON: f64 = 1e-12;
 
 /// Smallest positive number (one trillionth) we consider safe to divide by.
 ///
@@ -258,7 +258,7 @@ impl DayTradePlan {
 }
 
 /// Live recursive simulated portfolio state holding shares, cash, and active weights.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Account {
     pub name: String,
     pub cash: f64,
@@ -595,18 +595,6 @@ impl Portfolio {
         }
     }
 
-    /// Returns true if any node in this portfolio tree has any strategy attached.
-    #[must_use]
-    pub fn has_any_strategy(&self) -> bool {
-        if !self.strategies.is_empty() {
-            return true;
-        }
-        self.slices.iter().any(|slice| match &slice.target {
-            AllocationTarget::Ticker { .. } => false,
-            AllocationTarget::Portfolio { portfolio } => portfolio.has_any_strategy(),
-        })
-    }
-
     /// Returns true if any node in this portfolio tree uses a `TrendFollowing` strategy.
     #[must_use]
     pub fn has_trend_strategy(&self) -> bool {
@@ -729,7 +717,6 @@ impl Account {
         Ok(total)
     }
 
-    /// Rolls up market value per unique leaf ticker across the tree (plus `"CASH"` when non-negligible).
     /// Returns aggregated share counts per leaf ticker across this portfolio and all sub-portfolios.
     #[must_use]
     pub fn leaf_shares(&self) -> BTreeMap<String, f64> {
@@ -789,11 +776,6 @@ impl Account {
         Ok(())
     }
 
-    /// Computes rolled-up percentage weights (`0..=100`) per unique leaf ticker across the tree.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BacktestError::MissingPrice`] if any leaf price is missing.
     /// Returns total cash across this portfolio and all nested sub-portfolios
     /// (negative when levered on margin).
     #[must_use]
@@ -807,6 +789,12 @@ impl Account {
         cash
     }
 
+    /// Computes rolled-up percentage weights (`0..=100`) per unique leaf ticker across the tree
+    /// (including `"CASH"` when its absolute share of equity is at least `0.05%`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BacktestError::MissingPrice`] if any leaf price is missing.
     pub fn leaf_weights_pct(
         &self,
         prices: &BTreeMap<String, f64>,
@@ -819,6 +807,7 @@ impl Account {
         }
         let mut pcts: BTreeMap<String, f64> = values
             .into_iter()
+            .filter(|(k, _)| k != "CASH")
             .map(|(k, v)| (k, (v / total) * 100.0))
             .collect();
         let cash_pct = (self.total_cash() / total) * 100.0;
@@ -992,27 +981,14 @@ impl Account {
     /// [`Account`] value:
     /// - The root starts with [`DividendPolicy::default`] (`WaterFill`), and any node carrying
     ///   [`Strategy::DividendReinvestment`] sets the active [`DividendPolicy`] for its subtree.
+    /// Processes ex-dividend cash payouts across the account tree, returning `(next_account,
+    /// gross_dividends_cash)` where `gross_dividends_cash` is the total dollar dividends paid
+    /// across both DRIP and Water-Fill leaves for taxable income accounting.
+    ///
     /// - Under [`DividendPolicy::Drip`], each leaf reinvests its cash dividend back into the same
     ///   paying ticker.
     /// - Under [`DividendPolicy::WaterFill`], cash dividends are pooled and deployed into the most
     ///   underweight active slices via [`Self::water_fill_cash`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BacktestError::MissingPrice`] if any required leaf price is missing.
-    pub fn apply_dividends(
-        self,
-        ex_div_prices: &BTreeMap<String, f64>,
-        day_div_yields: &BTreeMap<String, f64>,
-        date: &str,
-    ) -> Result<Self, BacktestError> {
-        let (next, _) = self.apply_dividends_with_total(ex_div_prices, day_div_yields, date)?;
-        Ok(next)
-    }
-
-    /// Processes ex-dividend cash payouts across the account tree, returning `(next_account,
-    /// gross_dividends_cash)` where `gross_dividends_cash` is the total dollar dividends paid
-    /// across both DRIP and Water-Fill leaves for taxable income accounting.
     ///
     /// # Errors
     ///
@@ -1305,6 +1281,21 @@ impl Account {
         date: &str,
     ) -> Result<Vec<Trade>, BacktestError> {
         let before_shares = before.leaf_shares();
+        Self::diff_trades_from_shares(&before_shares, after, prices, date)
+    }
+
+    /// Computes netted buy/sell trades from a pre-captured `before_shares` snapshot to `after`,
+    /// avoiding cloning the full [`Account`] tree when only share deltas are needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BacktestError::MissingPrice`] if any traded ticker is missing a valid price.
+    pub fn diff_trades_from_shares(
+        before_shares: &BTreeMap<String, f64>,
+        after: &Self,
+        prices: &BTreeMap<String, f64>,
+        date: &str,
+    ) -> Result<Vec<Trade>, BacktestError> {
         let after_shares = after.leaf_shares();
         let tickers: BTreeSet<&str> = before_shares
             .keys()
@@ -1338,20 +1329,6 @@ impl Account {
             });
         }
         Ok(trades)
-    }
-
-    /// Evaluates per-node rebalance rules across the tree with an empty daily plan (no-op unless
-    /// depleted), returning the updated [`Account`] directly.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BacktestError::MissingPrice`] if any leaf price is missing.
-    pub fn rebalance(
-        &self,
-        prices: &BTreeMap<String, f64>,
-        date: &str,
-    ) -> Result<Self, BacktestError> {
-        self.rebalance_with_plan(&DayTradePlan::default(), prices, date)
     }
 
     pub(crate) fn rebalance_with_plan(
@@ -1604,7 +1581,6 @@ mod tests {
             dates: &dates,
             prices_by_ticker: &slices,
             valuation_prices_by_ticker: &slices,
-            risk_free_rate_pct: 0.0,
         };
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
 
@@ -1665,7 +1641,6 @@ mod tests {
             dates: &dates,
             prices_by_ticker: &slices,
             valuation_prices_by_ticker: &slices,
-            risk_free_rate_pct: 0.0,
         };
         let (planned, plan) = apply_strategies_recursive(live.clone(), &ctx);
 
@@ -1698,7 +1673,9 @@ mod tests {
         let live = Account::from_portfolio(&spec, 10_000.0, &p0, "2024-01-02").expect("init");
 
         let p1 = prices(&[("SPY", 180.0), ("GLDM", 70.0)]);
-        let after = live.rebalance(&p1, "2024-01-03").expect("rebalance");
+        let after = DayTradePlan::default()
+            .execute(&live, &p1, "2024-01-03")
+            .expect("rebalance");
         let trades = Account::diff_trades(&live, &after, &p1, "2024-01-03").expect("diff");
         assert!(trades.is_empty());
         assert_eq!(after, live);

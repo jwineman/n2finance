@@ -52,12 +52,6 @@ pub fn find_benchmark(ticker: &str) -> Option<&'static BenchmarkDef> {
     BENCHMARKS.iter().find(|b| b.ticker == ticker)
 }
 
-/// Returns true if `ticker` is a known built-in benchmark symbol.
-#[must_use]
-pub fn is_known_benchmark(ticker: &str) -> bool {
-    find_benchmark(ticker).is_some()
-}
-
 /// Returns all built-in benchmark tickers in canonical display order.
 #[must_use]
 pub fn all_benchmark_tickers() -> Vec<&'static str> {

@@ -4,18 +4,18 @@ Full-stack portfolio & composable strategy backtesting web application written i
 
 ## Architecture
 
-- **`core/` (`backtester-core`)**: Pure, I/O-free Rust quant engine (`portfolio`, `strategy`, `backtest`, `tax`, `market_data`, `yahoo_parse`, `benchmarks`, `share`, `og_chart`). Compiles to both native targets (for fast tests) and `wasm32-unknown-unknown`. All side effects (HTTP, KV, clocks) live outside `core/`.
-- **`worker/` (`portfolio-backtester-worker`)**: Cloudflare Workers WASM adapter (`workers-rs`) serving `/api/*`, server-side Open Graph metadata/PNG chart thumbnails (`/api/og-chart.png`), and SPA routes (`/`, `/backtest/chart`, `/backtest/data`, `/portfolios`, `/strategies`) backed by **Cloudflare KV** (`MARKET_CACHE`) and native Workers `Fetch`.
+- **`core/` (`backtester-core`)**: Pure, I/O-free Rust quant engine (`portfolio`, `strategy`, `backtest`, `tax`, `fees`, `market_data`, `yahoo_parse`, `benchmarks`, `share`, `og_chart`, `models`, `error`). Compiles to both native targets (for fast tests) and `wasm32-unknown-unknown`. All side effects (HTTP, KV, clocks) live outside `core/`.
+- **`worker/` (`portfolio-backtester-worker`)**: Cloudflare Workers WASM adapter (`workers-rs`) serving `/api/health`, `/api/backtest`, server-side Open Graph metadata/PNG chart thumbnails (`/api/og-chart.png`), and SPA routes (`/`, `/backtest`, `/backtest/chart`, `/backtest/data`, `/portfolios`, `/strategies`) backed by **Cloudflare KV** (`MARKET_CACHE`), a bounded in-isolate backtest response cache, and native Workers `Fetch`.
 - **`frontend/`**: React 19 + TypeScript + Vite 6 + Tailwind v4 SPA served via Cloudflare Workers Static Assets (`wrangler.jsonc`).
 - **`data/indexes/` & `scripts/`**: Optional pre-inception historical index manifest (`data/indexes/manifest.json`) and KV import scripts (`scripts/import-indexes.mjs`) for extending ETF backtests prior to fund inception when you provide local CSVs.
 
 ## Key Features
 
 - **Composable Recursive Portfolios & Phase-Ordered Strategies**: Nest portfolios inside portfolios and attach deterministic strategies that execute in canonical phase order:
-  1. **DCA (Contributions & Withdrawals)** — water-filling underweight slices on contributions and trimming overweight slices on withdrawals, with dual Time-Weighted (TWR) and Money-Weighted (XIRR / Dollar Wealth) analytics.
+  1. **DCA (Contributions & Withdrawals)**, **Dividend Reinvestment (Water-Fill / DRIP)**, & **Annual Tax Drag** (April 15 prior-year ST/LT/dividend tax settlement with IRS-style loss carryforwards) — plus dual Time-Weighted (TWR) and Money-Weighted (XIRR / Dollar Wealth) analytics.
   2. **Risk Parity** — rolling inverse-volatility (`1/σ`) dynamic asset weighting.
   3. **Trend Following** — moving-average crossover regime filter routing risk-off exposure to cash or a defensive ETF.
-  4. **Volatility Targeting** — rolling realized-volatility scaling with bounded margin leverage and optional breadth scaling.
+  4. **Volatility Targeting & Leverage** — rolling realized-volatility scaling (fixed or breadth-scaled) and composable Fixed Ratio, Fixed Debt, or Max Leverage overlays with daily margin interest accrual.
   5. **Drift Band & Time-Based Rebalancing** — threshold or calendar/interval rebalancing.
 - **Interactive Analytics (`/backtest/chart` & `/backtest/data`)**:
   - Growth of $10,000 equity curve with synchronized collapsible **Exposure & Allocation** (Gross Exposure & Leverage + Portfolio Weights Over Time) and **Drawdown** charts.
@@ -36,8 +36,9 @@ Everything runs locally on Cloudflare's `workerd` runtime (with local KV persist
 npm ci
 npm --prefix frontend ci
 
-# Optional: import any local pre-inception historical index CSVs placed in data/indexes/
+# Optional: import local pre-inception historical index CSVs into KV, or seed remote KV from local Wrangler state
 npm run import:indexes
+npm run seed:cf -- --dry-run
 
 # Build React UI + compile Rust WASM Worker + start local server
 npm run dev:cf
@@ -52,9 +53,9 @@ Wrangler serves both the React SPA and `/api/*` endpoints at `http://localhost:8
 ```bash
 # Rust formatting, Clippy lints, WASM compilation check, and unit + integration tests
 cargo fmt --all -- --check
-cargo clippy --offline --all-targets -- -D warnings
-cargo check --offline -p portfolio-backtester-worker --target wasm32-unknown-unknown
-cargo test --offline
+cargo clippy --locked --all-targets -- -D warnings
+cargo check --locked -p portfolio-backtester-worker --target wasm32-unknown-unknown
+cargo test --locked
 
 # Frontend tests (Vitest + React Testing Library) and production build
 npm run test:frontend

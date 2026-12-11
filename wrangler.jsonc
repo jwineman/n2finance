@@ -8,14 +8,14 @@
     "watch_dir": ["core/src", "worker/src"]
   },
   // Serves the built React SPA (`npm run build:frontend`) from the same Worker,
-  // while routing all `/api/*` calls directly to the Rust WebAssembly Worker.
+  // while routing `/api/*` and OG-injected SPA HTML paths through the Rust WebAssembly Worker first.
   "assets": {
     "directory": "./frontend/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/", "/backtest", "/backtest/chart", "/backtest/data", "/portfolios", "/strategies"]
   },
-  // Yahoo Finance daily price cache (1 JSON blob per ticker + metadata on the key).
+  // Market data KV cache (`bars:<SYMBOL>`, `bars:IDX-*` index backfills, `missing:<SYMBOL>` tombstones).
   // Real namespace ID is injected from CLOUDFLARE_KV_NAMESPACE_ID (.env or GitHub Actions).
   "kv_namespaces": [
     {
