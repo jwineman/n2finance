@@ -946,14 +946,8 @@ fn apply_trend_following(
     (account, plan)
 }
 
-/// Allocates a dollar cash flow across slices via exact closed-form water-filling:
-/// - **Contributions (`deployable > 0`)**: raises the most underweight slice(s) first (lowest
-///   `value_i / norm_weight_i`), equalizing them up to each subsequent slice until all active
-///   slices reach target, then distributes any remaining cash across all active slices at target weights.
-/// - **Withdrawals (`deployable < 0`)**: drains any zero-target holdings first, then sells from
-///   the most overweight slice(s) first (highest `value_i / norm_weight_i`) until all active
-///   slices reach target, then withdraws proportionally across all active slices.
-/// `(idx, normalized_weight, current_value, fullness_ratio = value / norm_weight)`
+/// Builds `(idx, normalized_weight, current_value, fullness_ratio = value / norm_weight)` tuples
+/// for active slices participating in water-fill allocation.
 fn build_water_fill_items(
     slice_values: &[f64],
     active_weights: &[f64],
@@ -975,6 +969,13 @@ fn build_water_fill_items(
         .collect()
 }
 
+/// Allocates a dollar cash flow across slices via exact closed-form water-filling:
+/// - **Contributions (`deployable > 0`)**: raises the most underweight slice(s) first (lowest
+///   `value_i / norm_weight_i`), equalizing them up to each subsequent slice until all active
+///   slices reach target, then distributes any remaining cash across all active slices at target weights.
+/// - **Withdrawals (`deployable < 0`)**: drains any zero-target holdings first, then sells from
+///   the most overweight slice(s) first (highest `value_i / norm_weight_i`) until all active
+///   slices reach target, then withdraws proportionally across all active slices.
 pub(crate) fn water_fill_slice_deltas(
     slice_values: &[f64],
     active_weights: &[f64],
