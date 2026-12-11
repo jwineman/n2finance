@@ -2,7 +2,7 @@
 /**
  * Parses optional local historical index CSVs from `data/indexes/` (configured in
  * `data/indexes/manifest.json`) and imports them into local or remote Cloudflare KV
- * (`MARKET_CACHE`) using the exact `bars:<SYMBOL>` + `CachedTickerInfo` format expected
+ * (`MARKET_CACHE`) using the exact `bars:<SYMBOL>` + `TickerMetadata` format expected
  * by `worker/src/cache.rs` (`CloudflareKvDataStore`).
  *
  * Usage:
@@ -12,31 +12,18 @@
  *   npm run import:indexes -- --only IDX-SGCTA
  */
 
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
-import { isValidRealKvNamespaceId, resolveKvNamespaceId } from './wrangler-env.mjs';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.resolve(__dirname, '..');
+import {
+  formatBytes,
+  readLocalCachedBars,
+  requireFlagValue,
+  runWranglerBulkPut,
+} from './kv-utils.mjs';
+import { isValidRealKvNamespaceId, resolveKvNamespaceId, ROOT_DIR } from './wrangler-env.mjs';
 
 const INDEXES_DIR = path.join(ROOT_DIR, 'data', 'indexes');
 const MANIFEST_PATH = path.join(INDEXES_DIR, 'manifest.json');
-const DEFAULT_WRANGLER_KV_DIR = path.join(ROOT_DIR, '.wrangler', 'state', 'v3', 'kv');
-const MAX_BATCH_BYTES = 25 * 1024 * 1024;
-
-function requireFlagValue(argv, idx, flag) {
-  const val = argv[idx];
-  if (!val || val.startsWith('-')) {
-    console.error(`Missing value for ${flag}`);
-    process.exit(1);
-  }
-  return val;
-}
 
 function parseArgs(argv) {
   const opts = {
@@ -97,12 +84,6 @@ Options:
   --namespace-id <id>   Explicit KV namespace ID (defaults to CLOUDFLARE_KV_NAMESPACE_ID)
   --preview             Target the preview namespace
   -h, --help            Show this help message`);
-}
-
-function formatBytes(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function normalizeDate(raw) {
@@ -244,43 +225,6 @@ function compoundReturnsToBars(dailyReturns) {
   return bars;
 }
 
-function readLocalCachedBars(symbol) {
-  const nsObjDir = path.join(DEFAULT_WRANGLER_KV_DIR, 'miniflare-KVNamespaceObject');
-  if (!fs.existsSync(nsObjDir)) return null;
-
-  const sqliteFiles = fs
-    .readdirSync(nsObjDir)
-    .filter((f) => f.endsWith('.sqlite') && f !== 'metadata.sqlite');
-
-  for (const file of sqliteFiles) {
-    const db = new DatabaseSync(path.join(nsObjDir, file), { readOnly: true });
-    try {
-      const hasTable = db
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_mf_entries'")
-        .get();
-      if (!hasTable) continue;
-      const row = db
-        .prepare('SELECT blob_id FROM _mf_entries WHERE key = ?')
-        .get(`bars:${symbol}`);
-      if (!row?.blob_id || !/^[a-f0-9]+$/i.test(String(row.blob_id))) continue;
-
-      const subdirs = fs.readdirSync(DEFAULT_WRANGLER_KV_DIR, { withFileTypes: true });
-      for (const dirent of subdirs) {
-        if (!dirent.isDirectory() || dirent.name === 'miniflare-KVNamespaceObject') continue;
-        const candidate = path.join(DEFAULT_WRANGLER_KV_DIR, dirent.name, 'blobs', String(row.blob_id));
-        if (fs.existsSync(candidate)) {
-          return JSON.parse(fs.readFileSync(candidate, 'utf8'));
-        }
-      }
-    } catch {
-      // Ignore unreadable sqlite shards
-    } finally {
-      db.close();
-    }
-  }
-  return null;
-}
-
 function computeOverlapCorrelation(indexBars, liveBars) {
   const idxMap = new Map(indexBars.map((b) => [b.date, b.adj_close]));
   const common = [];
@@ -319,26 +263,6 @@ function computeOverlapCorrelation(indexBars, liveBars) {
     from: common[0].date,
     to: common[common.length - 1].date,
   };
-}
-
-function chunkForBulkPut(records) {
-  const batches = [];
-  let current = [];
-  let currentBytes = 2;
-
-  for (const rec of records) {
-    const item = { key: rec.key, value: rec.value, metadata: rec.metadata };
-    const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1;
-    if (current.length > 0 && currentBytes + itemBytes > MAX_BATCH_BYTES) {
-      batches.push(current);
-      current = [];
-      currentBytes = 2;
-    }
-    current.push(item);
-    currentBytes += itemBytes;
-  }
-  if (current.length > 0) batches.push(current);
-  return batches;
 }
 
 function main() {
@@ -450,46 +374,21 @@ function main() {
     process.exit(1);
   }
 
-  const batches = chunkForBulkPut(records);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-index-import-'));
-  let exitCode = 0;
+  console.log(
+    `\nImporting ${records.length} index series into ${opts.mode.toUpperCase()} Cloudflare KV...`
+  );
 
-  try {
-    console.log(
-      `\nImporting ${records.length} index series into ${opts.mode.toUpperCase()} Cloudflare KV...`
-    );
-    const wranglerBin = path.join(ROOT_DIR, 'node_modules', '.bin', 'wrangler');
-    const cmd = fs.existsSync(wranglerBin) ? wranglerBin : 'npx';
-    const basePrefix = fs.existsSync(wranglerBin) ? [] : ['--no-install', 'wrangler'];
-
-    for (let idx = 0; idx < batches.length; idx++) {
-      const batchFile = path.join(tmpDir, `batch-${idx + 1}.json`);
-      fs.writeFileSync(batchFile, JSON.stringify(batches[idx]));
-
-      const args = [...basePrefix, 'kv', 'bulk', 'put', batchFile];
-      if (effectiveNamespaceId) {
-        args.push('--namespace-id', effectiveNamespaceId);
-      } else {
-        args.push('--binding', opts.binding);
-      }
-      if (opts.preview) args.push('--preview');
-      args.push(opts.mode === 'local' ? '--local' : '--remote');
-
-      const res = spawnSync(cmd, args, { cwd: ROOT_DIR, stdio: 'inherit' });
-      if (res.status !== 0) {
-        exitCode = res.status ?? 1;
-        break;
-      }
-    }
-
-    if (exitCode === 0) {
-      console.log(`\nImported ${records.length} index series into ${opts.mode} KV successfully.`);
-    }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  const { exitCode } = runWranglerBulkPut(records, {
+    mode: opts.mode,
+    binding: opts.binding,
+    namespaceId: effectiveNamespaceId,
+    preview: opts.preview,
+    tmpPrefix: 'portfolio-index-import-',
+  });
 
   if (exitCode !== 0) process.exit(exitCode);
+
+  console.log(`\nImported ${records.length} index series into ${opts.mode} KV successfully.`);
 }
 
 main();

@@ -6,15 +6,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const ROOT_DIR = path.resolve(__dirname, '..');
-export const WRANGLER_CONFIG_PATH = path.join(ROOT_DIR, 'wrangler.jsonc');
-export const RESOLVED_CONFIG_PATH = path.join(ROOT_DIR, '.wrangler.resolved.json');
-export const PLACEHOLDER_KV_NAMESPACE_ID = '00000000000000000000000000000000';
+const WRANGLER_CONFIG_PATH = path.join(ROOT_DIR, 'wrangler.jsonc');
+const RESOLVED_CONFIG_PATH = path.join(ROOT_DIR, '.wrangler.resolved.json');
+const PLACEHOLDER_KV_NAMESPACE_ID = '00000000000000000000000000000000';
 const KV_ID_PATTERN = /^[a-f0-9]{32}$/i;
 
 /**
  * Reads a key from `process.env`, falling back to a local gitignored `.env` file in the repo root.
  */
-export function readEnvValue(key) {
+function readEnvValue(key) {
   const fromProcess = process.env[key]?.trim();
   if (fromProcess) return fromProcess;
 
@@ -44,7 +44,7 @@ export function readEnvValue(key) {
 /**
  * Strips `//` and `/* ... *\/` comments from JSONC while preserving string literals (such as URLs).
  */
-export function stripJsoncComments(source) {
+function stripJsoncComments(source) {
   let out = '';
   let inString = false;
   let escape = false;
