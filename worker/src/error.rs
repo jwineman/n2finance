@@ -35,15 +35,6 @@ impl From<BacktestError> for ApiError {
     }
 }
 
-impl From<ParseError> for ApiError {
-    fn from(err: ParseError) -> Self {
-        Self::BadRequest {
-            client_message: err.to_string(),
-            internal_detail: None,
-        }
-    }
-}
-
 impl From<MarketDataError> for ApiError {
     fn from(err: MarketDataError) -> Self {
         match err {

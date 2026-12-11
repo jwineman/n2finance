@@ -1,4 +1,5 @@
-//! Shareable URL (`?data=` / `?series=`) parser and Open Graph metadata helpers.
+//! Shareable URL (`?d=` compressed v1 plus legacy `?data=` / `?series=`) parser and Open Graph
+//! metadata helpers.
 //!
 //! Decodes the exact compact Base64url format emitted by `frontend/src/lib/chartUrlState.ts`
 //! so the Cloudflare Worker can render server-side Open Graph chart thumbnails and dynamic
@@ -99,8 +100,6 @@ struct CompactCustomPortfolioPayload {
     #[serde(default)]
     f: Option<f64>,
     #[serde(default)]
-    w: Option<bool>,
-    #[serde(default)]
     s: Option<String>,
     #[serde(default)]
     e: Option<String>,
@@ -191,6 +190,14 @@ fn sanitize_name(raw: &str) -> Option<String> {
     }
 }
 
+fn format_compact_number(value: f64, decimals: usize) -> String {
+    if (value - value.round()).abs() < WHOLE_NUMBER_EPSILON {
+        format!("{:.0}", value.round())
+    } else {
+        format!("{value:.decimals$}")
+    }
+}
+
 fn format_short_strategy_tag(spec: &Strategy) -> String {
     match spec {
         Strategy::Dca {
@@ -199,11 +206,7 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             frequency,
             ..
         } => {
-            let amt = if (amount - amount.round()).abs() < 1e-6 {
-                format!("${:.0}", amount.round())
-            } else {
-                format!("${amount:.2}")
-            };
+            let amt = format!("${}", format_compact_number(*amount, 2));
             let prefix = match direction {
                 CashFlowDirection::Withdraw => "-",
                 CashFlowDirection::Contribute => "",
@@ -217,11 +220,7 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             format!("{prefix}{amt}/{freq}")
         }
         Strategy::DriftBandRebalance { threshold_pct, .. } => {
-            if (threshold_pct - threshold_pct.round()).abs() < 1e-6 {
-                format!("±{:.0}% rebalance", threshold_pct.round())
-            } else {
-                format!("±{threshold_pct:.1}% rebalance")
-            }
+            format!("±{}% rebalance", format_compact_number(*threshold_pct, 1))
         }
         Strategy::TimeBasedRebalance { schedule, .. } => match schedule {
             RebalanceSchedule::Calendar {
@@ -255,36 +254,17 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             _ => format!("Trend {fast_lookback_days}/{slow_lookback_days}"),
         },
         Strategy::VolatilityTargeting { target_vol_pct, .. } => {
-            let vol = if (target_vol_pct - target_vol_pct.round()).abs() < WHOLE_NUMBER_EPSILON {
-                format!("{:.0}%", target_vol_pct.round())
-            } else {
-                format!("{target_vol_pct:.1}%")
-            };
-            format!("{vol} vol")
+            format!("{}% vol", format_compact_number(*target_vol_pct, 1))
         }
         Strategy::Leverage { mode, .. } => match mode {
             LeverageMode::FixedRatio {
                 target_leverage, ..
-            } => {
-                if (target_leverage - target_leverage.round()).abs() < WHOLE_NUMBER_EPSILON {
-                    format!("{:.0}x lev", target_leverage.round())
-                } else {
-                    format!("{target_leverage:.2}x lev")
-                }
-            }
+            } => format!("{}x lev", format_compact_number(*target_leverage, 2)),
             LeverageMode::FixedDebt { debt_amount, .. } => {
-                if (debt_amount - debt_amount.round()).abs() < WHOLE_NUMBER_EPSILON {
-                    format!("${:.0} debt", debt_amount.round())
-                } else {
-                    format!("${debt_amount:.2} debt")
-                }
+                format!("${} debt", format_compact_number(*debt_amount, 2))
             }
             LeverageMode::MaxLeverage { max_leverage } => {
-                if (max_leverage - max_leverage.round()).abs() < WHOLE_NUMBER_EPSILON {
-                    format!("max {:.0}x lev", max_leverage.round())
-                } else {
-                    format!("max {max_leverage:.2}x lev")
-                }
+                format!("max {}x lev", format_compact_number(*max_leverage, 2))
             }
         },
         Strategy::DividendReinvestment { policy, .. } => match policy {
@@ -297,21 +277,20 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             dividend_rate_pct,
             ..
         } => {
-            let fmt_rate = |r: f64| {
-                if (r - r.round()).abs() < WHOLE_NUMBER_EPSILON {
-                    format!("{:.0}", r.round())
-                } else {
-                    format!("{r:.1}")
-                }
-            };
             format!(
                 "Tax {}/{}/{}%",
-                fmt_rate(*short_term_rate_pct),
-                fmt_rate(*long_term_rate_pct),
-                fmt_rate(*dividend_rate_pct),
+                format_compact_number(*short_term_rate_pct, 1),
+                format_compact_number(*long_term_rate_pct, 1),
+                format_compact_number(*dividend_rate_pct, 1),
             )
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SharePayloadFormat {
+    CompactV1,
+    LegacyToken,
 }
 
 fn format_display_name(base_name: &str, overlay_strategies: &[Strategy]) -> String {
@@ -337,7 +316,7 @@ fn format_display_name(base_name: &str, overlay_strategies: &[Strategy]) -> Stri
 
 fn decode_compact_payload(
     payload: CompactCustomPortfolioPayload,
-    is_v1_compact: bool,
+    format: SharePayloadFormat,
 ) -> Option<CustomBacktest> {
     let base_name = sanitize_name(&payload.n)?;
 
@@ -367,73 +346,75 @@ fn decode_compact_payload(
         Some(rate_pct) => RiskFreeRate::Fixed { rate_pct },
         None => RiskFreeRate::Historical,
     };
-    let align_to_benchmarks = payload.w.unwrap_or(true);
     let start_date = payload.s.filter(|s| is_iso_date(s));
     let end_date = payload.e.filter(|e| is_iso_date(e));
 
-    let (portfolio, display_overlays) = if is_v1_compact {
-        let overlays = payload.o.unwrap_or_default();
-        if let Some(mut spec) = payload.p {
-            spec.strategies.extend(overlays.iter().cloned());
-            (spec, overlays)
-        } else {
-            let mut spec = Portfolio::from_flat(base_name.clone(), &allocations, None);
-            if let Some(native) = payload.ns {
-                spec.strategies.extend(native);
-            }
-            if overlays.is_empty()
-                && spec.strategies.is_empty()
-                && let Some(thresh) = payload.r
-            {
-                let drift = Strategy::DriftBandRebalance {
-                    name: format!("Drift Band ±{thresh}%"),
-                    threshold_pct: thresh,
-                };
-                spec.strategies.push(drift.clone());
-                (spec, vec![drift])
+    let (portfolio, display_overlays) = match format {
+        SharePayloadFormat::CompactV1 => {
+            let overlays = payload.o.unwrap_or_default();
+            if let Some(mut spec) = payload.p {
+                spec.strategies.extend(overlays.iter().cloned());
+                (spec, overlays)
             } else {
-                spec.strategies.extend(overlays.iter().cloned());
-                (spec, overlays)
-            }
-        }
-    } else {
-        // Legacy `?data=` / `?series=` semantics:
-        // - If `o` is explicitly present, `p.strategies` are native and `o` are user overlays.
-        // - If legacy URL (`o` absent), treat root `p.strategies` (or `r`) as overlays.
-        match (payload.p, payload.o) {
-            (Some(mut spec), Some(overlays)) => {
-                spec.strategies.extend(overlays.iter().cloned());
-                (spec, overlays)
-            }
-            (Some(spec), None) => {
-                let mut overlays = spec.strategies.clone();
+                let mut spec = Portfolio::from_flat(base_name.clone(), &allocations, None);
+                if let Some(native) = payload.ns {
+                    spec.strategies.extend(native);
+                }
                 if overlays.is_empty()
+                    && spec.strategies.is_empty()
                     && let Some(thresh) = payload.r
                 {
-                    overlays.push(Strategy::DriftBandRebalance {
+                    let drift = Strategy::DriftBandRebalance {
                         name: format!("Drift Band ±{thresh}%"),
                         threshold_pct: thresh,
-                    });
+                    };
+                    spec.strategies.push(drift.clone());
+                    (spec, vec![drift])
+                } else {
+                    spec.strategies.extend(overlays.iter().cloned());
+                    (spec, overlays)
                 }
-                (spec, overlays)
             }
-            (None, Some(overlays)) => {
-                let mut spec = Portfolio::from_flat(base_name.clone(), &allocations, payload.r);
-                spec.strategies.extend(overlays.iter().cloned());
-                (spec, overlays)
-            }
-            (None, None) => {
-                let overlays = payload
-                    .r
-                    .map(|threshold_pct| {
-                        vec![Strategy::DriftBandRebalance {
-                            name: format!("Drift Band ±{threshold_pct}%"),
-                            threshold_pct,
-                        }]
-                    })
-                    .unwrap_or_default();
-                let spec = Portfolio::from_flat(base_name.clone(), &allocations, payload.r);
-                (spec, overlays)
+        }
+        SharePayloadFormat::LegacyToken => {
+            // Legacy `?data=` / `?series=` semantics:
+            // - If `o` is explicitly present, `p.strategies` are native and `o` are user overlays.
+            // - If legacy URL (`o` absent), treat root `p.strategies` (or `r`) as overlays.
+            match (payload.p, payload.o) {
+                (Some(mut spec), Some(overlays)) => {
+                    spec.strategies.extend(overlays.iter().cloned());
+                    (spec, overlays)
+                }
+                (Some(spec), None) => {
+                    let mut overlays = spec.strategies.clone();
+                    if overlays.is_empty()
+                        && let Some(thresh) = payload.r
+                    {
+                        overlays.push(Strategy::DriftBandRebalance {
+                            name: format!("Drift Band ±{thresh}%"),
+                            threshold_pct: thresh,
+                        });
+                    }
+                    (spec, overlays)
+                }
+                (None, Some(overlays)) => {
+                    let mut spec = Portfolio::from_flat(base_name.clone(), &allocations, payload.r);
+                    spec.strategies.extend(overlays.iter().cloned());
+                    (spec, overlays)
+                }
+                (None, None) => {
+                    let overlays = payload
+                        .r
+                        .map(|threshold_pct| {
+                            vec![Strategy::DriftBandRebalance {
+                                name: format!("Drift Band ±{threshold_pct}%"),
+                                threshold_pct,
+                            }]
+                        })
+                        .unwrap_or_default();
+                    let spec = Portfolio::from_flat(base_name.clone(), &allocations, payload.r);
+                    (spec, overlays)
+                }
             }
         }
     };
@@ -442,7 +423,7 @@ fn decode_compact_payload(
         portfolio,
         initial_capital,
         risk_free_rate,
-        align_to_benchmarks,
+        align_to_benchmarks: false,
         include_benchmarks: false,
         start_date,
         end_date,
@@ -469,7 +450,7 @@ fn decode_custom_token(token: &str) -> Option<CustomBacktest> {
         .or_else(|_| URL_SAFE.decode(encoded))
         .ok()?;
     let payload: CompactCustomPortfolioPayload = serde_json::from_slice(&bytes).ok()?;
-    decode_compact_payload(payload, false)
+    decode_compact_payload(payload, SharePayloadFormat::LegacyToken)
 }
 
 fn decode_compressed_share(encoded: &str) -> Option<ChartQuery> {
@@ -505,7 +486,7 @@ fn decode_compressed_share(encoded: &str) -> Option<ChartQuery> {
         if custom_backtests.len() >= MAX_OG_CUSTOM_PORTFOLIOS {
             break;
         }
-        if let Some(bt) = decode_compact_payload(item, true) {
+        if let Some(bt) = decode_compact_payload(item, SharePayloadFormat::CompactV1) {
             custom_backtests.push(bt);
         }
     }
