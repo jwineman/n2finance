@@ -4,16 +4,17 @@ mod cache;
 mod error;
 mod yahoo;
 
-use crate::cache::CloudflareKvDataStore;
+use crate::cache::{
+    BENCHMARKS_CACHE_TTL_SECS, CachedJson, CloudflareKvDataStore, benchmarks_cache_key,
+    load_or_compute_json,
+};
 use crate::error::ApiError;
 use crate::yahoo::YahooFinanceApi;
 use backtester_core::backtest::{
     self, RISK_FREE_RATE_TICKER, RiskFreeSchedule, required_benchmark_tickers,
 };
 use backtester_core::market_data::MarketData;
-use backtester_core::models::{
-    BacktestRequest, BacktestResponse, BenchmarksResponse, RiskFreeRate,
-};
+use backtester_core::models::{BacktestRequest, BacktestResponse, RiskFreeRate};
 use backtester_core::og_chart;
 use backtester_core::share;
 use futures_util::StreamExt;
@@ -22,6 +23,7 @@ use worker::{Context, Date, Env, Request, Response, Result, Router, console_erro
 const KV_BINDING: &str = "MARKET_CACHE";
 const ASSETS_BINDING: &str = "ASSETS";
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
+const BENCHMARKS_HTTP_CACHE_MAX_AGE_SECS: u64 = 3600; // 1 hour browser/edge cache for public benchmark history
 const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
 fn now_unix_seconds() -> i64 {
@@ -66,6 +68,17 @@ fn with_og_image_headers(mut resp: Response) -> Response {
 
 fn json_ok<T: serde::Serialize>(data: &T) -> Result<Response> {
     Ok(with_security_headers(Response::from_json(data)?))
+}
+
+fn cached_json_ok(cached: CachedJson, max_age_secs: u64) -> Result<Response> {
+    let mut resp = Response::ok(cached.body)?;
+    let headers = resp.headers_mut();
+    let _ = headers.set("Content-Type", "application/json");
+    let _ = headers.set("X-Content-Type-Options", "nosniff");
+    let _ = headers.set("Referrer-Policy", "no-referrer");
+    let _ = headers.set("Cache-Control", &format!("public, max-age={max_age_secs}"));
+    let _ = headers.set("X-Cache", cached.status.as_header_value());
+    Ok(resp)
 }
 
 fn is_json_content_type(header_val: Option<&str>) -> bool {
@@ -146,35 +159,53 @@ async fn handle_backtest(
     )?)
 }
 
-async fn handle_benchmarks(env: &Env) -> std::result::Result<BenchmarksResponse, ApiError> {
+async fn handle_benchmarks(env: &Env) -> std::result::Result<CachedJson, ApiError> {
     let kv = env.kv(KV_BINDING).map_err(|e| ApiError::Internal {
         detail: format!("Missing {KV_BINDING} KV binding: {e}"),
     })?;
 
-    let mut logical_tickers: Vec<String> = required_benchmark_tickers()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    logical_tickers.push(RISK_FREE_RATE_TICKER.to_string());
-
+    let benchmark_tickers = required_benchmark_tickers();
+    let cache_key = benchmarks_cache_key(&benchmark_tickers, RISK_FREE_RATE_TICKER);
     let store = CloudflareKvDataStore::new(kv);
-    let market_data = MarketData::load(
-        &logical_tickers,
-        &YahooFinanceApi,
-        &store,
-        now_unix_seconds(),
-    )
+
+    let cached = load_or_compute_json(&store, &cache_key, BENCHMARKS_CACHE_TTL_SECS, || async {
+        let mut logical_tickers: Vec<String> = benchmark_tickers
+            .iter()
+            .map(|&ticker| ticker.to_string())
+            .collect();
+        logical_tickers.push(RISK_FREE_RATE_TICKER.to_string());
+
+        let market_data = MarketData::load(
+            &logical_tickers,
+            &YahooFinanceApi,
+            &store,
+            now_unix_seconds(),
+        )
+        .await?;
+
+        let rf_schedule = RiskFreeSchedule::from_rate(
+            RiskFreeRate::Historical,
+            market_data.bars(RISK_FREE_RATE_TICKER),
+        );
+        let resp = backtest::build_benchmarks_response(10_000.0, rf_schedule, &market_data)?;
+        serde_json::to_string(&resp).map_err(|e| ApiError::Internal {
+            detail: format!("Failed to serialize benchmarks response: {e}"),
+        })
+    })
     .await?;
 
-    let rf_schedule = RiskFreeSchedule::from_rate(
-        RiskFreeRate::Historical,
-        market_data.bars(RISK_FREE_RATE_TICKER),
-    );
-    Ok(backtest::build_benchmarks_response(
-        10_000.0,
-        rf_schedule,
-        &market_data,
-    )?)
+    if let Some(warning) = &cached.warning {
+        console_error!(
+            "{}",
+            serde_json::json!({
+                "event": "benchmarks_cache_warning",
+                "key": cache_key,
+                "warning": warning
+            })
+        );
+    }
+
+    Ok(cached)
 }
 
 async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>, ApiError> {
@@ -243,7 +274,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .get_async("/api/benchmarks", |_req, ctx| async move {
             match handle_benchmarks(&ctx.env).await {
-                Ok(resp) => json_ok(&resp),
+                Ok(cached) => cached_json_ok(cached, BENCHMARKS_HTTP_CACHE_MAX_AGE_SECS),
                 Err(err) => err.into_response(),
             }
         })
