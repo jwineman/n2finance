@@ -319,4 +319,106 @@ describe('PortfolioBuilder (Home Test Panel)', () => {
     expect(benchInput).toHaveValue('QQQ');
     expect(screen.getByRole('button', { name: /^test$/i })).toBeEnabled();
   });
+
+  it('displays all nested sub-portfolio and slice built-in strategies recursively in the card count and Built-in Portfolio Strategies list', async () => {
+    const user = userEvent.setup();
+    const drift3: Strategy = {
+      kind: 'drift_band_rebalance',
+      name: 'Drift Band ±3%',
+      threshold_pct: 3,
+    };
+    const trend21: Strategy = {
+      kind: 'trend_following',
+      name: 'Trend 21/126d Weekly',
+      fast_lookback_days: 21,
+      slow_lookback_days: 126,
+      check_frequency: 'weekly',
+      cash_ticker: null,
+    };
+    const vt12: Strategy = {
+      kind: 'volatility_targeting',
+      name: 'Vol Target 12% 21d Weekly',
+      target_vol_pct: 12,
+      vol_lookback_days: 21,
+      target_mode: 'fixed',
+      check_frequency: 'weekly',
+    };
+
+    const razor: Portfolio = {
+      name: 'Razor Sharpe (±3%)',
+      slices: [
+        { kind: 'ticker', symbol: 'DBMF', weight: 50 },
+        { kind: 'ticker', symbol: 'SPMO', weight: 50 },
+      ],
+      strategies: [drift3],
+    };
+    const kiss: Portfolio = {
+      name: 'KISS',
+      slices: [
+        { kind: 'ticker', symbol: 'VT', weight: 60 },
+        { kind: 'ticker', symbol: 'GLDM', weight: 30 },
+        {
+          kind: 'portfolio',
+          weight: 10,
+          portfolio: {
+            name: 'IBIT',
+            slices: [{ kind: 'ticker', symbol: 'IBIT', weight: 100 }],
+            strategies: [vt12],
+          },
+        },
+      ],
+      strategies: [trend21],
+    };
+    const blendWithRoot: Portfolio = {
+      name: 'Blend 80/20 Razor/KISS',
+      slices: [
+        { kind: 'portfolio', portfolio: razor, weight: 80 },
+        { kind: 'portfolio', portfolio: kiss, weight: 20 },
+      ],
+      strategies: [drift3],
+    };
+    const blendOnlyNested: Portfolio = {
+      name: 'Nested Only Blend',
+      slices: [
+        { kind: 'portfolio', portfolio: razor, weight: 80 },
+        { kind: 'portfolio', portfolio: kiss, weight: 20 },
+      ],
+    };
+
+    render(
+      <Harness
+        portfolios={[blendWithRoot, blendOnlyNested]}
+        strategies={[drift3, trend21, vt12]}
+        initial={makeConfig({ selectedPortfolioKey: portfolioKey(blendWithRoot) })}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: /create backtest/i }));
+
+    // Portfolio card badge reflects 1 root + 3 nested = 4 built-in strategies
+    const portfoliosGroup = screen.getByRole('group', { name: /saved portfolios/i });
+    const blendCard = within(portfoliosGroup).getByRole('button', {
+      name: /blend 80\/20 razor\/kiss/i,
+    });
+    expect(within(blendCard).getByText('4 built-in')).toBeInTheDocument();
+
+    // Right panel lists root strategy + all nested sub-portfolio and inline slice strategies
+    expect(screen.getByText('4 native')).toBeInTheDocument();
+    const builtInList = screen.getByRole('list', { name: /built-in portfolio strategies/i });
+    expect(within(builtInList).getByText('Drift Band ±3%')).toBeInTheDocument();
+    expect(
+      within(builtInList).getByText('Razor Sharpe (±3%): Drift Band ±3%')
+    ).toBeInTheDocument();
+    expect(within(builtInList).getByText('KISS: Trend 21/126d Weekly')).toBeInTheDocument();
+    expect(
+      within(builtInList).getByText('KISS › IBIT: Vol Target 12% 21d Weekly')
+    ).toBeInTheDocument();
+
+    // Selecting a blend with ONLY nested built-ins still shows the built-in panel & "Add Overlay Strategies"
+    await user.click(
+      within(portfoliosGroup).getByRole('button', { name: /nested only blend/i })
+    );
+    expect(screen.getByText('3 native')).toBeInTheDocument();
+    expect(screen.getByText(/add overlay strategies/i)).toBeInTheDocument();
+    expect(screen.queryByText(/buy & hold/i)).not.toBeInTheDocument();
+  });
 });
