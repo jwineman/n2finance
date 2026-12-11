@@ -6,6 +6,7 @@ use crate::models::AllocationInput;
 use crate::strategy::{
     BorrowRate, DividendPolicy, LeverageMode, Strategy, water_fill_slice_deltas,
 };
+use crate::tax::TaxDragConfig;
 use crate::yahoo_parse::normalize_ticker;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -398,6 +399,7 @@ impl Portfolio {
         let mut has_risk_parity = false;
         let mut has_vol_targeting = false;
         let mut has_dividend_reinvestment = false;
+        let mut has_tax_drag = false;
         let mut has_leverage = false;
         let mut has_fixed_leverage = false;
         for strategy in &self.strategies {
@@ -439,6 +441,19 @@ impl Portfolio {
                         )));
                     }
                     has_dividend_reinvestment = true;
+                }
+                Strategy::TaxDrag { .. } => {
+                    if depth > 0 {
+                        return Err(BacktestError::Validation(format!(
+                            "Portfolio '{name}': Tax Drag may only be attached to the top-level portfolio (taxes settle once per account)."
+                        )));
+                    }
+                    if has_tax_drag {
+                        return Err(BacktestError::Validation(format!(
+                            "Portfolio '{name}' may attach at most one Tax Drag strategy."
+                        )));
+                    }
+                    has_tax_drag = true;
                 }
                 _ => {}
             }
@@ -604,6 +619,27 @@ impl Portfolio {
                 AllocationTarget::Ticker { .. } => false,
                 AllocationTarget::Portfolio { portfolio } => portfolio.has_trend_strategy(),
             })
+    }
+
+    /// Returns the account-level [`TaxDragConfig`] attached to the root portfolio, if any.
+    #[must_use]
+    pub fn tax_drag_config(&self) -> Option<TaxDragConfig> {
+        self.strategies.iter().find_map(|s| match s {
+            Strategy::TaxDrag {
+                name,
+                lot_method,
+                short_term_rate_pct,
+                long_term_rate_pct,
+                dividend_rate_pct,
+            } => Some(TaxDragConfig {
+                name: name.clone(),
+                lot_method: *lot_method,
+                short_term_rate_pct: *short_term_rate_pct,
+                long_term_rate_pct: *long_term_rate_pct,
+                dividend_rate_pct: *dividend_rate_pct,
+            }),
+            _ => None,
+        })
     }
 
     /// Returns true if any node in this portfolio tree uses a continuous or regime strategy
@@ -970,10 +1006,27 @@ impl Account {
         day_div_yields: &BTreeMap<String, f64>,
         date: &str,
     ) -> Result<Self, BacktestError> {
+        let (next, _) = self.apply_dividends_with_total(ex_div_prices, day_div_yields, date)?;
+        Ok(next)
+    }
+
+    /// Processes ex-dividend cash payouts across the account tree, returning `(next_account,
+    /// gross_dividends_cash)` where `gross_dividends_cash` is the total dollar dividends paid
+    /// across both DRIP and Water-Fill leaves for taxable income accounting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BacktestError::MissingPrice`] if any required leaf price is missing.
+    pub fn apply_dividends_with_total(
+        self,
+        ex_div_prices: &BTreeMap<String, f64>,
+        day_div_yields: &BTreeMap<String, f64>,
+        date: &str,
+    ) -> Result<(Self, f64), BacktestError> {
         if day_div_yields.is_empty() {
-            return Ok(self);
+            return Ok((self, 0.0));
         }
-        let (mut next, pooled_cash) = self.route_dividends(
+        let (mut next, pooled_cash, gross_dividends) = self.route_dividends(
             DividendPolicy::default(),
             ex_div_prices,
             day_div_yields,
@@ -982,7 +1035,7 @@ impl Account {
         if pooled_cash > DOLLAR_EPSILON {
             next = next.water_fill_cash(pooled_cash, ex_div_prices, date)?;
         }
-        Ok(next)
+        Ok((next, gross_dividends))
     }
 
     fn route_dividends(
@@ -991,10 +1044,11 @@ impl Account {
         ex_div_prices: &BTreeMap<String, f64>,
         day_div_yields: &BTreeMap<String, f64>,
         date: &str,
-    ) -> Result<(Self, f64), BacktestError> {
+    ) -> Result<(Self, f64, f64), BacktestError> {
         let own_policy = self.explicit_dividend_policy();
         let effective_policy = own_policy.unwrap_or(inherited_policy);
         let mut pooled_cash = 0.0;
+        let mut gross_dividends = 0.0;
         let mut next_holdings = Vec::with_capacity(self.holdings.len());
 
         for holding in self.holdings {
@@ -1007,6 +1061,7 @@ impl Account {
                     {
                         let price = lookup_price(ex_div_prices, &ticker, date)?;
                         let cash_div = shares * price * (y / (1.0 - y));
+                        gross_dividends += cash_div;
                         match effective_policy {
                             DividendPolicy::Drip => shares += cash_div / price,
                             DividendPolicy::WaterFill => pooled_cash += cash_div,
@@ -1018,9 +1073,10 @@ impl Account {
                     });
                 }
                 Position::SubAccount(sub) => {
-                    let (next_sub, child_pool) =
+                    let (next_sub, child_pool, child_gross) =
                         sub.route_dividends(effective_policy, ex_div_prices, day_div_yields, date)?;
                     pooled_cash += child_pool;
+                    gross_dividends += child_gross;
                     next_holdings.push(Holding {
                         position: Position::SubAccount(Box::new(next_sub)),
                         ..holding
@@ -1043,7 +1099,84 @@ impl Account {
             pooled_cash = 0.0;
         }
 
-        Ok((next, pooled_cash))
+        Ok((next, pooled_cash, gross_dividends))
+    }
+
+    /// Deducts `tax_amount` dollars from the portfolio (capped at positive net equity):
+    /// spends positive cash at each node first, then sells remaining positive holdings pro-rata
+    /// by current market value so sleeve weights stay intact without triggering a rebalance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BacktestError::MissingPrice`] if any required leaf price is missing.
+    pub fn pay_tax(
+        self,
+        tax_amount: f64,
+        prices: &BTreeMap<String, f64>,
+        date: &str,
+    ) -> Result<Self, BacktestError> {
+        if !tax_amount.is_finite() || tax_amount <= DOLLAR_EPSILON {
+            return Ok(self);
+        }
+        let total_val = self.total_value(prices, date)?;
+        if total_val <= DOLLAR_EPSILON {
+            return Ok(self);
+        }
+        let effective_tax = tax_amount.min(total_val);
+        let cash_used = self.cash.max(0.0).min(effective_tax);
+        let next_cash = self.cash - cash_used;
+        let remaining = (effective_tax - cash_used).max(0.0);
+        if remaining <= DOLLAR_EPSILON {
+            return Ok(Self {
+                cash: next_cash,
+                ..self
+            });
+        }
+
+        let mut slice_vals = Vec::with_capacity(self.holdings.len());
+        let mut positive_holdings_total = 0.0;
+        for holding in &self.holdings {
+            let val = holding.value(prices, date)?.max(0.0);
+            positive_holdings_total += val;
+            slice_vals.push(val);
+        }
+        if positive_holdings_total <= DOLLAR_EPSILON {
+            return Ok(Self {
+                cash: next_cash,
+                ..self
+            });
+        }
+
+        let mut next_holdings = Vec::with_capacity(self.holdings.len());
+        for (holding, val) in self.holdings.into_iter().zip(slice_vals) {
+            if val <= DOLLAR_EPSILON {
+                next_holdings.push(holding);
+                continue;
+            }
+            let slice_tax = (remaining * (val / positive_holdings_total)).min(val);
+            let next_pos = match holding.position {
+                Position::Leaf { ticker, shares } => {
+                    let sell_fraction = (slice_tax / val).clamp(0.0, 1.0);
+                    Position::Leaf {
+                        ticker,
+                        shares: (shares * (1.0 - sell_fraction)).max(0.0),
+                    }
+                }
+                Position::SubAccount(sub) => {
+                    Position::SubAccount(Box::new(sub.pay_tax(slice_tax, prices, date)?))
+                }
+            };
+            next_holdings.push(Holding {
+                position: next_pos,
+                ..holding
+            });
+        }
+
+        Ok(Self {
+            cash: next_cash,
+            holdings: next_holdings,
+            ..self
+        })
     }
 
     fn water_fill_cash(

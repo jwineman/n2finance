@@ -83,6 +83,14 @@ export type Strategy =
       kind: 'dividend_reinvestment';
       name: string;
       policy: DividendPolicy;
+    }
+  | {
+      kind: 'tax_drag';
+      name: string;
+      lot_method: LotMethod;
+      short_term_rate_pct: number;
+      long_term_rate_pct: number;
+      dividend_rate_pct: number;
     };
 
 export type PortfolioSlice =
@@ -156,6 +164,16 @@ export interface DailyRealizedGains {
   hifo: RealizedGain;
 }
 
+export interface TaxDragSummary {
+  total_tax_paid: number;
+  short_term_tax_paid: number;
+  long_term_tax_paid: number;
+  dividend_tax_paid: number;
+  tax_payments: number;
+  remaining_st_loss_carryforward: number;
+  remaining_lt_loss_carryforward: number;
+}
+
 export type DataOrigin = 'cache' | 'upstream';
 
 export interface StrategyTelemetryPoint {
@@ -214,6 +232,7 @@ export type SeriesEntry =
       rebalance_count: number;
       rebalance_events: RebalanceEvent[];
       realized_gains?: DailyRealizedGains[];
+      tax_drag_summary?: TaxDragSummary;
       strategies?: string[];
       strategy_telemetry?: StrategyTelemetryPoint[];
       color: string;
@@ -225,6 +244,7 @@ export interface PortfolioResult {
   rebalance_count: number;
   rebalance_events: RebalanceEvent[];
   realized_gains?: DailyRealizedGains[];
+  tax_drag_summary?: TaxDragSummary;
   expense_ratio_pct: number | null;
   metrics: PerformanceMetrics;
   strategies?: string[];

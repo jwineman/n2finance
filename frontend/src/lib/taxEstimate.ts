@@ -8,6 +8,7 @@ import type {
 
 export const DEFAULT_SHORT_TERM_TAX_PCT = 32;
 export const DEFAULT_LONG_TERM_TAX_PCT = 15;
+export const DEFAULT_DIVIDEND_TAX_PCT = 15;
 
 export interface TaxSummary {
   shortTermGain: number;

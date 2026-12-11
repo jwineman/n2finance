@@ -868,6 +868,9 @@ pub fn run_portfolio_backtest(
         }
     })?;
     let mut daily_trades: Vec<(String, NaiveDate, Vec<Trade>)> = Vec::new();
+    let mut tax_tracker = spec
+        .tax_drag_config()
+        .map(|cfg| tax::AnnualTaxTracker::new(cfg, start_naive, &initial_leaf_shares, &p0));
 
     let daily_rf_pcts = rf_schedule.daily_rates_for_dates(&common_dates);
     let effective_rf_pct = if daily_rf_pcts.is_empty() {
@@ -988,6 +991,9 @@ pub fn run_portfolio_backtest(
                         trades: trades.clone(),
                         realized_gains: None,
                     });
+                    if let Some(tracker) = tax_tracker.as_mut() {
+                        tracker.record_trades(step_date, &trades);
+                    }
                     daily_trades.push((date.clone(), step_date, trades));
                 }
                 dollar_values.push(0.0);
@@ -1016,18 +1022,72 @@ pub fn run_portfolio_backtest(
                     (y > 0.0 && y < 1.0).then(|| (ticker.to_string(), y))
                 })
                 .collect();
+            let step_date = if !day_div_yields.is_empty() || tax_tracker.is_some() {
+                Some(NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
+                    BacktestError::InvalidDate {
+                        field: "date",
+                        value: date.clone(),
+                    }
+                })?)
+            } else {
+                None
+            };
+
             if !day_div_yields.is_empty() {
                 let before_div = portfolio.clone();
-                portfolio = portfolio.apply_dividends(&day_prices, &day_div_yields, date)?;
+                let (next_portfolio, gross_dividends) =
+                    portfolio.apply_dividends_with_total(&day_prices, &day_div_yields, date)?;
+                portfolio = next_portfolio;
                 let div_trades = Account::diff_trades(&before_div, &portfolio, &day_prices, date)?;
-                if !div_trades.is_empty() {
-                    let step_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
-                        BacktestError::InvalidDate {
-                            field: "date",
-                            value: date.clone(),
+                if let Some(sd) = step_date {
+                    if let Some(tracker) = tax_tracker.as_mut() {
+                        tracker.record_dividends(sd, gross_dividends);
+                        tracker.record_trades(sd, &div_trades);
+                    }
+                    if !div_trades.is_empty() {
+                        daily_trades.push((date.clone(), sd, div_trades));
+                    }
+                }
+            }
+
+            // Annual Tax Drag settlement: on the first trading day on or after April 15, deduct
+            // prior calendar year capital gains + dividend taxes directly from portfolio equity.
+            if let (Some(tracker), Some(sd)) = (tax_tracker.as_mut(), step_date)
+                && let Some(bill) = tracker.settle_due_tax(sd)
+            {
+                let before_tax = portfolio.clone();
+                let before_val = before_tax.total_value(&day_prices, date)?;
+                if before_val > DOLLAR_EPSILON {
+                    let weights_before = before_tax.leaf_weights_pct(&day_prices, date)?;
+                    portfolio = portfolio.pay_tax(bill.total_tax, &day_prices, date)?;
+                    let after_val = portfolio.total_value(&day_prices, date)?;
+                    let actual_paid = (before_val - after_val).max(0.0);
+                    if actual_paid > REPORTABLE_DOLLAR_EPSILON {
+                        tracker.record_paid(&bill, actual_paid);
+                        let tax_trades =
+                            Account::diff_trades(&before_tax, &portfolio, &day_prices, date)?;
+                        tracker.record_trades(sd, &tax_trades);
+                        let weights_after = portfolio.leaf_weights_pct(&day_prices, date)?;
+                        rebalance_count += 1;
+                        rebalanced_dates.insert(date.clone());
+                        if rebalance_events.len() == MAX_REBALANCE_EVENTS {
+                            rebalance_events.pop_front();
                         }
-                    })?;
-                    daily_trades.push((date.clone(), step_date, div_trades));
+                        rebalance_events.push_back(RebalanceEvent {
+                            date: date.clone(),
+                            portfolio_value: after_val,
+                            triggers: vec![crate::portfolio::RebalanceTrigger::Signal {
+                                strategy: tracker.strategy_name().to_string(),
+                            }],
+                            weights_before,
+                            weights_after,
+                            trades: tax_trades.clone(),
+                            realized_gains: None,
+                        });
+                        if !tax_trades.is_empty() {
+                            daily_trades.push((date.clone(), sd, tax_trades));
+                        }
+                    }
                 }
             }
         }
@@ -1107,6 +1167,9 @@ pub fn run_portfolio_backtest(
                         value: date.clone(),
                     }
                 })?;
+                if let Some(tracker) = tax_tracker.as_mut() {
+                    tracker.record_trades(step_date, &trades);
+                }
                 daily_trades.push((date.clone(), step_date, trades));
             }
             next_account
@@ -1449,6 +1512,7 @@ pub fn run_portfolio_backtest(
             rebalance_count,
             rebalance_events,
             realized_gains,
+            tax_drag_summary: tax_tracker.map(|t| t.summary()),
             expense_ratio_pct: portfolio_expense_ratio,
             metrics: port_metrics,
             strategies: strategy_names,
@@ -2923,6 +2987,229 @@ mod tests {
             .expect("ev2 realized gains");
         assert!(ev2.fifo.short_term.abs() < 1e-6);
         assert!(ev2.fifo.long_term > 1_000.0);
+    }
+
+    #[test]
+    fn tax_drag_deducts_annual_taxes_on_april_15_and_reduces_compounding_equity_and_twr() {
+        // 50/50 AAA / BBB with ±5% drift band:
+        // - 2022-01-03: $5,000 AAA ($100), $5,000 BBB ($100)
+        // - 2022-06-01: AAA jumps to $150 -> rebalance sells 8.3333 sh AAA -> +$416.67 ST gain
+        // - 2023-04-17 (first trading day >= Apr 15, 2023): pays 32% ST tax = $133.33 by selling
+        //   shares pro-rata (which itself realizes a long-term gain on AAA held > 365 days!)
+        // - 2024-04-15: pays 15% LT tax on the gain realized during the 2023-04-17 tax liquidation!
+        let bars = HashMap::from([
+            (
+                "AAA".to_string(),
+                make_bars(&[
+                    ("2022-01-03", 100.0),
+                    ("2022-06-01", 150.0),
+                    ("2023-04-14", 150.0),
+                    ("2023-04-17", 150.0),
+                    ("2024-04-15", 150.0),
+                    ("2024-04-16", 150.0),
+                ]),
+            ),
+            (
+                "BBB".to_string(),
+                make_bars(&[
+                    ("2022-01-03", 100.0),
+                    ("2022-06-01", 100.0),
+                    ("2023-04-14", 100.0),
+                    ("2023-04-17", 100.0),
+                    ("2024-04-15", 100.0),
+                    ("2024-04-16", 100.0),
+                ]),
+            ),
+        ]);
+
+        let pre_tax_req = BacktestRequest {
+            portfolio: flat_portfolio(&[("AAA", 50.0), ("BBB", 50.0)], Some(5.0)),
+            initial_capital: 10_000.0,
+            risk_free_rate: RiskFreeRate::Fixed { rate_pct: 0.0 },
+            align_to_benchmarks: false,
+            include_benchmarks: false,
+            start_date: None,
+            end_date: None,
+        };
+        let pre_spec = validate_portfolio_request(&pre_tax_req).expect("valid pre-tax");
+        let pre_resp = run_portfolio_backtest(
+            &pre_tax_req,
+            pre_spec,
+            RiskFreeSchedule::Constant(0.0),
+            &MarketData::from_bars(bars.clone()),
+        )
+        .expect("pre-tax run");
+
+        let mut after_tax_portfolio = flat_portfolio(&[("AAA", 50.0), ("BBB", 50.0)], Some(5.0));
+        after_tax_portfolio
+            .strategies
+            .push(crate::strategy::Strategy::TaxDrag {
+                name: "Tax Drag (FIFO 32/15/15%)".to_string(),
+                lot_method: crate::tax::LotMethod::Fifo,
+                short_term_rate_pct: 32.0,
+                long_term_rate_pct: 15.0,
+                dividend_rate_pct: 15.0,
+            });
+        let after_tax_req = BacktestRequest {
+            portfolio: after_tax_portfolio,
+            ..pre_tax_req
+        };
+        let after_spec = validate_portfolio_request(&after_tax_req).expect("valid after-tax");
+        let after_resp = run_portfolio_backtest(
+            &after_tax_req,
+            after_spec,
+            RiskFreeSchedule::Constant(0.0),
+            &MarketData::from_bars(bars),
+        )
+        .expect("after-tax run");
+
+        // Pre-tax has no tax drag summary; after-tax has 2 annual payments (2023-04-17 + 2024-04-15)
+        assert!(pre_resp.portfolio.tax_drag_summary.is_none());
+        let summary = after_resp
+            .portfolio
+            .tax_drag_summary
+            .as_ref()
+            .expect("tax drag summary");
+        let expected_2022_st_tax = (416.666_666_666_7) * 0.32;
+        assert!((summary.short_term_tax_paid - expected_2022_st_tax).abs() < 0.05);
+        assert!(
+            summary.long_term_tax_paid > 0.0,
+            "selling appreciated AAA on 2023-04-17 to pay 2022 tax should incur LT tax on 2024-04-15"
+        );
+        assert_eq!(summary.tax_payments, 2);
+
+        // Equity AND TWR (final_value, total_return, cagr) drop by total_tax_paid (not treated as DCA)
+        assert!(after_resp.dca_summary.is_none());
+        let pre_final = pre_resp.portfolio.metrics.final_value;
+        let after_final = after_resp.portfolio.metrics.final_value;
+        assert!((pre_final - after_final - summary.total_tax_paid).abs() < 0.05);
+        assert!(after_resp.portfolio.metrics.cagr < pre_resp.portfolio.metrics.cagr);
+
+        // April 15 tax payments are logged in rebalance_events with the TaxDrag strategy trigger
+        assert!(
+            after_resp
+                .portfolio
+                .rebalance_events
+                .iter()
+                .any(|ev| ev.date == "2023-04-17"
+                    && ev.triggers.iter().any(|t| matches!(
+                        t,
+                        crate::portfolio::RebalanceTrigger::Signal { strategy }
+                            if strategy == "Tax Drag (FIFO 32/15/15%)"
+                    )))
+        );
+    }
+
+    #[test]
+    fn tax_drag_taxes_cash_dividends_on_april_15_even_without_rebalances() {
+        // Pure buy-and-hold dividend ETF: $10,000 initial, 10% dividend on 2023-06-01 -> $1,000 cash div
+        // (close stays $100, adj_close steps up so y = 0.10 -> cash_div = $1000 * 0.10/0.90 or
+        // choose adj_close ratios so ex-div cash dividend is cleanly measurable).
+        let div_bars = vec![
+            DailyBar {
+                date: "2023-01-03".to_string(),
+                close: 100.0,
+                adj_close: 90.0,
+            },
+            DailyBar {
+                date: "2023-06-01".to_string(),
+                close: 90.0,
+                adj_close: 90.0, // m jumps from 0.90 to 1.00 -> y = 1 - 0.90/1.00 = 0.10 ($10/sh div!)
+            },
+            DailyBar {
+                date: "2024-04-15".to_string(),
+                close: 90.0,
+                adj_close: 90.0,
+            },
+        ];
+        let mut portfolio = flat_portfolio(&[("DIV", 100.0)], None);
+        portfolio
+            .strategies
+            .push(crate::strategy::Strategy::TaxDrag {
+                name: "Tax Drag (FIFO 32/15/15%)".to_string(),
+                lot_method: crate::tax::LotMethod::Fifo,
+                short_term_rate_pct: 32.0,
+                long_term_rate_pct: 15.0,
+                dividend_rate_pct: 20.0,
+            });
+        let req = BacktestRequest {
+            portfolio,
+            initial_capital: 10_000.0,
+            risk_free_rate: RiskFreeRate::Fixed { rate_pct: 0.0 },
+            align_to_benchmarks: false,
+            include_benchmarks: false,
+            start_date: None,
+            end_date: None,
+        };
+        let spec = validate_portfolio_request(&req).expect("valid");
+        let resp = run_portfolio_backtest(
+            &req,
+            spec,
+            RiskFreeSchedule::Constant(0.0),
+            &MarketData::from_bars(HashMap::from([("DIV".to_string(), div_bars)])),
+        )
+        .expect("run");
+
+        let summary = resp
+            .portfolio
+            .tax_drag_summary
+            .as_ref()
+            .expect("tax drag summary");
+        // Day 0: 100 sh at val price $100 (or equivalent). On 2023-06-01, ex-div 10% -> $1,000 div.
+        // 20% dividend tax = $200 paid on 2024-04-15 -> final equity = $9,800.
+        assert!((summary.dividend_tax_paid - 200.0).abs() < 0.05);
+        assert!((summary.total_tax_paid - 200.0).abs() < 0.05);
+        assert!((resp.portfolio.metrics.final_value - 9_800.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn tax_drag_rejects_nested_sub_portfolio_or_duplicate_tax_drag_strategies() {
+        let tax_strat = crate::strategy::Strategy::TaxDrag {
+            name: "Tax Drag".to_string(),
+            lot_method: crate::tax::LotMethod::Fifo,
+            short_term_rate_pct: 32.0,
+            long_term_rate_pct: 15.0,
+            dividend_rate_pct: 15.0,
+        };
+
+        // Duplicate on root -> rejected
+        let mut dup_root = flat_portfolio(&[("SPY", 100.0)], None);
+        dup_root.strategies.push(tax_strat.clone());
+        dup_root.strategies.push(tax_strat.clone());
+        let dup_req = BacktestRequest {
+            portfolio: dup_root,
+            initial_capital: 10_000.0,
+            risk_free_rate: RiskFreeRate::Fixed { rate_pct: 0.0 },
+            align_to_benchmarks: false,
+            include_benchmarks: false,
+            start_date: None,
+            end_date: None,
+        };
+        assert!(validate_portfolio_request(&dup_req).is_err());
+
+        // Attached to nested sub-portfolio -> rejected
+        let mut child = flat_portfolio(&[("SPY", 100.0)], None);
+        child.strategies.push(tax_strat);
+        let parent = Portfolio {
+            name: "Parent".to_string(),
+            slices: vec![crate::portfolio::PortfolioSlice {
+                target: crate::portfolio::AllocationTarget::Portfolio {
+                    portfolio: Box::new(child),
+                },
+                weight: 100.0,
+            }],
+            strategies: Vec::new(),
+        };
+        let nested_req = BacktestRequest {
+            portfolio: parent,
+            initial_capital: 10_000.0,
+            risk_free_rate: RiskFreeRate::Fixed { rate_pct: 0.0 },
+            align_to_benchmarks: false,
+            include_benchmarks: false,
+            start_date: None,
+            end_date: None,
+        };
+        assert!(validate_portfolio_request(&nested_req).is_err());
     }
 
     #[test]

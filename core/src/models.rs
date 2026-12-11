@@ -3,7 +3,7 @@
 
 use crate::backtest::{RISK_FREE_RATE_TICKER, required_benchmark_tickers};
 use crate::portfolio::{Portfolio, RebalanceTrigger, Trade};
-use crate::tax::{DailyRealizedGains, TaxLotRealization};
+use crate::tax::{DailyRealizedGains, TaxDragSummary, TaxLotRealization};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -174,6 +174,8 @@ pub struct PortfolioResult {
     pub rebalance_events: Vec<RebalanceEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub realized_gains: Vec<DailyRealizedGains>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_drag_summary: Option<TaxDragSummary>,
     pub expense_ratio_pct: Option<f64>,
     pub metrics: PerformanceMetrics,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

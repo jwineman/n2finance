@@ -14,6 +14,7 @@ import type {
   SeriesEntry,
   Strategy,
   StrategyTelemetryPoint,
+  TaxDragSummary,
   TickerCoverage,
 } from '../types';
 import {
@@ -108,6 +109,7 @@ export interface BacktestSnapshot {
   rebalance_count: number;
   rebalance_events: RebalanceEvent[];
   realized_gains?: DailyRealizedGains[];
+  tax_drag_summary?: TaxDragSummary;
   points: BacktestPoint[];
   strategies?: string[];
   strategy_telemetry?: StrategyTelemetryPoint[];
@@ -603,6 +605,9 @@ export function snapshotFromResponse(
     rebalance_count: resp.portfolio.rebalance_count,
     rebalance_events: resp.portfolio.rebalance_events,
     realized_gains: resp.portfolio.realized_gains,
+    ...(resp.portfolio.tax_drag_summary
+      ? { tax_drag_summary: resp.portfolio.tax_drag_summary }
+      : {}),
     strategies: resp.portfolio.strategies,
     strategy_telemetry: resp.portfolio.strategy_telemetry,
     dca_summary: resp.dca_summary,
@@ -1476,6 +1481,7 @@ export function mergeBacktestsIntoView(
       ...(filteredRealizedGains && filteredRealizedGains.length > 0
         ? { realized_gains: filteredRealizedGains }
         : {}),
+      ...(snap.tax_drag_summary ? { tax_drag_summary: snap.tax_drag_summary } : {}),
       ...(snap.strategies && snap.strategies.length > 0 ? { strategies: snap.strategies } : {}),
       ...(filteredTelemetry && filteredTelemetry.length > 0
         ? { strategy_telemetry: filteredTelemetry }

@@ -291,6 +291,26 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             crate::strategy::DividendPolicy::WaterFill => "Div Water-Fill".to_string(),
             crate::strategy::DividendPolicy::Drip => "DRIP".to_string(),
         },
+        Strategy::TaxDrag {
+            short_term_rate_pct,
+            long_term_rate_pct,
+            dividend_rate_pct,
+            ..
+        } => {
+            let fmt_rate = |r: f64| {
+                if (r - r.round()).abs() < WHOLE_NUMBER_EPSILON {
+                    format!("{:.0}", r.round())
+                } else {
+                    format!("{r:.1}")
+                }
+            };
+            format!(
+                "Tax {}/{}/{}%",
+                fmt_rate(*short_term_rate_pct),
+                fmt_rate(*long_term_rate_pct),
+                fmt_rate(*dividend_rate_pct),
+            )
+        }
     }
 }
 

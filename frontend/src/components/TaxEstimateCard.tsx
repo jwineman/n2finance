@@ -67,6 +67,7 @@ export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstima
   );
 
   const events = portfolio.rebalance_events;
+  const taxDrag = portfolio.tax_drag_summary;
   const hasTaxData = useMemo(
     () =>
       (portfolio.realized_gains?.length ?? 0) > 0 ||
@@ -109,21 +110,98 @@ export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstima
             </p>
           </div>
         </div>
-        {hasTaxData && (
+        {taxDrag ? (
           <span
-            title={`Estimated ${lotMethod.toUpperCase()} capital gains tax (${shortTermRatePct}% ST / ${longTermRatePct}% LT) over selected timeframe`}
-            className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-mono text-xs text-amber-200"
+            title="Annual taxes actually deducted from portfolio cash/holdings on April 15"
+            className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 font-mono text-xs text-emerald-200"
           >
-            <Receipt className="h-3 w-3 text-amber-400" />
-            Est. Tax: {formatCurrency(taxSummary.estimatedTax, 0)}
+            <Receipt className="h-3 w-3 text-emerald-400" />
+            Paid: {formatCurrency(taxDrag.total_tax_paid, 0)}
           </span>
+        ) : (
+          hasTaxData && (
+            <span
+              title={`Estimated ${lotMethod.toUpperCase()} capital gains tax (${shortTermRatePct}% ST / ${longTermRatePct}% LT) over selected timeframe`}
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-mono text-xs text-amber-200"
+            >
+              <Receipt className="h-3 w-3 text-amber-400" />
+              Est. Tax: {formatCurrency(taxSummary.estimatedTax, 0)}
+            </span>
+          )
         )}
       </div>
 
-      {!hasTaxData && events.length === 0 ? (
-        <div className="px-5 py-6 text-center text-sm text-slate-500">
-          No taxable rebalance or withdrawal sales occurred during this period.
+      {taxDrag && (
+        <div className="space-y-3 border-b border-slate-800/80 bg-emerald-950/20 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+              After-Tax Drag Active · Paid {formatCurrency(taxDrag.total_tax_paid, 0)} across{' '}
+              {taxDrag.tax_payments} {taxDrag.tax_payments === 1 ? 'tax year' : 'tax years'}
+            </span>
+            {(taxDrag.remaining_st_loss_carryforward < -0.5 ||
+              taxDrag.remaining_lt_loss_carryforward < -0.5) && (
+              <span className="font-mono text-[11px] text-slate-300">
+                Loss Carryforward:{' '}
+                {[
+                  taxDrag.remaining_st_loss_carryforward < -0.5
+                    ? `${formatCurrency(Math.abs(taxDrag.remaining_st_loss_carryforward), 0)} ST`
+                    : null,
+                  taxDrag.remaining_lt_loss_carryforward < -0.5
+                    ? `${formatCurrency(Math.abs(taxDrag.remaining_lt_loss_carryforward), 0)} LT`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' / ')}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+              <div className="text-[10px] font-medium tracking-wider text-emerald-300/80 uppercase">
+                Total Tax Paid
+              </div>
+              <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-emerald-200">
+                {formatCurrency(taxDrag.total_tax_paid, 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <div className="text-[10px] font-medium tracking-wider text-slate-500 uppercase">
+                Short-Term Tax
+              </div>
+              <div className="tabular-nums mt-0.5 font-mono text-sm font-semibold text-amber-300">
+                {formatCurrency(taxDrag.short_term_tax_paid, 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <div className="text-[10px] font-medium tracking-wider text-slate-500 uppercase">
+                Long-Term Tax
+              </div>
+              <div className="tabular-nums mt-0.5 font-mono text-sm font-semibold text-sky-300">
+                {formatCurrency(taxDrag.long_term_tax_paid, 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 px-3 py-2">
+              <div className="text-[10px] font-medium tracking-wider text-slate-500 uppercase">
+                Dividend Tax
+              </div>
+              <div className="tabular-nums mt-0.5 font-mono text-sm font-semibold text-slate-200">
+                {formatCurrency(taxDrag.dividend_tax_paid, 0)}
+              </div>
+            </div>
+          </div>
+          <p className="text-[10px] text-slate-400">
+            Deducted directly from portfolio equity each April 15 (already reflected in the chart,
+            CAGR, and final value; excludes wash-sale rules and K-1 / Section 1256 character).
+          </p>
         </div>
+      )}
+
+      {!hasTaxData && events.length === 0 ? (
+        !taxDrag && (
+          <div className="px-5 py-6 text-center text-sm text-slate-500">
+            No taxable rebalance or withdrawal sales occurred during this period.
+          </div>
+        )
       ) : (
         <div className="space-y-3 bg-slate-950/45 px-5 py-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
