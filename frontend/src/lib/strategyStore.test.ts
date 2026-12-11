@@ -267,7 +267,7 @@ describe('strategyStore', () => {
       name: 'Vol Target 15%',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      scale_by_breadth: true,
+      target_mode: 'breadth_scaled',
       check_frequency: 'weekly',
     });
 
@@ -285,7 +285,7 @@ describe('strategyStore', () => {
       name: 'Vol Target 15% 63d Weekly Breadth',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      scale_by_breadth: true,
+      target_mode: 'breadth_scaled',
       check_frequency: 'weekly',
     });
     expect(formatStrategySummary(loaded[0])).toContain('63d');
@@ -343,7 +343,7 @@ describe('strategyStore', () => {
         name: '',
         target_vol_pct: 15,
         vol_lookback_days: 63,
-        scale_by_breadth: true,
+        target_mode: 'breadth_scaled',
         check_frequency: 'weekly',
       })
     ).toBe('Vol Target 15% 63d Weekly Breadth');
@@ -444,7 +444,7 @@ describe('strategyStore', () => {
             name: 'Vol Target 15%',
             target_vol_pct: 15,
             vol_lookback_days: 63,
-            scale_by_breadth: true,
+            target_mode: 'breadth_scaled',
             check_frequency: 'weekly',
           },
           saved_at: 3,
@@ -456,7 +456,7 @@ describe('strategyStore', () => {
             name: 'Vol Target 15% Custom',
             target_vol_pct: 15,
             vol_lookback_days: 63,
-            scale_by_breadth: true,
+            target_mode: 'breadth_scaled',
             check_frequency: 'weekly',
           },
           saved_at: 4,
@@ -514,7 +514,7 @@ describe('strategyStore', () => {
       name: 'Vol Target 15%',
       target_vol_pct: 15,
       vol_lookback_days: 63,
-      scale_by_breadth: true,
+      target_mode: 'breadth_scaled',
       check_frequency: 'weekly' as const,
     };
     const withdrawMonthly = {

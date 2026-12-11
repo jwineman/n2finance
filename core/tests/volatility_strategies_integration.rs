@@ -2,7 +2,7 @@ mod common;
 
 use backtester_core::models::{RiskFreeRate, TrendRebalanceFreq};
 use backtester_core::portfolio::Portfolio;
-use backtester_core::strategy::{BorrowRate, LeverageMode, Strategy};
+use backtester_core::strategy::{BorrowRate, LeverageMode, Strategy, VolTargetMode};
 use common::{
     bars_from_prices, market_data_from, multi_asset_matrix, run_bt, ticker_slice, trading_dates,
 };
@@ -110,7 +110,7 @@ fn vol_targeting_delevers_in_high_vol_and_applies_bounded_leverage_with_rf_borro
         name: "Vol Target 12% 20d".to_string(),
         target_vol_pct: 12.0,
         vol_lookback_days: 20,
-        scale_by_breadth: false,
+        target_mode: VolTargetMode::Fixed,
         check_frequency: TrendRebalanceFreq::Weekly,
     };
     let max_lev = Strategy::Leverage {
@@ -230,7 +230,7 @@ fn prometheus_pipeline_risk_parity_trend_and_breadth_vol_target_composes_identic
         name: "Vol Target 15% 20d Breadth".to_string(),
         target_vol_pct: 15.0,
         vol_lookback_days: 20,
-        scale_by_breadth: true,
+        target_mode: VolTargetMode::BreadthScaled,
         check_frequency: TrendRebalanceFreq::Weekly,
     };
     let max_lev = Strategy::Leverage {

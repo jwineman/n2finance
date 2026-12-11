@@ -3,7 +3,7 @@ mod common;
 use backtester_core::models::{RiskFreeRate, TrendRebalanceFreq};
 use backtester_core::portfolio::Portfolio;
 use backtester_core::strategy::{
-    CashFlowDirection, DcaFrequency, RebalanceCadence, RebalanceSchedule, Strategy,
+    CashFlowDirection, DcaFrequency, RebalanceCadence, RebalanceSchedule, Strategy, VolTargetMode,
 };
 use common::{
     bars_from_prices, bars_with_dividends, market_data_from, portfolio_matrix, run_bt,
@@ -301,7 +301,7 @@ fn every_strategy_across_every_portfolio_shape_conserves_value_and_produces_fini
                 name: "VT 12%".to_string(),
                 target_vol_pct: 12.0,
                 vol_lookback_days: 20,
-                scale_by_breadth: true,
+                target_mode: VolTargetMode::BreadthScaled,
                 check_frequency: TrendRebalanceFreq::Weekly,
             }],
         ),

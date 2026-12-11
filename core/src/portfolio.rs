@@ -1656,7 +1656,7 @@ mod tests {
             name: "VT".to_string(),
             target_vol_pct: 12.0,
             vol_lookback_days: 63,
-            scale_by_breadth: false,
+            target_mode: crate::strategy::VolTargetMode::Fixed,
             check_frequency: TrendRebalanceFreq::Daily,
         };
         let dup_vt = Portfolio {
@@ -1684,7 +1684,7 @@ mod tests {
             name: "VT".to_string(),
             target_vol_pct: 12.0,
             vol_lookback_days: 63,
-            scale_by_breadth: false,
+            target_mode: crate::strategy::VolTargetMode::Fixed,
             check_frequency: TrendRebalanceFreq::Daily,
         };
         // 4 nested sleeves each with RP + VT = 8 volatility strategies (> MAX_VOL_STRATEGIES = 6)

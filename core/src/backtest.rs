@@ -3251,7 +3251,7 @@ mod tests {
                         name: "Vol Target 40% 5d Daily".to_string(),
                         target_vol_pct: 40.0,
                         vol_lookback_days: 5,
-                        scale_by_breadth: true,
+                        target_mode: crate::strategy::VolTargetMode::BreadthScaled,
                         check_frequency: TrendRebalanceFreq::Daily,
                     },
                     Strategy::Leverage {

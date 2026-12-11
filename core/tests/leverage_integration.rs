@@ -2,7 +2,9 @@ mod common;
 
 use backtester_core::models::{RiskFreeRate, TrendRebalanceFreq};
 use backtester_core::portfolio::Portfolio;
-use backtester_core::strategy::{BorrowRate, LeverageCheckFreq, LeverageMode, Strategy};
+use backtester_core::strategy::{
+    BorrowRate, LeverageCheckFreq, LeverageMode, Strategy, VolTargetMode,
+};
 use common::{bars_from_prices, market_data_from, run_bt, ticker_slice, trading_dates};
 
 #[test]
@@ -267,7 +269,7 @@ fn vol_targeting_stays_unlevered_alone_and_unlocks_margin_with_max_leverage() {
         name: "Vol Target 15% 10d Weekly".to_string(),
         target_vol_pct: 15.0,
         vol_lookback_days: 10,
-        scale_by_breadth: false,
+        target_mode: VolTargetMode::Fixed,
         check_frequency: TrendRebalanceFreq::Weekly,
     };
 
@@ -416,7 +418,7 @@ fn portfolio_validation_guards_leverage_combinations() {
         name: "VT 15%".to_string(),
         target_vol_pct: 15.0,
         vol_lookback_days: 63,
-        scale_by_breadth: true,
+        target_mode: VolTargetMode::BreadthScaled,
         check_frequency: TrendRebalanceFreq::Weekly,
     };
 

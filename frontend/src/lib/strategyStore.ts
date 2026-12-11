@@ -12,6 +12,7 @@ import type {
   RiskFreeRate,
   Strategy,
   TrendRebalanceFreq,
+  VolTargetMode,
 } from '../types';
 import {
   savePortfolioByAllocationKey,
@@ -236,7 +237,7 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
       Number.isInteger(c.vol_lookback_days) &&
       c.vol_lookback_days >= 5 &&
       c.vol_lookback_days <= 504 &&
-      typeof c.scale_by_breadth === 'boolean' &&
+      (c.target_mode === 'fixed' || c.target_mode === 'breadth_scaled') &&
       typeof c.check_frequency === 'string' &&
       VALID_TREND_FREQS.has(c.check_frequency as TrendRebalanceFreq)
     );
@@ -278,7 +279,7 @@ export function strategyKey(strategy: Strategy): string {
     case 'trend_following':
       return `trend_following:${norm.fast_lookback_days}:${norm.slow_lookback_days}:${norm.check_frequency}:${norm.cash_ticker ?? ''}`;
     case 'volatility_targeting':
-      return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.scale_by_breadth}:${norm.check_frequency}`;
+      return `volatility_targeting:${norm.target_vol_pct}:${norm.vol_lookback_days}:${norm.target_mode}:${norm.check_frequency}`;
     case 'leverage': {
       const rateKey =
         norm.borrow_rate.kind === 'fixed'
@@ -408,8 +409,8 @@ export function formatStrategyName(strategy: Strategy): string {
       return `Trend ${strategy.fast_lookback_days}/${strategy.slow_lookback_days}d ${capitalizeWord(strategy.check_frequency)}${dest}`;
     }
     case 'volatility_targeting': {
-      const breadth = strategy.scale_by_breadth ? ' Breadth' : '';
-      return `Vol Target ${strategy.target_vol_pct}% ${strategy.vol_lookback_days}d ${capitalizeWord(strategy.check_frequency)}${breadth}`;
+      const modeSuffix = strategy.target_mode === 'breadth_scaled' ? ' Breadth' : '';
+      return `Vol Target ${strategy.target_vol_pct}% ${strategy.vol_lookback_days}d ${capitalizeWord(strategy.check_frequency)}${modeSuffix}`;
     }
     case 'leverage': {
       const rate = formatBorrowRate(strategy.borrow_rate);
@@ -470,12 +471,14 @@ export function normalizeStrategy(strategy: Strategy): Strategy {
     };
   }
   if (strategy.kind === 'volatility_targeting') {
+    const target_mode: VolTargetMode =
+      strategy.target_mode === 'fixed' ? 'fixed' : 'breadth_scaled';
     const cleaned: Strategy = {
       kind: 'volatility_targeting',
       name: '',
       target_vol_pct: strategy.target_vol_pct,
       vol_lookback_days: strategy.vol_lookback_days,
-      scale_by_breadth: strategy.scale_by_breadth,
+      target_mode,
       check_frequency: strategy.check_frequency,
     };
     return {
@@ -739,8 +742,8 @@ export function formatStrategySummary(strategy: Strategy): string {
     return `Risk Parity · ${strategy.vol_lookback_days}d vol · ${strategy.check_frequency}`;
   }
   if (strategy.kind === 'volatility_targeting') {
-    const breadth = strategy.scale_by_breadth ? ' · breadth-scaled' : '';
-    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${breadth}`;
+    const modeLabel = strategy.target_mode === 'breadth_scaled' ? ' · breadth-scaled' : ' · fixed';
+    return `Vol Target ${strategy.target_vol_pct}% · ${strategy.vol_lookback_days}d · ${strategy.check_frequency}${modeLabel}`;
   }
   if (strategy.kind === 'leverage') {
     const rate = formatBorrowRate(strategy.borrow_rate);
