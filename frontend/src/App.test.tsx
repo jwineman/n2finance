@@ -1249,7 +1249,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(exposureToggle).toBeDisabled();
     expect(exposureToggle).toHaveAttribute('aria-expanded', 'false');
     expect(
-      within(growthSection!).getByText(/requires volatility targeting or risk parity/i)
+      within(growthSection!).getByText(/requires volatility targeting, leverage, or risk parity/i)
     ).toBeInTheDocument();
     const drawdownToggle = within(growthSection!).getByRole('button', {
       name: /drawdown \(underwater curve\)/i,
