@@ -778,4 +778,28 @@ describe('strategyStore', () => {
     expect(formatStrategySummary(drip)).toMatch(/reinvest in same equity \(drip\)/i);
     expect(formatPortfolioDisplayName('Slow & Steady', [drip])).toBe('Slow & Steady DRIP');
   });
+
+  it('validates, keys, and formats Annual Tax Drag strategies deterministically', () => {
+    const taxDrag: Strategy = {
+      kind: 'tax_drag',
+      name: 'Custom Ignored',
+      lot_method: 'hifo',
+      short_term_rate_pct: 37,
+      long_term_rate_pct: 20,
+      dividend_rate_pct: 15,
+    };
+    expect(isValidStrategy(taxDrag)).toBe(true);
+    expect(
+      isValidStrategy({
+        ...taxDrag,
+        short_term_rate_pct: 101,
+      })
+    ).toBe(false);
+    expect(strategyKey(taxDrag)).toBe('tax_drag:hifo:37:20:15');
+    expect(formatStrategyName(taxDrag)).toBe('Tax Drag (HIFO 37/20/15%)');
+    expect(formatStrategySummary(taxDrag)).toMatch(/HIFO.*37% ST.*20% LT.*15% Div/i);
+    expect(formatPortfolioDisplayName('Basic Trend Following', [taxDrag])).toBe(
+      'Basic Trend Following Tax 37/20/15%'
+    );
+  });
 });

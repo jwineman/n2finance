@@ -8,12 +8,18 @@ import {
   portfoliosUsingStrategy,
   strategyKey,
 } from '../lib/strategyStore';
+import {
+  DEFAULT_DIVIDEND_TAX_PCT,
+  DEFAULT_LONG_TERM_TAX_PCT,
+  DEFAULT_SHORT_TERM_TAX_PCT,
+} from '../lib/taxEstimate';
 import type {
   BorrowRate,
   CashFlowDirection,
   DcaFrequency,
   DividendPolicy,
   LeverageCheckFreq,
+  LotMethod,
   RebalanceCadence,
   Strategy,
   TrendRebalanceFreq,
@@ -35,7 +41,8 @@ type StrategyCategory =
   | 'volatility_targeting'
   | 'leverage'
   | 'dca'
-  | 'dividend_reinvestment';
+  | 'dividend_reinvestment'
+  | 'tax_drag';
 type RebalanceMode = 'drift_band' | 'time_based';
 type LeverageUiMode = 'fixed_ratio' | 'fixed_debt' | 'max_leverage';
 type BorrowRateMode = 'risk_free_plus_spread' | 'fixed';
@@ -48,6 +55,7 @@ const STRATEGY_CATEGORIES: ReadonlyArray<{ value: StrategyCategory; label: strin
   { value: 'leverage', label: 'Leverage' },
   { value: 'dca', label: 'DCA (In / Out)' },
   { value: 'dividend_reinvestment', label: 'Dividends' },
+  { value: 'tax_drag', label: 'Tax Drag' },
 ];
 
 export function StrategyEditor({
@@ -97,6 +105,12 @@ export function StrategyEditor({
   // Dividend handling fields
   const [dividendPolicy, setDividendPolicy] = useState<DividendPolicy>('water_fill');
 
+  // Annual Tax Drag fields
+  const [taxLotMethod, setTaxLotMethod] = useState<LotMethod>('fifo');
+  const [taxStRatePct, setTaxStRatePct] = useState(String(DEFAULT_SHORT_TERM_TAX_PCT));
+  const [taxLtRatePct, setTaxLtRatePct] = useState(String(DEFAULT_LONG_TERM_TAX_PCT));
+  const [taxDivRatePct, setTaxDivRatePct] = useState(String(DEFAULT_DIVIDEND_TAX_PCT));
+
   const driftNum = Number.parseFloat(driftThresholdPct);
   const rpVolNum = Number.parseInt(rpVolLookback, 10);
   const fastNum = Number.parseInt(fastDays, 10);
@@ -109,6 +123,9 @@ export function StrategyEditor({
   const borrowSpreadNum = Number.parseFloat(borrowSpreadPct);
   const fixedBorrowNum = Number.parseFloat(fixedBorrowRatePct);
   const amountNum = Number.parseFloat(amount);
+  const taxStNum = Number.parseFloat(taxStRatePct);
+  const taxLtNum = Number.parseFloat(taxLtRatePct);
+  const taxDivNum = Number.parseFloat(taxDivRatePct);
 
   const isDriftValid = Number.isFinite(driftNum) && driftNum >= 0.1 && driftNum < 100;
   const isRiskParityValid = Number.isInteger(rpVolNum) && rpVolNum >= 5 && rpVolNum <= 504;
@@ -125,6 +142,9 @@ export function StrategyEditor({
   const isFixedBorrowValid =
     Number.isFinite(fixedBorrowNum) && fixedBorrowNum >= 0 && fixedBorrowNum <= 50;
   const isDcaValid = Number.isFinite(amountNum) && amountNum > 0;
+  const isTaxStValid = Number.isFinite(taxStNum) && taxStNum >= 0 && taxStNum <= 100;
+  const isTaxLtValid = Number.isFinite(taxLtNum) && taxLtNum >= 0 && taxLtNum <= 100;
+  const isTaxDivValid = Number.isFinite(taxDivNum) && taxDivNum >= 0 && taxDivNum <= 100;
 
   const showDriftError = driftThresholdPct.trim().length > 0 && !isDriftValid;
   const showRiskParityError = rpVolLookback.trim().length > 0 && !isRiskParityValid;
@@ -148,6 +168,10 @@ export function StrategyEditor({
       !isBorrowSpreadValid) ||
     (borrowRateMode === 'fixed' && fixedBorrowRatePct.trim().length > 0 && !isFixedBorrowValid);
   const showDcaError = amount.trim().length > 0 && !isDcaValid;
+  const showTaxDragError =
+    (taxStRatePct.trim().length > 0 && !isTaxStValid) ||
+    (taxLtRatePct.trim().length > 0 && !isTaxLtValid) ||
+    (taxDivRatePct.trim().length > 0 && !isTaxDivValid);
 
   const buildStrategy = (usePlaceholderDefaults: boolean): Strategy | null => {
     const cleanCash = cashTicker.trim().toUpperCase();
@@ -335,6 +359,40 @@ export function StrategyEditor({
         name: '',
         policy: dividendPolicy,
       };
+    } else if (category === 'tax_drag') {
+      const st =
+        taxStRatePct.trim().length > 0
+          ? isTaxStValid
+            ? taxStNum
+            : null
+          : usePlaceholderDefaults
+            ? DEFAULT_SHORT_TERM_TAX_PCT
+            : null;
+      const lt =
+        taxLtRatePct.trim().length > 0
+          ? isTaxLtValid
+            ? taxLtNum
+            : null
+          : usePlaceholderDefaults
+            ? DEFAULT_LONG_TERM_TAX_PCT
+            : null;
+      const div =
+        taxDivRatePct.trim().length > 0
+          ? isTaxDivValid
+            ? taxDivNum
+            : null
+          : usePlaceholderDefaults
+            ? DEFAULT_DIVIDEND_TAX_PCT
+            : null;
+      if (st === null || lt === null || div === null) return null;
+      draft = {
+        kind: 'tax_drag',
+        name: '',
+        lot_method: taxLotMethod,
+        short_term_rate_pct: st,
+        long_term_rate_pct: lt,
+        dividend_rate_pct: div,
+      };
     } else {
       const amt =
         amount.trim().length > 0
@@ -376,7 +434,8 @@ export function StrategyEditor({
     (category === 'trend_following' && showTrendError) ||
     (category === 'volatility_targeting' && showVolTargetError) ||
     (category === 'leverage' && showLeverageError) ||
-    (category === 'dca' && showDcaError);
+    (category === 'dca' && showDcaError) ||
+    (category === 'tax_drag' && showTaxDragError);
   const saveDisabledReason = canSave
     ? null
     : isDuplicate
@@ -414,6 +473,10 @@ export function StrategyEditor({
     setAmount('');
     setDcaFrequency('monthly');
     setDividendPolicy('water_fill');
+    setTaxLotMethod('fifo');
+    setTaxStRatePct(String(DEFAULT_SHORT_TERM_TAX_PCT));
+    setTaxLtRatePct(String(DEFAULT_LONG_TERM_TAX_PCT));
+    setTaxDivRatePct(String(DEFAULT_DIVIDEND_TAX_PCT));
   };
 
   const handleSave = () => {
@@ -1281,6 +1344,108 @@ export function StrategyEditor({
               {dividendPolicy === 'water_fill'
                 ? 'Water-fills cash dividends into underweight slices to heal portfolio drift (the system default when no dividend strategy is attached — attach explicitly to override a parent DRIP sleeve).'
                 : 'Reinvests each holding\u2019s cash dividends directly back into the same paying equity (DRIP), tracking each reinvestment as a new FIFO/HIFO cost-basis tax lot without counting as a rebalance.'}
+            </p>
+          </div>
+        )}
+
+        {category === 'tax_drag' && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-400">Lot Method</span>
+              <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTaxLotMethod('fifo')}
+                  className={`rounded-md px-2.5 py-1 font-mono font-medium transition ${
+                    taxLotMethod === 'fifo'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  FIFO
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTaxLotMethod('hifo')}
+                  className={`rounded-md px-2.5 py-1 font-mono font-medium transition ${
+                    taxLotMethod === 'hifo'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  HIFO
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="strategy-tax-st"
+                  className="mb-1 block text-[11px] font-medium text-slate-400"
+                >
+                  Short-Term Tax Rate (%)
+                </label>
+                <input
+                  id="strategy-tax-st"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  placeholder={String(DEFAULT_SHORT_TERM_TAX_PCT)}
+                  value={taxStRatePct}
+                  onChange={(e) => setTaxStRatePct(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700/80 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="strategy-tax-lt"
+                  className="mb-1 block text-[11px] font-medium text-slate-400"
+                >
+                  Long-Term Tax Rate (%)
+                </label>
+                <input
+                  id="strategy-tax-lt"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  placeholder={String(DEFAULT_LONG_TERM_TAX_PCT)}
+                  value={taxLtRatePct}
+                  onChange={(e) => setTaxLtRatePct(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700/80 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="strategy-tax-div"
+                  className="mb-1 block text-[11px] font-medium text-slate-400"
+                >
+                  Dividend Tax Rate (%)
+                </label>
+                <input
+                  id="strategy-tax-div"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  placeholder={String(DEFAULT_DIVIDEND_TAX_PCT)}
+                  value={taxDivRatePct}
+                  onChange={(e) => setTaxDivRatePct(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700/80 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            </div>
+            {showTaxDragError && (
+              <p className="text-xs text-amber-400">
+                Tax rates must be between 0% and 100%.
+              </p>
+            )}
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              Deducts prior calendar year realized capital gains (with IRS-style ST/LT loss
+              carryforwards) and cash dividend taxes on the first trading day on or after April 15,
+              spending cash first and selling holdings pro-rata if needed. Excludes wash-sale rules
+              and per-ETF K-1 / Section 1256 tax character.
             </p>
           </div>
         )}

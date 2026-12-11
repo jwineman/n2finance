@@ -7,6 +7,7 @@ use crate::portfolio::{
     Account, DOLLAR_EPSILON, DayTradePlan, Holding, Position, REPORTABLE_DOLLAR_EPSILON,
     RebalanceTrigger, ZERO_DENOMINATOR_EPSILON,
 };
+use crate::tax::LotMethod;
 use crate::yahoo_parse::normalize_ticker;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,10 @@ pub const MIN_LEVERAGE_RATIO: f64 = 1.0;
 pub const MAX_LEVERAGE_RATIO: f64 = 5.0;
 /// Maximum allowed fixed margin debt amount (`$1B`).
 pub const MAX_DEBT_AMOUNT: f64 = 1e9;
+/// Minimum allowed annual tax rate percentage (`0%`).
+pub const MIN_TAX_RATE_PCT: f64 = 0.0;
+/// Maximum allowed annual tax rate percentage (`100%`).
+pub const MAX_TAX_RATE_PCT: f64 = 100.0;
 
 /// "Close enough to zero" for portfolio target weights (one billionth of the portfolio).
 ///
@@ -346,6 +351,17 @@ pub enum Strategy {
         #[serde(default, alias = "mode")]
         policy: DividendPolicy,
     },
+    /// Deducts prior calendar year realized capital gains and dividend taxes once per year
+    /// (first trading day on or after April 15) directly from portfolio cash/holdings.
+    TaxDrag {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        lot_method: LotMethod,
+        short_term_rate_pct: f64,
+        long_term_rate_pct: f64,
+        dividend_rate_pct: f64,
+    },
 }
 
 impl Strategy {
@@ -360,7 +376,8 @@ impl Strategy {
             | Self::RiskParity { name, .. }
             | Self::VolatilityTargeting { name, .. }
             | Self::Leverage { name, .. }
-            | Self::DividendReinvestment { name, .. } => name,
+            | Self::DividendReinvestment { name, .. }
+            | Self::TaxDrag { name, .. } => name,
         }
     }
 
@@ -370,7 +387,9 @@ impl Strategy {
     #[must_use]
     pub const fn phase(&self) -> StrategyPhase {
         match self {
-            Self::Dca { .. } | Self::DividendReinvestment { .. } => StrategyPhase::CashFlow,
+            Self::Dca { .. } | Self::DividendReinvestment { .. } | Self::TaxDrag { .. } => {
+                StrategyPhase::CashFlow
+            }
             Self::RiskParity { .. } => StrategyPhase::BaseAllocation,
             Self::TrendFollowing { .. } => StrategyPhase::SignalOverlay,
             Self::VolatilityTargeting { .. } | Self::Leverage { .. } => StrategyPhase::RiskScaling,
@@ -617,6 +636,40 @@ impl Strategy {
                     policy: *policy,
                 })
             }
+            Self::TaxDrag {
+                name,
+                lot_method,
+                short_term_rate_pct,
+                long_term_rate_pct,
+                dividend_rate_pct,
+            } => {
+                let method_label = match lot_method {
+                    LotMethod::Fifo => "FIFO",
+                    LotMethod::Hifo => "HIFO",
+                };
+                let fallback = format!(
+                    "Tax Drag ({method_label} {short_term_rate_pct}/{long_term_rate_pct}/{dividend_rate_pct}%)"
+                );
+                let clean_name = sanitize_strategy_name(name, &fallback);
+                for (label, rate) in [
+                    ("short-term tax rate", *short_term_rate_pct),
+                    ("long-term tax rate", *long_term_rate_pct),
+                    ("dividend tax rate", *dividend_rate_pct),
+                ] {
+                    if !rate.is_finite() || !(MIN_TAX_RATE_PCT..=MAX_TAX_RATE_PCT).contains(&rate) {
+                        return Err(BacktestError::Validation(format!(
+                            "Strategy '{clean_name}': {label} must be between {MIN_TAX_RATE_PCT}% and {MAX_TAX_RATE_PCT}%."
+                        )));
+                    }
+                }
+                Ok(Self::TaxDrag {
+                    name: clean_name,
+                    lot_method: *lot_method,
+                    short_term_rate_pct: *short_term_rate_pct,
+                    long_term_rate_pct: *long_term_rate_pct,
+                    dividend_rate_pct: *dividend_rate_pct,
+                })
+            }
         }
     }
 
@@ -631,7 +684,8 @@ impl Strategy {
             | Self::RiskParity { .. }
             | Self::VolatilityTargeting { .. }
             | Self::Leverage { .. }
-            | Self::DividendReinvestment { .. } => None,
+            | Self::DividendReinvestment { .. }
+            | Self::TaxDrag { .. } => None,
         }
     }
 
@@ -713,8 +767,9 @@ impl Strategy {
                 *check_frequency,
             ),
             Self::Leverage { name, mode, .. } => apply_leverage(account, plan, ctx, name, mode),
-            // Declarative dividend routing policy evaluated in `Account::apply_dividends`.
-            Self::DividendReinvestment { .. } => (account, plan),
+            // Declarative account-level policies evaluated directly in `backtest.rs`
+            // (`Account::apply_dividends_with_total` and `AnnualTaxTracker` / `Account::pay_tax`).
+            Self::DividendReinvestment { .. } | Self::TaxDrag { .. } => (account, plan),
         }
     }
 }

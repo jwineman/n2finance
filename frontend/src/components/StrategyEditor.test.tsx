@@ -359,4 +359,49 @@ describe('StrategyEditor deterministic strategy names', () => {
       check_frequency: 'weekly',
     });
   });
+
+  it('creates Annual Tax Drag strategies with default 32/15/15% FIFO and custom HIFO rates', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+
+    render(<StrategyEditor strategies={[]} onSaveStrategy={onSave} />);
+
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'tax_drag');
+    expect(screen.getByText('Tax Drag (FIFO 32/15/15%)')).toBeInTheDocument();
+
+    // Pre-filled defaults save cleanly on click
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'tax_drag',
+      name: 'Tax Drag (FIFO 32/15/15%)',
+      lot_method: 'fifo',
+      short_term_rate_pct: 32,
+      long_term_rate_pct: 15,
+      dividend_rate_pct: 15,
+    });
+
+    // Customize to HIFO 37/20/20%
+    await user.selectOptions(screen.getByLabelText(/strategy type/i), 'tax_drag');
+    await user.click(screen.getByRole('button', { name: /^hifo$/i }));
+    const stInput = screen.getByLabelText(/short-term tax rate \(%\)/i);
+    const ltInput = screen.getByLabelText(/long-term tax rate \(%\)/i);
+    const divInput = screen.getByLabelText(/dividend tax rate \(%\)/i);
+    await user.clear(stInput);
+    await user.type(stInput, '37');
+    await user.clear(ltInput);
+    await user.type(ltInput, '20');
+    await user.clear(divInput);
+    await user.type(divInput, '20');
+
+    expect(screen.getByText('Tax Drag (HIFO 37/20/20%)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(onSave).toHaveBeenLastCalledWith({
+      kind: 'tax_drag',
+      name: 'Tax Drag (HIFO 37/20/20%)',
+      lot_method: 'hifo',
+      short_term_rate_pct: 37,
+      long_term_rate_pct: 20,
+      dividend_rate_pct: 20,
+    });
+  });
 });

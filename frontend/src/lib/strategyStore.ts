@@ -252,6 +252,25 @@ export function isValidStrategy(raw: unknown): raw is Strategy {
     return policy === 'water_fill' || policy === 'drip';
   }
 
+  if (c.kind === 'tax_drag') {
+    const lotMethod = c.lot_method ?? 'fifo';
+    return (
+      (lotMethod === 'fifo' || lotMethod === 'hifo') &&
+      typeof c.short_term_rate_pct === 'number' &&
+      Number.isFinite(c.short_term_rate_pct) &&
+      c.short_term_rate_pct >= 0 &&
+      c.short_term_rate_pct <= 100 &&
+      typeof c.long_term_rate_pct === 'number' &&
+      Number.isFinite(c.long_term_rate_pct) &&
+      c.long_term_rate_pct >= 0 &&
+      c.long_term_rate_pct <= 100 &&
+      typeof c.dividend_rate_pct === 'number' &&
+      Number.isFinite(c.dividend_rate_pct) &&
+      c.dividend_rate_pct >= 0 &&
+      c.dividend_rate_pct <= 100
+    );
+  }
+
   return false;
 }
 
@@ -297,6 +316,8 @@ export function strategyKey(strategy: Strategy): string {
       return `dca:${norm.direction}:${norm.amount}:${norm.frequency}`;
     case 'dividend_reinvestment':
       return `dividend_reinvestment:${norm.policy}`;
+    case 'tax_drag':
+      return `tax_drag:${norm.lot_method}:${norm.short_term_rate_pct}:${norm.long_term_rate_pct}:${norm.dividend_rate_pct}`;
   }
 }
 
@@ -434,6 +455,10 @@ export function formatStrategyName(strategy: Strategy): string {
       return strategy.policy === 'water_fill'
         ? 'Dividend Reinvestment (Water-Fill)'
         : 'Dividend Reinvestment (DRIP)';
+    case 'tax_drag': {
+      const methodLabel = strategy.lot_method === 'hifo' ? 'HIFO' : 'FIFO';
+      return `Tax Drag (${methodLabel} ${strategy.short_term_rate_pct}/${strategy.long_term_rate_pct}/${strategy.dividend_rate_pct}%)`;
+    }
   }
 }
 
@@ -510,6 +535,20 @@ export function normalizeStrategy(strategy: Strategy): Strategy {
       kind: 'dividend_reinvestment',
       name: '',
       policy,
+    };
+    return {
+      ...cleaned,
+      name: formatStrategyName(cleaned).slice(0, 48),
+    };
+  }
+  if (strategy.kind === 'tax_drag') {
+    const cleaned: Strategy = {
+      kind: 'tax_drag',
+      name: '',
+      lot_method: strategy.lot_method === 'hifo' ? 'hifo' : 'fifo',
+      short_term_rate_pct: strategy.short_term_rate_pct,
+      long_term_rate_pct: strategy.long_term_rate_pct,
+      dividend_rate_pct: strategy.dividend_rate_pct,
     };
     return {
       ...cleaned,
@@ -761,6 +800,10 @@ export function formatStrategySummary(strategy: Strategy): string {
       ? 'Dividends · Water-fill underweight slices (Default)'
       : 'Dividends · Reinvest in same equity (DRIP)';
   }
+  if (strategy.kind === 'tax_drag') {
+    const methodLabel = strategy.lot_method === 'hifo' ? 'HIFO' : 'FIFO';
+    return `Annual Tax Drag · ${methodLabel} · ${strategy.short_term_rate_pct}% ST / ${strategy.long_term_rate_pct}% LT / ${strategy.dividend_rate_pct}% Div (paid Apr 15)`;
+  }
   const sign = strategy.direction === 'contribute' ? '+' : '-';
   const formattedAmt = `$${strategy.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   return `DCA ${sign}${formattedAmt} · ${strategy.frequency}`;
@@ -771,6 +814,7 @@ export function strategyPhaseRank(strategy: Strategy): number {
   switch (strategy.kind) {
     case 'dca':
     case 'dividend_reinvestment':
+    case 'tax_drag':
       return 0;
     case 'risk_parity':
       return 1;
@@ -816,6 +860,9 @@ export function formatShortStrategyTag(strategy: Strategy): string {
   }
   if (strategy.kind === 'dividend_reinvestment') {
     return strategy.policy === 'water_fill' ? 'Div Water-Fill' : 'DRIP';
+  }
+  if (strategy.kind === 'tax_drag') {
+    return `Tax ${strategy.short_term_rate_pct}/${strategy.long_term_rate_pct}/${strategy.dividend_rate_pct}%`;
   }
   if (strategy.kind === 'leverage') {
     if (strategy.mode.mode === 'fixed_ratio') {

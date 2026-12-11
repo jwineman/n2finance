@@ -154,4 +154,30 @@ describe('TaxEstimateCard', () => {
     const card = screen.getByRole('region', { name: /tax estimate/i });
     expect(card).toHaveTextContent(/no taxable rebalance or withdrawal sales/i);
   });
+
+  it('displays actual annual taxes deducted when Tax Drag strategy summary is present', () => {
+    const portfolio: PortfolioResult = {
+      ...makePortfolio(false),
+      tax_drag_summary: {
+        total_tax_paid: 1450,
+        short_term_tax_paid: 800,
+        long_term_tax_paid: 450,
+        dividend_tax_paid: 200,
+        tax_payments: 3,
+        remaining_st_loss_carryforward: -350,
+        remaining_lt_loss_carryforward: 0,
+      },
+    };
+
+    render(<TaxEstimateCard portfolio={portfolio} />);
+
+    const card = screen.getByRole('region', { name: /tax estimate/i });
+    expect(card).toHaveTextContent(/after-tax drag active/i);
+    expect(card).toHaveTextContent('$1,450');
+    expect(card).toHaveTextContent(/3 tax years/i);
+    expect(card).toHaveTextContent('$800');
+    expect(card).toHaveTextContent('$450');
+    expect(card).toHaveTextContent('$200');
+    expect(card).toHaveTextContent('$350');
+  });
 });

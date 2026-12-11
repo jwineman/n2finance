@@ -488,6 +488,7 @@ export default function App() {
         rebalance_count: entry.rebalance_count,
         rebalance_events: entry.rebalance_events,
         ...(entry.realized_gains ? { realized_gains: entry.realized_gains } : {}),
+        ...(entry.tax_drag_summary ? { tax_drag_summary: entry.tax_drag_summary } : {}),
         ...(entry.strategies && entry.strategies.length > 0 ? { strategies: entry.strategies } : {}),
         ...(entry.strategy_telemetry && entry.strategy_telemetry.length > 0
           ? { strategy_telemetry: entry.strategy_telemetry }
