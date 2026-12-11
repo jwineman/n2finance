@@ -455,12 +455,14 @@ function computeInitialStoreData(): InitialStoreData {
         return {
           state: res,
           hidden: { ...urlState.hidden, ...visibleStarterEntries },
+          selectedBacktestKey: res.selectedBacktestKey,
           changed: true,
         };
       })()
     : {
         state: baseState,
         hidden: { ...urlState.hidden },
+        selectedBacktestKey: null,
         changed: false,
       };
 
@@ -496,7 +498,7 @@ function computeInitialStoreData(): InitialStoreData {
 
   const initialSelectedStrategyKey: string | null = (() => {
     const sel = urlState.selectedSeries;
-    if (!sel) return null;
+    if (!sel) return seeded.selectedBacktestKey;
     if (sel.kind === 'benchmark') {
       return urlImported.hidden[sel.ticker] ? null : sel.ticker;
     }
