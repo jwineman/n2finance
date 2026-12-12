@@ -136,7 +136,7 @@ pub fn normalize_ticker(raw: &str) -> Result<String, ParseError> {
     Ok(cleaned)
 }
 
-pub(crate) fn sanitize_metadata(s: &str, max_bytes: usize) -> String {
+pub fn sanitize_metadata(s: &str, max_bytes: usize) -> String {
     let cleaned: String = s.trim().chars().filter(|c| !c.is_control()).collect();
     truncate_utf8(&cleaned, max_bytes)
 }

@@ -1,8 +1,8 @@
 //! Pure, I/O-free ticker search normalization, query encoding, and response parsers for
 //! Yahoo Finance `/v1/finance/search` and GeckoTerminal `/api/v2/search/pools`.
 
-use crate::onchain::{OnChainNetwork, normalize_chain_address, parse_onchain_input};
-use crate::yahoo_parse::{normalize_ticker, sanitize_metadata};
+use backtester_core::onchain::{OnChainNetwork, normalize_chain_address, parse_onchain_input};
+use backtester_core::yahoo_parse::{normalize_ticker, sanitize_metadata};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 

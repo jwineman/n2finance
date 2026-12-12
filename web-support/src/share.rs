@@ -5,15 +5,15 @@
 //! so the Cloudflare Worker can render server-side Open Graph chart thumbnails and dynamic
 //! link-preview `<meta>` tags without executing client JavaScript.
 
-use crate::backtest::{self, RISK_FREE_RATE_TICKER};
-use crate::benchmarks::{benchmark_label, default_benchmark_tickers};
-use crate::error::BacktestError;
-use crate::models::{AllocationInput, BacktestRequest, RiskFreeRate};
-use crate::portfolio::{MAX_PORTFOLIO_STRATEGIES, Portfolio};
-use crate::strategy::{
+use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER};
+use backtester_core::benchmarks::{benchmark_label, default_benchmark_tickers};
+use backtester_core::error::BacktestError;
+use backtester_core::models::{AllocationInput, BacktestRequest, RiskFreeRate};
+use backtester_core::portfolio::{MAX_PORTFOLIO_STRATEGIES, Portfolio};
+use backtester_core::strategy::{
     CashFlowDirection, DcaFrequency, LeverageMode, RebalanceCadence, RebalanceSchedule, Strategy,
 };
-use crate::yahoo_parse::normalize_ticker;
+use backtester_core::yahoo_parse::normalize_ticker;
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
@@ -268,8 +268,8 @@ fn format_short_strategy_tag(spec: &Strategy) -> String {
             }
         },
         Strategy::DividendReinvestment { policy, .. } => match policy {
-            crate::strategy::DividendPolicy::WaterFill => "Div Water-Fill".to_string(),
-            crate::strategy::DividendPolicy::Drip => "DRIP".to_string(),
+            backtester_core::strategy::DividendPolicy::WaterFill => "Div Water-Fill".to_string(),
+            backtester_core::strategy::DividendPolicy::Drip => "DRIP".to_string(),
         },
         Strategy::TaxDrag {
             short_term_rate_pct,

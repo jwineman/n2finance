@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,9 +8,9 @@ const __dirname = path.dirname(__filename);
 
 export const ROOT_DIR = path.resolve(__dirname, '..');
 const WRANGLER_CONFIG_PATH = path.join(ROOT_DIR, 'wrangler.jsonc');
-const RESOLVED_CONFIG_PATH = path.join(ROOT_DIR, '.wrangler.resolved.json');
 const PLACEHOLDER_KV_NAMESPACE_ID = '00000000000000000000000000000000';
 const KV_ID_PATTERN = /^[a-f0-9]{32}$/i;
+const WORKER_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /**
  * Reads a key from `process.env`, falling back to a local gitignored `.env` file in the repo root.
@@ -120,11 +121,28 @@ export function resolveKvNamespaceId({ explicitId = null, binding = 'MARKET_CACH
 }
 
 /**
- * Creates a temporary resolved Wrangler JSON config in the repo root (so relative paths match
- * `wrangler.jsonc`) with `MARKET_CACHE.id` populated from `CLOUDFLARE_KV_NAMESPACE_ID`.
+ * Resolves an optional `CLOUDFLARE_WORKER_NAME` override (from process env or `.env`) so forks
+ * and contributors can deploy under their own Worker name without editing `wrangler.jsonc`.
+ */
+export function resolveWorkerNameOverride() {
+  const name = readEnvValue('CLOUDFLARE_WORKER_NAME');
+  if (!name) return null;
+  if (!WORKER_NAME_PATTERN.test(name)) {
+    throw new Error(
+      `CLOUDFLARE_WORKER_NAME ("${name}") must be 1-63 lowercase letters, digits, or hyphens.`
+    );
+  }
+  return name;
+}
+
+/**
+ * Creates a PID-scoped temporary resolved Wrangler JSON config in `os.tmpdir()` with absolute
+ * paths pointing back to `ROOT_DIR`, injecting `CLOUDFLARE_KV_NAMESPACE_ID` and optional
+ * `CLOUDFLARE_WORKER_NAME` without ever leaving stale generated files in the repository tree.
  */
 export function prepareWranglerConfig({ requireKvId = false, binding = 'MARKET_CACHE' } = {}) {
   const kvId = resolveKvNamespaceId({ binding });
+  const workerName = resolveWorkerNameOverride();
 
   if (requireKvId && !isValidRealKvNamespaceId(kvId)) {
     const detail = kvId
@@ -138,35 +156,66 @@ export function prepareWranglerConfig({ requireKvId = false, binding = 'MARKET_C
     );
   }
 
-  if (!isValidRealKvNamespaceId(kvId)) {
+  const hasKvOverride = isValidRealKvNamespaceId(kvId);
+  if (!hasKvOverride && !workerName) {
     return { configPath: WRANGLER_CONFIG_PATH, cleanup: () => {} };
   }
 
   const parsed = JSON.parse(stripJsoncComments(fs.readFileSync(WRANGLER_CONFIG_PATH, 'utf8')));
-  let matched = false;
-  parsed.kv_namespaces = (parsed.kv_namespaces ?? []).map((ns) => {
-    if (ns.binding === binding) {
-      matched = true;
-      return { ...ns, id: kvId };
-    }
-    return ns;
-  });
+  delete parsed.$schema;
 
-  if (!matched) {
-    throw new Error(`KV binding "${binding}" not found in wrangler.jsonc.`);
+  if (workerName) {
+    parsed.name = workerName;
   }
 
-  fs.writeFileSync(RESOLVED_CONFIG_PATH, `${JSON.stringify(parsed, null, 2)}\n`);
+  if (hasKvOverride) {
+    let matched = false;
+    parsed.kv_namespaces = (parsed.kv_namespaces ?? []).map((ns) => {
+      if (ns.binding === binding) {
+        matched = true;
+        return { ...ns, id: kvId };
+      }
+      return ns;
+    });
+
+    if (!matched) {
+      throw new Error(`KV binding "${binding}" not found in wrangler.jsonc.`);
+    }
+  }
+
+  // Because the resolved config lives in `os.tmpdir()`, rewrite relative workspace paths to
+  // absolute paths anchored at `ROOT_DIR` so Wrangler locates worker/build, frontend/dist, and
+  // build.watch_dir identically to `wrangler.jsonc`.
+  if (typeof parsed.main === 'string') {
+    parsed.main = path.resolve(ROOT_DIR, parsed.main);
+  }
+  if (parsed.assets && typeof parsed.assets.directory === 'string') {
+    parsed.assets.directory = path.resolve(ROOT_DIR, parsed.assets.directory);
+  }
+  if (parsed.build) {
+    parsed.build.cwd = ROOT_DIR;
+    if (Array.isArray(parsed.build.watch_dir)) {
+      parsed.build.watch_dir = parsed.build.watch_dir.map((dir) => path.resolve(ROOT_DIR, dir));
+    } else if (typeof parsed.build.watch_dir === 'string') {
+      parsed.build.watch_dir = path.resolve(ROOT_DIR, parsed.build.watch_dir);
+    }
+  }
+
+  const resolvedConfigPath = path.join(
+    os.tmpdir(),
+    `portfolio-backtester-wrangler-${process.pid}.json`
+  );
+  fs.writeFileSync(resolvedConfigPath, `${JSON.stringify(parsed, null, 2)}\n`);
 
   const cleanup = () => {
     try {
-      if (fs.existsSync(RESOLVED_CONFIG_PATH)) {
-        fs.unlinkSync(RESOLVED_CONFIG_PATH);
+      if (fs.existsSync(resolvedConfigPath)) {
+        fs.unlinkSync(resolvedConfigPath);
       }
     } catch {
       // Best-effort cleanup on exit
     }
   };
 
-  return { configPath: RESOLVED_CONFIG_PATH, cleanup };
+  return { configPath: resolvedConfigPath, cleanup };
 }

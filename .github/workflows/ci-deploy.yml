@@ -54,7 +54,7 @@ jobs:
           echo "Changed files:"
           echo "$CHANGED"
 
-          if echo "$CHANGED" | grep -Eq '^(core/|worker/|Cargo\.toml$|Cargo\.lock$|wrangler\.jsonc$|\.github/workflows/ci-deploy\.yml$)'; then
+          if echo "$CHANGED" | grep -Eq '^(core/|web-support/|worker/|cli/|scripts/|Cargo\.toml$|Cargo\.lock$|package\.json$|package-lock\.json$|wrangler\.jsonc$|\.cargo/config\.toml$|\.github/workflows/ci-deploy\.yml$)'; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -253,4 +253,5 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_KV_NAMESPACE_ID: ${{ vars.CLOUDFLARE_KV_NAMESPACE_ID || secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
+          CLOUDFLARE_WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME }}
         run: node scripts/run-wrangler.mjs deploy

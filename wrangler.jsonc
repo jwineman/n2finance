@@ -6,7 +6,7 @@
   "preview_urls": false,
   "build": {
     "command": "cd worker && worker-build --release",
-    "watch_dir": ["core/src", "worker/src"]
+    "watch_dir": ["core/src", "web-support/src", "worker/src"]
   },
   // Serves the built React SPA (`npm run build:frontend`) from the same Worker,
   // while routing `/api/*` and OG-injected SPA HTML paths through the Rust WebAssembly Worker first.

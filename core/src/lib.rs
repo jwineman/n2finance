@@ -6,11 +6,8 @@ pub mod error;
 pub mod fees;
 pub mod market_data;
 pub mod models;
-pub mod og_chart;
 pub mod onchain;
 pub mod portfolio;
-pub mod search;
-pub mod share;
 pub mod strategy;
 pub mod tax;
 #[cfg(test)]
