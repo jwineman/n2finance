@@ -15,7 +15,7 @@ import {
   DEFAULT_LONG_TERM_TAX_PCT,
   DEFAULT_SHORT_TERM_TAX_PCT,
 } from '../lib/taxEstimate';
-import { normalizeTickerInputOnChange, normalizeTickerSymbol } from '../lib/tickerSymbol';
+import { normalizeTickerSymbol } from '../lib/tickerSymbol';
 import type {
   BorrowRate,
   CashFlowDirection,
@@ -29,6 +29,7 @@ import type {
   VolTargetMode,
 } from '../types';
 import { DisabledTooltip } from './DisabledTooltip';
+import { TickerAutocomplete } from './TickerAutocomplete';
 
 interface StrategyEditorProps {
   strategies: readonly Strategy[];
@@ -782,11 +783,10 @@ export function StrategyEditor({
               >
                 Off-Trend Ticker (optional)
               </label>
-              <input
+              <TickerAutocomplete
                 id="trend-cash-ticker"
-                type="text"
                 value={cashTicker}
-                onChange={(e) => setCashTicker(normalizeTickerInputOnChange(e.target.value))}
+                onChange={setCashTicker}
                 placeholder="Blank = Cash (Risk-Free Rate)"
                 className="mt-1 w-full rounded-lg border border-slate-700/80 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:font-sans placeholder:normal-case placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
               />

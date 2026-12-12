@@ -4,6 +4,7 @@
 mod cache;
 mod error;
 mod onchain;
+mod search;
 mod yahoo;
 
 use crate::cache::{
@@ -13,6 +14,10 @@ use crate::cache::{
 };
 use crate::error::ApiError;
 use crate::onchain::{CompositePriceApi, GeckoTerminalApi};
+use crate::search::{
+    MAX_SEARCH_CACHE_BYTES, MAX_SEARCH_CACHE_ENTRIES, MAX_SEARCH_CACHE_ENTRY_BYTES,
+    WorkerSearchHttp, execute_search_with_cache,
+};
 use crate::yahoo::YahooFinanceApi;
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
 use backtester_core::market_data::{DataStore, MarketData, PriceApi};
@@ -44,6 +49,11 @@ thread_local! {
         MAX_BACKTEST_CACHE_ENTRIES,
         MAX_BACKTEST_CACHE_BYTES,
         MAX_BACKTEST_CACHE_ENTRY_BYTES,
+    ));
+    static SEARCH_MEMORY_CACHE: Rc<BoundedMemoryCache> = Rc::new(BoundedMemoryCache::new(
+        MAX_SEARCH_CACHE_ENTRIES,
+        MAX_SEARCH_CACHE_BYTES,
+        MAX_SEARCH_CACHE_ENTRY_BYTES,
     ));
 }
 
@@ -99,6 +109,16 @@ fn private_cached_json_ok(cached: CachedJson) -> Result<Response> {
     let _ = headers.set("Content-Type", "application/json");
     let _ = headers.set("X-Cache", cached.status.as_header_value());
     Ok(with_security_headers(resp))
+}
+
+fn public_cached_json_ok(cached: CachedJson) -> Result<Response> {
+    let mut resp = Response::ok(cached.body)?;
+    let headers = resp.headers_mut();
+    apply_base_security_headers(headers);
+    let _ = headers.set("Content-Type", "application/json");
+    let _ = headers.set("Cache-Control", "public, max-age=3600");
+    let _ = headers.set("X-Cache", cached.status.as_header_value());
+    Ok(resp)
 }
 
 fn is_json_content_type(header_val: Option<&str>) -> bool {
@@ -260,6 +280,20 @@ fn parse_og_query(
     Ok((query, tickers))
 }
 
+async fn handle_search(req: Request) -> std::result::Result<CachedJson, ApiError> {
+    let url = req.url().map_err(|e| ApiError::BadRequest {
+        client_message: "Invalid request URL.".to_string(),
+        internal_detail: Some(e.to_string()),
+    })?;
+    let raw_query = url
+        .query_pairs()
+        .find_map(|(k, v)| (k == "q").then(|| v.into_owned()))
+        .unwrap_or_default();
+    let now = now_unix_seconds();
+    let mem_cache = SEARCH_MEMORY_CACHE.with(Rc::clone);
+    execute_search_with_cache(&raw_query, &mem_cache.at(now), &WorkerSearchHttp).await
+}
+
 async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
     let body: BacktestRequest = read_bounded_json(&mut req).await?;
     let store = kv_store(env)?;
@@ -323,6 +357,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let mut router = Router::new()
         .get("/api/health", |_req, _ctx| {
             json_ok(&serde_json::json!({ "status": "ok", "runtime": "cloudflare-workers" }))
+        })
+        .get_async("/api/search", |req, _ctx| async move {
+            match handle_search(req).await {
+                Ok(cached) => public_cached_json_ok(cached),
+                Err(err) => err.into_response(),
+            }
         })
         .post_async("/api/backtest", |req, ctx| async move {
             match handle_backtest(req, &ctx.env).await {
