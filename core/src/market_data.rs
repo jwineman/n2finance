@@ -7,10 +7,11 @@ pub use crate::models::DataOrigin;
 use crate::models::{
     BacktestRequest, DailyBar, PriceSeries, RiskFreeRate, TickerCoverage, TickerMetadata,
 };
+use crate::onchain::parse_canonical_onchain;
 use crate::portfolio::{AllocationTarget, Portfolio, PortfolioSlice};
 use crate::strategy::{BorrowRate, LeverageCheckFreq, LeverageMode, Strategy};
 use crate::yahoo_parse::normalize_ticker;
-use chrono::NaiveDate;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Weekday};
 use futures_util::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -386,6 +387,31 @@ impl MarketData {
 /// Bounding concurrency and processing misses in fail-fast chunks prevents a single request with
 /// an invalid ticker from fanning out and persisting dozens of sibling tickers in parallel.
 pub const MAX_CONCURRENT_UPSTREAM_FETCHES: usize = 4;
+/// Maximum number of cold (uncached) ticker fetches allowed in a single request so one request
+/// cannot blow edge subrequest limits or abuse upstream APIs.
+pub const MAX_UNCACHED_FETCHES_PER_REQUEST: usize = 8;
+/// Stricter cold-fetch cap for on-chain DEX assets, each of which can take up to 11 subrequests
+/// (staying safely under Cloudflare Workers Free's 50-subrequest-per-invocation ceiling).
+pub const MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST: usize = 3;
+/// Minimum elapsed seconds between tail-refresh attempts for the same symbol (prevents repeated
+/// upstream fetches on US market holidays when no newer daily bar exists yet).
+pub const MIN_REFRESH_COOLDOWN_SECS: i64 = 6 * 60 * 60; // 6 hours
+/// Overlap window (in calendar days) fetched before `cached.last_date` so tail refresh can verify
+/// split invariance and anchor `adj_close` chaining across ex-dividend dates.
+const TAIL_OVERLAP_DAYS: i64 = 7;
+/// Relative tolerance on overlapping `close` prices before assuming a retroactive stock split.
+const SPLIT_OVERLAP_REL_TOLERANCE: f64 = 0.005;
+
+/// Controls whether [`MarketData::load_with_policy`] refreshes stale cached entries incrementally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreshnessPolicy {
+    /// Serve cached entries without checking staleness or making upstream tail-refresh calls
+    /// (ideal for offline CLI runs or deterministic replay).
+    CacheOnly,
+    /// When a cached entry is older than the latest completed market session (past cooldown),
+    /// fetch only the missing tail via [`PriceApi::fetch_range`] and append new bars.
+    AppendIfStale,
+}
 
 /// Port for fetching historical daily price series from an upstream market-data provider.
 pub trait PriceApi {
@@ -395,6 +421,197 @@ pub trait PriceApi {
         symbol: &str,
         now_unix_secs: i64,
     ) -> impl Future<Output = Result<PriceSeries, MarketDataError>>;
+
+    /// Fetches daily bars starting from `period1_unix_secs` through `now_unix_secs` for
+    /// incremental tail refreshes. Defaults to [`Self::fetch_full_history`] for simple doubles.
+    fn fetch_range(
+        &self,
+        symbol: &str,
+        period1_unix_secs: i64,
+        now_unix_secs: i64,
+    ) -> impl Future<Output = Result<PriceSeries, MarketDataError>> {
+        let _ = period1_unix_secs;
+        self.fetch_full_history(symbol, now_unix_secs)
+    }
+}
+
+/// Returns the latest expected completed daily bar date (`YYYY-MM-DD`) at `now_unix_secs`.
+///
+/// 24/7 crypto (`*-USD`, on-chain `{network}:{address}`) expects yesterday UTC; traditional
+/// US/global markets expect the latest completed weekday (counting today after 22:00 UTC,
+/// allowing ~1h after the 16:00 ET US close).
+#[must_use]
+pub fn expected_latest_session_date(symbol: &str, now_unix_secs: i64) -> Option<String> {
+    let dt = DateTime::from_timestamp(now_unix_secs, 0)?;
+    let today = dt.date_naive();
+    let is_crypto_24_7 = symbol.ends_with("-USD")
+        || symbol.ends_with("-usd")
+        || parse_canonical_onchain(symbol).is_some();
+
+    let expected = if is_crypto_24_7 {
+        today - Duration::days(1)
+    } else {
+        match dt.weekday() {
+            Weekday::Sat => today - Duration::days(1),
+            Weekday::Sun => today - Duration::days(2),
+            Weekday::Mon if dt.hour() < 22 => today - Duration::days(3),
+            _ if dt.hour() < 22 => today - Duration::days(1),
+            _ => today,
+        }
+    };
+    Some(expected.format("%Y-%m-%d").to_string())
+}
+
+/// Returns `Some(overlap_period1_unix_secs)` if `series` should be incrementally tail-refreshed
+/// at `now_unix_secs`, or `None` if it is already up to date, within cooldown, or a static index.
+#[must_use]
+pub fn tail_refresh_start_ts(series: &PriceSeries, now_unix_secs: i64) -> Option<i64> {
+    let symbol = series.metadata.symbol.as_str();
+    if symbol.starts_with("IDX-") || series.bars.is_empty() {
+        return None;
+    }
+    if series.metadata.last_synced_at > 0
+        && now_unix_secs.saturating_sub(series.metadata.last_synced_at) < MIN_REFRESH_COOLDOWN_SECS
+    {
+        return None;
+    }
+    let last_date_str = series
+        .metadata
+        .last_date
+        .as_deref()
+        .or_else(|| series.bars.last().map(|b| b.date.as_str()))?;
+    let expected = expected_latest_session_date(symbol, now_unix_secs)?;
+    if last_date_str >= expected.as_str() {
+        return None;
+    }
+    let last_date = NaiveDate::parse_from_str(last_date_str, "%Y-%m-%d").ok()?;
+    let overlap_date = last_date - Duration::days(TAIL_OVERLAP_DAYS);
+    let overlap_ts = overlap_date.and_hms_opt(0, 0, 0)?.and_utc().timestamp();
+    Some(overlap_ts.max(0))
+}
+
+/// Outcome of attempting to splice a tail fetch onto an existing cached [`PriceSeries`].
+#[derive(Debug)]
+pub enum TailMergeOutcome {
+    /// Tail fetch contained no bars strictly newer than the cached series (e.g. market holiday).
+    UpToDate,
+    /// Tail bars were appended cleanly without mutating any historical bar.
+    Appended(PriceSeries),
+    /// A retroactive stock split or price revision was detected on the overlap window; caller
+    /// should fall back to [`PriceApi::fetch_full_history`].
+    NeedsFullRefetch,
+}
+
+/// Pure, append-only splice of an incremental `tail` fetch onto a `cached` [`PriceSeries`].
+///
+/// Verifies split invariance across overlapping dates, chains `adj_close` multiplicatively at the
+/// latest overlapping bar so ex-dividend adjustments remain exact without mutating earlier bars,
+/// and triggers [`TailMergeOutcome::NeedsFullRefetch`] only when a stock split or overlap revision
+/// is detected.
+#[must_use]
+pub fn merge_tail_bars(cached: &PriceSeries, tail: &PriceSeries) -> TailMergeOutcome {
+    let Some(cached_last) = cached.bars.last() else {
+        return TailMergeOutcome::NeedsFullRefetch;
+    };
+    let cached_last_date = cached_last.date.as_str();
+    let symbol = cached.metadata.symbol.as_str();
+    let is_yield_index = symbol.eq_ignore_ascii_case(RISK_FREE_RATE_TICKER);
+    let is_onchain = parse_canonical_onchain(symbol).is_some();
+
+    if tail
+        .splits
+        .iter()
+        .any(|s| s.date.as_str() > cached_last_date)
+    {
+        return TailMergeOutcome::NeedsFullRefetch;
+    }
+
+    let cached_by_date: HashMap<&str, &DailyBar> =
+        cached.bars.iter().map(|b| (b.date.as_str(), b)).collect();
+
+    let mut latest_overlap: Option<(&DailyBar, &DailyBar)> = None;
+    for tail_bar in &tail.bars {
+        if let Some(&cached_bar) = cached_by_date.get(tail_bar.date.as_str()) {
+            if !is_yield_index && !is_onchain && cached_bar.close > 0.0 {
+                let rel_diff = (tail_bar.close - cached_bar.close).abs() / cached_bar.close;
+                if rel_diff > SPLIT_OVERLAP_REL_TOLERANCE {
+                    return TailMergeOutcome::NeedsFullRefetch;
+                }
+            }
+            latest_overlap = Some((cached_bar, tail_bar));
+        }
+    }
+
+    let newer_bars: Vec<&DailyBar> = tail
+        .bars
+        .iter()
+        .filter(|b| b.date.as_str() > cached_last_date)
+        .collect();
+    if newer_bars.is_empty() {
+        return TailMergeOutcome::UpToDate;
+    }
+
+    let adj_scale = if is_yield_index || is_onchain {
+        1.0
+    } else {
+        let Some((cached_anchor, tail_anchor)) = latest_overlap else {
+            return TailMergeOutcome::NeedsFullRefetch;
+        };
+        if cached_anchor.adj_close <= 0.0
+            || tail_anchor.adj_close <= 0.0
+            || !cached_anchor.adj_close.is_finite()
+            || !tail_anchor.adj_close.is_finite()
+        {
+            return TailMergeOutcome::NeedsFullRefetch;
+        }
+        cached_anchor.adj_close / tail_anchor.adj_close
+    };
+
+    let mut merged_bars = Vec::with_capacity(cached.bars.len() + newer_bars.len());
+    merged_bars.extend_from_slice(&cached.bars);
+    for bar in newer_bars {
+        merged_bars.push(DailyBar {
+            date: bar.date.clone(),
+            close: bar.close,
+            adj_close: bar.adj_close * adj_scale,
+        });
+    }
+
+    let mut merged_divs = cached.dividends.clone();
+    merged_divs.extend(
+        tail.dividends
+            .iter()
+            .filter(|d| d.date.as_str() > cached_last_date)
+            .cloned(),
+    );
+    let mut merged_splits = cached.splits.clone();
+    merged_splits.extend(
+        tail.splits
+            .iter()
+            .filter(|s| s.date.as_str() > cached_last_date)
+            .cloned(),
+    );
+
+    let name = cached
+        .metadata
+        .name
+        .clone()
+        .or_else(|| tail.metadata.name.clone());
+    let currency = cached
+        .metadata
+        .currency
+        .clone()
+        .or_else(|| tail.metadata.currency.clone());
+
+    TailMergeOutcome::Appended(PriceSeries::with_events(
+        symbol,
+        name,
+        currency,
+        merged_bars,
+        merged_divs,
+        merged_splits,
+        cached.metadata.last_synced_at,
+    ))
 }
 
 /// Port for persisting and reading ticker bar series.
@@ -770,17 +987,42 @@ fn assemble_market_data(
 }
 
 impl MarketData {
-    /// Resolves immutable [`MarketData`] for `logical_tickers`, reading from `store`, fetching
-    /// cache misses in bounded fail-fast chunks from `api`, applying full proxies (`GLDM -> GLD`,
-    /// `IBIT -> BTC-USD`, `ETHB -> ETH-USD`), and stitching store-only pre-inception index backfills.
+    /// Resolves immutable [`MarketData`] for `logical_tickers`, reading from `store`, incrementally
+    /// refreshing stale cached entries via [`PriceApi::fetch_range`], fetching cache misses in
+    /// bounded fail-fast chunks from `api`, applying full proxies (`GLDM -> GLD`, `IBIT -> BTC-USD`,
+    /// `ETHB -> ETH-USD`), and stitching store-only pre-inception index backfills.
     ///
     /// # Errors
-    /// Returns [`MarketDataError`] if any required source ticker fails to load.
+    /// Returns [`MarketDataError`] if any required source ticker fails to load or exceeds the
+    /// per-request uncached-fetch budget.
     pub async fn load<A: PriceApi, S: DataStore>(
         logical_tickers: &[String],
         api: &A,
         store: &S,
         now_unix_secs: i64,
+    ) -> Result<Self, MarketDataError> {
+        Self::load_with_policy(
+            logical_tickers,
+            api,
+            store,
+            now_unix_secs,
+            FreshnessPolicy::AppendIfStale,
+        )
+        .await
+    }
+
+    /// Resolves immutable [`MarketData`] using an explicit [`FreshnessPolicy`] (`CacheOnly` vs
+    /// `AppendIfStale`).
+    ///
+    /// # Errors
+    /// Returns [`MarketDataError`] if any required source ticker fails to load or exceeds the
+    /// per-request uncached-fetch budget.
+    pub async fn load_with_policy<A: PriceApi, S: DataStore>(
+        logical_tickers: &[String],
+        api: &A,
+        store: &S,
+        now_unix_secs: i64,
+        policy: FreshnessPolicy,
     ) -> Result<Self, MarketDataError> {
         let source_symbols = deduplicated_source_symbols(logical_tickers);
         let mut normalized_sources = Vec::with_capacity(source_symbols.len());
@@ -797,11 +1039,17 @@ impl MarketData {
         let cache_results = join_all(cache_tasks).await;
 
         let mut series_by_source = HashMap::with_capacity(normalized_sources.len());
+        let mut stale_hits: Vec<(String, String, i64)> = Vec::new();
         let mut misses: Vec<(String, String)> = Vec::new();
         for (raw_sym, norm, res) in cache_results {
             if let Some(series) = res?
                 && !series.bars.is_empty()
             {
+                if policy == FreshnessPolicy::AppendIfStale
+                    && let Some(overlap_ts) = tail_refresh_start_ts(&series, now_unix_secs)
+                {
+                    stale_hits.push((raw_sym.clone(), norm, overlap_ts));
+                }
                 series_by_source.insert(raw_sym, (series, DataOrigin::Cache));
             } else {
                 misses.push((raw_sym, norm));
@@ -817,6 +1065,82 @@ impl MarketData {
             for (norm, res) in join_all(missing_tasks).await {
                 if res? {
                     return Err(MarketDataError::NotFound { symbol: norm });
+                }
+            }
+        }
+
+        // Guard Cloudflare Workers Free's 50-subrequest ceiling before fanning out cold fetches.
+        if misses.len() > MAX_UNCACHED_FETCHES_PER_REQUEST {
+            return Err(MarketDataError::FetchBudgetExceeded {
+                requested: misses.len(),
+                limit: MAX_UNCACHED_FETCHES_PER_REQUEST,
+            });
+        }
+        let uncached_onchain_count = misses
+            .iter()
+            .filter(|(_, norm)| parse_canonical_onchain(norm).is_some())
+            .count();
+        if uncached_onchain_count > MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST {
+            return Err(MarketDataError::FetchBudgetExceeded {
+                requested: uncached_onchain_count,
+                limit: MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST,
+            });
+        }
+
+        // Phase 1.5: incrementally tail-refresh stale cached entries, degrading gracefully to
+        // existing cached bars on any transient upstream failure.
+        for chunk in stale_hits.chunks(MAX_CONCURRENT_UPSTREAM_FETCHES) {
+            let tail_tasks = chunk.iter().map(|(raw_sym, norm, overlap_ts)| async move {
+                let res = api.fetch_range(norm, *overlap_ts, now_unix_secs).await;
+                (raw_sym.clone(), norm.clone(), res)
+            });
+            let tail_results = join_all(tail_tasks).await;
+
+            let mut to_save: Vec<(String, PriceSeries)> = Vec::new();
+            let mut full_refetch: Vec<(String, String)> = Vec::new();
+
+            for (raw_sym, norm, res) in tail_results {
+                let Ok(tail) = res else {
+                    continue;
+                };
+                let Some((cached, _)) = series_by_source.get(&raw_sym) else {
+                    continue;
+                };
+                match merge_tail_bars(cached, &tail) {
+                    TailMergeOutcome::UpToDate => {}
+                    TailMergeOutcome::Appended(merged) => {
+                        to_save.push((raw_sym, merged));
+                    }
+                    TailMergeOutcome::NeedsFullRefetch => {
+                        full_refetch.push((raw_sym, norm));
+                    }
+                }
+            }
+
+            if !full_refetch.is_empty() {
+                let full_tasks = full_refetch.into_iter().map(|(raw_sym, norm)| async move {
+                    let res = api.fetch_full_history(&norm, now_unix_secs).await;
+                    (raw_sym, res)
+                });
+                for (raw_sym, res) in join_all(full_tasks).await {
+                    if let Ok(full_series) = res
+                        && full_series.bars.len() >= 2
+                    {
+                        to_save.push((raw_sym, full_series));
+                    }
+                }
+            }
+
+            let save_tasks = to_save.into_iter().map(|(raw_sym, series)| async move {
+                let meta_res = store.save_ticker(&series, now_unix_secs).await;
+                (raw_sym, series, meta_res)
+            });
+            for (raw_sym, series, meta_res) in join_all(save_tasks).await {
+                if let Ok(metadata) = meta_res {
+                    series_by_source.insert(
+                        raw_sym,
+                        (PriceSeries { metadata, ..series }, DataOrigin::Upstream),
+                    );
                 }
             }
         }
@@ -991,6 +1315,8 @@ mod tests {
                 PriceSeries {
                     bars: series.bars.clone(),
                     metadata: metadata.clone(),
+                    dividends: series.dividends.clone(),
+                    splits: series.splits.clone(),
                 },
             );
             Ok(metadata)
@@ -1054,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn serves_cached_ticker_without_calling_price_api_even_after_years() {
+    fn serves_cached_ticker_without_calling_price_api_under_cache_only_policy() {
         let store = InMemoryDataStore::with_entry(
             "SPY",
             make_bars(&[("2020-01-02", 320.0), ("2020-01-03", 325.0)]),
@@ -1062,12 +1388,13 @@ mod tests {
         );
         let api = FakePriceApi::with_series(&[]);
 
-        // Even years later, cache-miss-only never hits Yahoo again once stored.
-        let md = block_on(MarketData::load(
+        // CacheOnly policy never hits upstream even years later (offline CLI / replay mode).
+        let md = block_on(MarketData::load_with_policy(
             &["spy".to_string()],
             &api,
             &store,
             1_900_000_000,
+            FreshnessPolicy::CacheOnly,
         ))
         .unwrap();
 
@@ -1077,16 +1404,18 @@ mod tests {
     }
 
     #[test]
-    fn fetches_once_on_cache_miss_persists_and_hits_store_thereafter() {
+    fn fetches_once_on_cache_miss_persists_and_hits_store_within_cooldown() {
         let api =
             FakePriceApi::with_series(&[("VTI", &[("2024-01-02", 240.0), ("2024-01-03", 242.0)])]);
         let store = InMemoryDataStore::empty();
 
+        // 2024-01-04 12:00 UTC (before US market close -> 2024-01-03 is latest completed session)
+        let first_ts = 1_704_369_600;
         let first = block_on(MarketData::load(
             &["vti".to_string()],
             &api,
             &store,
-            1_700_000_000,
+            first_ts,
         ))
         .unwrap();
         assert_eq!(first.coverage("vti").unwrap().origin, DataOrigin::Upstream);
@@ -1098,12 +1427,226 @@ mod tests {
             &["VTI".to_string()],
             &api,
             &store,
-            1_800_000_000,
+            first_ts + 3_600,
         ))
         .unwrap();
         assert_eq!(second.coverage("VTI").unwrap().origin, DataOrigin::Cache);
         assert_eq!(second.bars("VTI").unwrap().len(), 2);
         assert_eq!(api.calls(), vec!["VTI"]);
+    }
+
+    #[test]
+    fn tail_refresh_appends_new_bars_and_chains_adj_close_across_ex_dividend_without_full_refetch()
+    {
+        struct TailStubApi {
+            tail_resp: PriceSeries,
+            full_calls: RefCell<usize>,
+            range_calls: RefCell<Vec<(String, i64)>>,
+        }
+
+        impl PriceApi for TailStubApi {
+            async fn fetch_full_history(
+                &self,
+                _symbol: &str,
+                _now_unix_secs: i64,
+            ) -> Result<PriceSeries, MarketDataError> {
+                *self.full_calls.borrow_mut() += 1;
+                Err(MarketDataError::Upstream {
+                    symbol: "VTI".to_string(),
+                    detail: "unexpected full refetch".to_string(),
+                })
+            }
+
+            async fn fetch_range(
+                &self,
+                symbol: &str,
+                period1_unix_secs: i64,
+                _now_unix_secs: i64,
+            ) -> Result<PriceSeries, MarketDataError> {
+                self.range_calls
+                    .borrow_mut()
+                    .push((symbol.to_string(), period1_unix_secs));
+                Ok(self.tail_resp.clone())
+            }
+        }
+
+        // Cached through Fri 2024-01-05 (close = 100, adj_close = 100)
+        let store = InMemoryDataStore::with_entry(
+            "VTI",
+            vec![
+                DailyBar {
+                    date: "2024-01-04".to_string(),
+                    close: 99.0,
+                    adj_close: 99.0,
+                },
+                DailyBar {
+                    date: "2024-01-05".to_string(),
+                    close: 100.0,
+                    adj_close: 100.0,
+                },
+            ],
+            1_704_499_200, // 2024-01-06 00:00 UTC
+        );
+
+        // On Mon 2024-01-08, VTI goes ex-dividend $2.00 and closes flat ex-div at 98.0.
+        // Yahoo backward-adjusts Fri adj_close to 98.0 while leaving Fri close = 100.0.
+        let tail = PriceSeries::new(
+            "VTI",
+            Some("Vanguard Total Stock Market ETF".to_string()),
+            Some("USD".to_string()),
+            vec![
+                DailyBar {
+                    date: "2024-01-05".to_string(),
+                    close: 100.0,
+                    adj_close: 98.0,
+                },
+                DailyBar {
+                    date: "2024-01-08".to_string(),
+                    close: 98.0,
+                    adj_close: 98.0,
+                },
+            ],
+            0,
+        );
+        let api = TailStubApi {
+            tail_resp: tail,
+            full_calls: RefCell::new(0),
+            range_calls: RefCell::new(Vec::new()),
+        };
+
+        // Tue 2024-01-09 15:00 UTC -> expects 2024-01-08
+        let now_ts = 1_704_812_400;
+        let md = block_on(MarketData::load(&["VTI".to_string()], &api, &store, now_ts)).unwrap();
+        assert_eq!(*api.full_calls.borrow(), 0);
+        assert_eq!(api.range_calls.borrow().len(), 1);
+
+        let bars = md.bars("VTI").unwrap();
+        assert_eq!(bars.len(), 3);
+        // Historical Fri bar is untouched (append-only)
+        assert!((bars[1].adj_close - 100.0).abs() < 1e-9);
+        // Chained Mon bar preserves exact 0% total return (100 -> 100) and exact 2% dividend yield
+        assert!((bars[2].close - 98.0).abs() < 1e-9);
+        assert!((bars[2].adj_close - 100.0).abs() < 1e-9);
+        let div_yields = crate::backtest::extract_daily_dividend_yields(bars);
+        assert!((div_yields["2024-01-08"] - 0.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tail_refresh_detects_split_on_overlap_and_falls_back_to_full_refetch() {
+        struct SplitStubApi {
+            tail_resp: PriceSeries,
+            full_resp: PriceSeries,
+            full_calls: RefCell<usize>,
+        }
+
+        impl PriceApi for SplitStubApi {
+            async fn fetch_full_history(
+                &self,
+                _symbol: &str,
+                _now_unix_secs: i64,
+            ) -> Result<PriceSeries, MarketDataError> {
+                *self.full_calls.borrow_mut() += 1;
+                Ok(self.full_resp.clone())
+            }
+
+            async fn fetch_range(
+                &self,
+                _symbol: &str,
+                _period1_unix_secs: i64,
+                _now_unix_secs: i64,
+            ) -> Result<PriceSeries, MarketDataError> {
+                Ok(self.tail_resp.clone())
+            }
+        }
+
+        let store = InMemoryDataStore::with_entry(
+            "NVDA",
+            make_bars(&[("2024-06-06", 1200.0), ("2024-06-07", 1208.0)]),
+            1_717_804_800,
+        );
+        // After 10:1 split on 2024-06-10, Yahoo reports split-adjusted 2024-06-07 close = 120.8
+        let tail = PriceSeries::new(
+            "NVDA",
+            None,
+            Some("USD".to_string()),
+            make_bars(&[("2024-06-07", 120.8), ("2024-06-10", 121.8)]),
+            0,
+        );
+        let full = PriceSeries::new(
+            "NVDA",
+            None,
+            Some("USD".to_string()),
+            make_bars(&[
+                ("2024-06-06", 120.0),
+                ("2024-06-07", 120.8),
+                ("2024-06-10", 121.8),
+            ]),
+            0,
+        );
+        let api = SplitStubApi {
+            tail_resp: tail,
+            full_resp: full,
+            full_calls: RefCell::new(0),
+        };
+
+        let md = block_on(MarketData::load(
+            &["NVDA".to_string()],
+            &api,
+            &store,
+            1_718_121_600, // 2024-06-11 16:00 UTC
+        ))
+        .unwrap();
+
+        assert_eq!(*api.full_calls.borrow(), 1);
+        let bars = md.bars("NVDA").unwrap();
+        assert_eq!(bars.len(), 3);
+        assert!((bars[0].close - 120.0).abs() < 1e-9);
+        assert!((bars[2].close - 121.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tail_refresh_degrades_gracefully_on_upstream_error_and_enforces_onchain_budget() {
+        let store = InMemoryDataStore::with_entry(
+            "SPY",
+            make_bars(&[("2024-01-02", 470.0), ("2024-01-03", 472.0)]),
+            1_704_326_400,
+        );
+        // Empty FakePriceApi returns NotFound when tail refresh fires -> must still serve cached SPY!
+        let api = FakePriceApi::with_series(&[]);
+        let md = block_on(MarketData::load(
+            &["SPY".to_string()],
+            &api,
+            &store,
+            1_710_000_000,
+        ))
+        .unwrap();
+        assert_eq!(md.coverage("SPY").unwrap().origin, DataOrigin::Cache);
+        assert_eq!(md.bars("SPY").unwrap().len(), 2);
+
+        // Requesting 4 uncached on-chain tokens in one invocation trips MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST (3)
+        let empty_store = InMemoryDataStore::empty();
+        let budget_api = FakePriceApi::with_series(&[]);
+        let tickers = vec![
+            "base:0x1111111111111111111111111111111111111111".to_string(),
+            "base:0x2222222222222222222222222222222222222222".to_string(),
+            "base:0x3333333333333333333333333333333333333333".to_string(),
+            "base:0x4444444444444444444444444444444444444444".to_string(),
+        ];
+        let err = block_on(MarketData::load(
+            &tickers,
+            &budget_api,
+            &empty_store,
+            1_710_000_000,
+        ))
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            MarketDataError::FetchBudgetExceeded {
+                requested: 4,
+                limit: MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST
+            }
+        ));
+        assert!(budget_api.calls().is_empty());
     }
 
     #[test]

@@ -8,9 +8,10 @@ mod search;
 mod yahoo;
 
 use crate::cache::{
-    BACKTEST_MEMORY_CACHE_TTL_SECS, BoundedMemoryCache, CachedJson, CloudflareKvDataStore,
-    JsonResponseCache, MAX_BACKTEST_CACHE_BYTES, MAX_BACKTEST_CACHE_ENTRIES,
-    MAX_BACKTEST_CACHE_ENTRY_BYTES, load_or_compute_json,
+    BACKTEST_MEMORY_CACHE_TTL_SECS, BoundedMemoryCache, BoundedSeriesCache, CachedJson,
+    CloudflareKvDataStore, JsonResponseCache, MAX_BACKTEST_CACHE_BYTES, MAX_BACKTEST_CACHE_ENTRIES,
+    MAX_BACKTEST_CACHE_ENTRY_BYTES, MAX_SERIES_CACHE_BYTES, MAX_SERIES_CACHE_ENTRIES,
+    MemoryCachedDataStore, SERIES_MEMORY_CACHE_TTL_SECS, load_or_compute_json,
 };
 use crate::error::ApiError;
 use crate::onchain::{CompositePriceApi, GeckoTerminalApi};
@@ -28,23 +29,21 @@ use backtester_core::share;
 use futures_util::{Stream, StreamExt};
 use std::rc::Rc;
 use worker::{
-    Context, Date, Env, Headers, Request, Response, Result, Router, console_error, event,
+    Cache, Context, Date, Env, Headers, Request, Response, Result, Router, console_error, event,
 };
 
 const KV_BINDING: &str = "MARKET_CACHE";
 const ASSETS_BINDING: &str = "ASSETS";
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
-const SPA_ROUTES: &[&str] = &[
-    "/",
-    "/backtest",
-    "/backtest/chart",
-    "/backtest/data",
-    "/portfolios",
-    "/strategies",
-];
+const SPA_ROUTES: &[&str] = &["/", "/backtest", "/backtest/chart", "/backtest/data"];
 const HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
 thread_local! {
+    static SERIES_MEMORY_CACHE: Rc<BoundedSeriesCache> = Rc::new(BoundedSeriesCache::new(
+        MAX_SERIES_CACHE_ENTRIES,
+        MAX_SERIES_CACHE_BYTES,
+        SERIES_MEMORY_CACHE_TTL_SECS,
+    ));
     static BACKTEST_MEMORY_CACHE: Rc<BoundedMemoryCache> = Rc::new(BoundedMemoryCache::new(
         MAX_BACKTEST_CACHE_ENTRIES,
         MAX_BACKTEST_CACHE_BYTES,
@@ -296,8 +295,9 @@ async fn handle_search(req: Request) -> std::result::Result<CachedJson, ApiError
 
 async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
     let body: BacktestRequest = read_bounded_json(&mut req).await?;
-    let store = kv_store(env)?;
     let now = now_unix_seconds();
+    let series_cache = SERIES_MEMORY_CACHE.with(Rc::clone);
+    let store = MemoryCachedDataStore::new(kv_store(env)?, &series_cache, now);
     let mem_cache = BACKTEST_MEMORY_CACHE.with(Rc::clone);
     let price_api = CompositePriceApi {
         yahoo: YahooFinanceApi,
@@ -308,10 +308,39 @@ async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<Cac
 
 async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>, ApiError> {
     let (query, tickers) = parse_og_query(&req)?;
-    let store = kv_store(env)?;
+    let now = now_unix_seconds();
+    let series_cache = SERIES_MEMORY_CACHE.with(Rc::clone);
+    let store = MemoryCachedDataStore::new(kv_store(env)?, &series_cache, now);
     let market_data = MarketData::load_cached(&tickers, &store).await?;
 
     Ok(og_chart::build_og_chart(&query, &market_data)?)
+}
+
+/// Serves a public cacheable GET response through Cloudflare's free PoP-shared Cache API
+/// (`Cache::default()`), failing open cleanly if the edge cache is unavailable.
+async fn serve_with_edge_cache<F, Fut>(req: &Request, compute: F) -> Result<Response>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Response>>,
+{
+    let cache_key = req.url().ok().map(|u| u.to_string());
+    let edge_cache = Cache::default();
+
+    if let Some(ref key) = cache_key
+        && let Ok(Some(mut hit)) = edge_cache.get(key.as_str(), false).await
+    {
+        let _ = hit.headers_mut().set("X-Cache", "EDGE-HIT");
+        return Ok(hit);
+    }
+
+    let mut resp = compute().await?;
+    if resp.status_code() == 200
+        && let Some(ref key) = cache_key
+        && let Ok(cloned) = resp.cloned()
+    {
+        let _ = edge_cache.put(key.as_str(), cloned).await;
+    }
+    Ok(resp)
 }
 
 async fn handle_spa_html(req: Request, env: &Env) -> Result<Response> {
@@ -359,10 +388,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             json_ok(&serde_json::json!({ "status": "ok", "runtime": "cloudflare-workers" }))
         })
         .get_async("/api/search", |req, _ctx| async move {
-            match handle_search(req).await {
-                Ok(cached) => public_cached_json_ok(cached),
-                Err(err) => err.into_response(),
-            }
+            let cache_req = req.clone()?;
+            serve_with_edge_cache(&cache_req, || async move {
+                match handle_search(req).await {
+                    Ok(cached) => public_cached_json_ok(cached),
+                    Err(err) => err.into_response(),
+                }
+            })
+            .await
         })
         .post_async("/api/backtest", |req, ctx| async move {
             match handle_backtest(req, &ctx.env).await {
@@ -371,10 +404,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
         })
         .get_async("/api/og-chart.png", |req, ctx| async move {
-            match handle_og_chart(req, &ctx.env).await {
-                Ok(png_bytes) => Ok(with_og_image_headers(Response::from_bytes(png_bytes)?)),
-                Err(err) => err.into_response(),
-            }
+            let cache_req = req.clone()?;
+            serve_with_edge_cache(&cache_req, || async move {
+                match handle_og_chart(req, &ctx.env).await {
+                    Ok(png_bytes) => Ok(with_og_image_headers(Response::from_bytes(png_bytes)?)),
+                    Err(err) => err.into_response(),
+                }
+            })
+            .await
         })
         .head_async("/api/og-chart.png", |req, _ctx| async move {
             match parse_og_query(&req) {
@@ -440,9 +477,11 @@ pub(crate) mod tests {
                     adj_close: 110.0,
                 },
             ];
-            let metadata = TickerMetadata::from_bars("VT", None, None, &bars, 0);
             let mut series_by_symbol = HashMap::new();
-            series_by_symbol.insert("VT".to_string(), PriceSeries { bars, metadata });
+            series_by_symbol.insert(
+                "VT".to_string(),
+                PriceSeries::new("VT", None, None, bars, 0),
+            );
             Self {
                 series_by_symbol,
                 fetch_calls: Cell::new(0),

@@ -293,18 +293,37 @@ impl TickerMetadata {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DailyBar {
     pub date: String,
     pub close: f64,
     pub adj_close: f64,
 }
 
-/// Immutable daily price series paired with its [`TickerMetadata`].
+/// Sparse cash dividend event reported by upstream market data (`events=div`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DividendEvent {
+    pub date: String,
+    pub amount: f64,
+}
+
+/// Sparse stock split event reported by upstream market data (`events=split`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitEvent {
+    pub date: String,
+    pub numerator: f64,
+    pub denominator: f64,
+}
+
+/// Immutable daily price series paired with its [`TickerMetadata`] and sparse corporate actions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PriceSeries {
     pub bars: Vec<DailyBar>,
     pub metadata: TickerMetadata,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dividends: Vec<DividendEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<SplitEvent>,
 }
 
 impl PriceSeries {
@@ -317,8 +336,35 @@ impl PriceSeries {
         bars: Vec<DailyBar>,
         synced_at: i64,
     ) -> Self {
+        Self::with_events(
+            symbol,
+            name,
+            currency,
+            bars,
+            Vec::new(),
+            Vec::new(),
+            synced_at,
+        )
+    }
+
+    /// Constructs a [`PriceSeries`] with explicit sparse dividend and split events.
+    #[must_use]
+    pub fn with_events(
+        symbol: impl Into<String>,
+        name: Option<String>,
+        currency: Option<String>,
+        bars: Vec<DailyBar>,
+        dividends: Vec<DividendEvent>,
+        splits: Vec<SplitEvent>,
+        synced_at: i64,
+    ) -> Self {
         let metadata = TickerMetadata::from_bars(symbol, name, currency, &bars, synced_at);
-        Self { bars, metadata }
+        Self {
+            bars,
+            metadata,
+            dividends,
+            splits,
+        }
     }
 }
 

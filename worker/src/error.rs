@@ -59,6 +59,10 @@ impl From<MarketDataError> for ApiError {
                 },
             },
             MarketDataError::Store(detail) => Self::Internal { detail },
+            MarketDataError::FetchBudgetExceeded { .. } => Self::BadRequest {
+                client_message: err.to_string(),
+                internal_detail: None,
+            },
         }
     }
 }
@@ -78,9 +82,9 @@ impl ApiError {
                 None,
             ),
             Self::UpstreamNotFound { symbol } => (
-                502,
-                format!("Ticker '{symbol}' was not found on Yahoo Finance."),
-                Some(format!("Ticker '{symbol}' was not found on Yahoo Finance.")),
+                404,
+                format!("Ticker '{symbol}' was not found."),
+                Some(format!("Ticker '{symbol}' was not found.")),
             ),
             Self::UpstreamFailure { symbol, detail } => (
                 502,
@@ -94,14 +98,18 @@ impl ApiError {
             ),
         };
 
-        console_error!(
-            "{}",
-            serde_json::json!({
-                "event": "api_error",
-                "status": status,
-                "error": internal_detail.as_deref().unwrap_or(&client_msg)
-            })
-        );
+        // Only emit structured error logs for server/upstream 5xx failures; routine 4xx client
+        // errors should not pollute error alerts or burn observability log quotas.
+        if status >= 500 {
+            console_error!(
+                "{}",
+                serde_json::json!({
+                    "event": "api_error",
+                    "status": status,
+                    "error": internal_detail.as_deref().unwrap_or(&client_msg)
+                })
+            );
+        }
 
         let resp = Response::from_json(&ErrorResponse { error: client_msg })?.with_status(status);
         Ok(crate::with_security_headers(resp))
