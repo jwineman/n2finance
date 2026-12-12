@@ -201,17 +201,16 @@ export function prepareWranglerConfig({ requireKvId = false, binding = 'MARKET_C
     }
   }
 
-  const resolvedConfigPath = path.join(
-    os.tmpdir(),
-    `portfolio-backtester-wrangler-${process.pid}.json`
-  );
-  fs.writeFileSync(resolvedConfigPath, `${JSON.stringify(parsed, null, 2)}\n`);
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-backtester-wrangler-'));
+  const resolvedConfigPath = path.join(tempDir, 'wrangler.json');
+  fs.writeFileSync(resolvedConfigPath, `${JSON.stringify(parsed, null, 2)}\n`, {
+    mode: 0o600,
+    flag: 'wx',
+  });
 
   const cleanup = () => {
     try {
-      if (fs.existsSync(resolvedConfigPath)) {
-        fs.unlinkSync(resolvedConfigPath);
-      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {
       // Best-effort cleanup on exit
     }

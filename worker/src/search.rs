@@ -14,6 +14,15 @@ pub(crate) const MAX_SEARCH_CACHE_ENTRIES: usize = 128;
 pub(crate) const MAX_SEARCH_CACHE_BYTES: usize = 1024 * 1024; // 1 MiB
 pub(crate) const MAX_SEARCH_CACHE_ENTRY_BYTES: usize = 32 * 1024; // 32 KiB
 
+/// JSON response and cacheability outcome for `GET /api/search`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchResponsePayload {
+    pub(crate) cached: CachedJson,
+    /// `true` only when served from cache or every queried provider succeeded; `false` when
+    /// degraded by a transient upstream failure so edge/HTTP caches serve `Cache-Control: no-store`.
+    pub(crate) cacheable: bool,
+}
+
 /// Executes a normalized ticker search through `cache`, fanning out to Yahoo Finance and
 /// GeckoTerminal on a cache miss and gracefully degrading if either provider fails.
 ///
@@ -23,7 +32,7 @@ pub(crate) async fn execute_search_with_cache<C, H>(
     raw_query: &str,
     cache: &C,
     provider: &SearchProvider<H>,
-) -> std::result::Result<CachedJson, ApiError>
+) -> std::result::Result<SearchResponsePayload, ApiError>
 where
     C: JsonResponseCache,
     H: HttpClient,
@@ -39,9 +48,12 @@ where
     if let Ok(Some(body)) = cache.get_json(&cache_key).await
         && !body.is_empty()
     {
-        return Ok(CachedJson {
-            body,
-            status: CacheStatus::Hit,
+        return Ok(SearchResponsePayload {
+            cached: CachedJson {
+                body,
+                status: CacheStatus::Hit,
+            },
+            cacheable: true,
         });
     }
 
@@ -51,16 +63,19 @@ where
     })?;
 
     // Only cache when every queried provider responded, so a transient 429/timeout from
-    // GeckoTerminal or Yahoo never poisons the cache with partial or empty results for 1 hour.
+    // GeckoTerminal or Yahoo never poisons the in-isolate or edge cache for 1 hour.
     if outcome.all_queried_succeeded {
         let _ = cache
             .put_json(&cache_key, &body, SEARCH_CACHE_TTL_SECS)
             .await;
     }
 
-    Ok(CachedJson {
-        body,
-        status: CacheStatus::Miss,
+    Ok(SearchResponsePayload {
+        cached: CachedJson {
+            body,
+            status: CacheStatus::Miss,
+        },
+        cacheable: outcome.all_queried_succeeded,
     })
 }
 
@@ -145,11 +160,12 @@ mod tests {
             &provider,
         ))
         .expect("first search should succeed");
-        assert_eq!(first.status, CacheStatus::Miss);
+        assert_eq!(first.cached.status, CacheStatus::Miss);
+        assert!(first.cacheable);
         assert_eq!(http.yahoo_calls.get(), 1);
         assert_eq!(http.gecko_calls.get(), 1);
         let parsed: TickerSearchResponse =
-            serde_json::from_str(&first.body).expect("valid JSON response");
+            serde_json::from_str(&first.cached.body).expect("valid JSON response");
         assert_eq!(parsed.results.len(), 2);
         assert_eq!(parsed.results[0].symbol, "DRV");
         assert_eq!(
@@ -164,7 +180,8 @@ mod tests {
             &provider,
         ))
         .expect("repeat search should hit cache");
-        assert_eq!(second.status, CacheStatus::Hit);
+        assert_eq!(second.cached.status, CacheStatus::Hit);
+        assert!(second.cacheable);
         assert_eq!(http.yahoo_calls.get(), 1);
         assert_eq!(http.gecko_calls.get(), 1);
     }
@@ -184,27 +201,29 @@ mod tests {
 
         let single = block_on(execute_search_with_cache("V", &cache.at(1_000), &provider))
             .expect("1-char search should succeed");
+        assert!(single.cacheable);
         assert_eq!(yahoo_only.yahoo_calls.get(), 1);
         assert_eq!(
             yahoo_only.gecko_calls.get(),
             0,
             "single-char query must skip GeckoTerminal DEX search"
         );
-        let parsed: TickerSearchResponse = serde_json::from_str(&single.body).unwrap();
+        let parsed: TickerSearchResponse = serde_json::from_str(&single.cached.body).unwrap();
         assert_eq!(parsed.results.len(), 1);
         assert_eq!(parsed.results[0].symbol, "V");
 
         // Multi-char query where GeckoTerminal fails (returns 429) still returns Yahoo results,
-        // and intentionally does NOT poison the cache with degraded partial data.
+        // and intentionally marks `cacheable = false` so neither in-isolate nor edge caches store it.
         let degraded = block_on(execute_search_with_cache(
             "Visa",
             &cache.at(1_000),
             &provider,
         ))
         .expect("should degrade gracefully when GeckoTerminal fails");
-        assert_eq!(degraded.status, CacheStatus::Miss);
+        assert_eq!(degraded.cached.status, CacheStatus::Miss);
+        assert!(!degraded.cacheable);
         assert_eq!(yahoo_only.gecko_calls.get(), 1);
-        let parsed2: TickerSearchResponse = serde_json::from_str(&degraded.body).unwrap();
+        let parsed2: TickerSearchResponse = serde_json::from_str(&degraded.cached.body).unwrap();
         assert_eq!(parsed2.results.len(), 1);
 
         let retry = block_on(execute_search_with_cache(
@@ -213,7 +232,8 @@ mod tests {
             &provider,
         ))
         .expect("degraded response should not have been cached");
-        assert_eq!(retry.status, CacheStatus::Miss);
+        assert_eq!(retry.cached.status, CacheStatus::Miss);
+        assert!(!retry.cacheable);
         assert_eq!(yahoo_only.gecko_calls.get(), 2);
     }
 }
