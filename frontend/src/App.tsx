@@ -351,18 +351,23 @@ export default function App() {
 
   const backtestKeys = useMemo(() => new Set(backtests.map(backtestKey)), [backtests]);
 
-  const handleToggleChartSeries = useCallback((key: string) => {
-    const wasHidden = Boolean(hiddenSeriesRef.current[key]);
-    const nextHidden = { ...hiddenSeriesRef.current, [key]: !wasHidden };
-    setHiddenSeries(nextHidden);
+  const handleToggleChartSeries = useCallback(
+    (key: string) => {
+      const wasHidden = Boolean(hiddenSeriesRef.current[key]);
+      const nextHidden = { ...hiddenSeriesRef.current, [key]: !wasHidden };
+      setHiddenSeries(nextHidden);
 
-    if (wasHidden) {
-      setSelectedStrategyKey(key);
-      setRebalanceFilterState((prev) => (prev?.kind === 'initial_url' ? null : prev));
-    } else {
-      setSelectedStrategyKey((prev) => (prev === key ? null : prev));
-    }
-  }, []);
+      if (wasHidden) {
+        if (backtestKeys.has(key)) {
+          setSelectedStrategyKey(key);
+          setRebalanceFilterState((prev) => (prev?.kind === 'initial_url' ? null : prev));
+        }
+      } else {
+        setSelectedStrategyKey((prev) => (prev === key ? null : prev));
+      }
+    },
+    [backtestKeys]
+  );
 
   const handleSaveBasePortfolio = useCallback(
     (
@@ -454,10 +459,12 @@ export default function App() {
       const explicit = visibleStrategyOptions.find((s) => s.key === selectedStrategyKey);
       if (explicit) return explicit;
     }
-    return visibleStrategyOptions.reduce((best, cur) =>
+    const visibleBacktests = visibleStrategyOptions.filter((s) => backtestKeys.has(s.key));
+    const candidates = visibleBacktests.length > 0 ? visibleBacktests : visibleStrategyOptions;
+    return candidates.reduce((best, cur) =>
       cur.metrics.sharpe_ratio > best.metrics.sharpe_ratio ? cur : best
     );
-  }, [visibleStrategyOptions, selectedStrategyKey]);
+  }, [visibleStrategyOptions, selectedStrategyKey, backtestKeys]);
 
   const selectedSnapshot = selectedStrategy ? snapshots[selectedStrategy.key] : undefined;
 
