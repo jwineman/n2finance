@@ -1,10 +1,14 @@
 //! Hexagonal market-data ports ([`PriceApi`], [`DataStore`]), declarative [`PriceSource`] rules,
 //! and immutable [`MarketData`] constructors for cache-miss loading and ETF/index stitching.
 
-use crate::backtest::{RiskFreeSchedule, TRADING_DAYS_PER_YEAR};
+use crate::backtest::{RISK_FREE_RATE_TICKER, RiskFreeSchedule, run_portfolio_backtest};
 use crate::error::MarketDataError;
 pub use crate::models::DataOrigin;
-use crate::models::{DailyBar, PriceSeries, RiskFreeRate, TickerCoverage, TickerMetadata};
+use crate::models::{
+    BacktestRequest, DailyBar, PriceSeries, RiskFreeRate, TickerCoverage, TickerMetadata,
+};
+use crate::portfolio::{AllocationTarget, Portfolio, PortfolioSlice};
+use crate::strategy::{BorrowRate, LeverageCheckFreq, LeverageMode, Strategy};
 use crate::yahoo_parse::normalize_ticker;
 use chrono::NaiveDate;
 use futures_util::future::join_all;
@@ -20,37 +24,71 @@ pub enum SpliceBoundary {
     BeforeDate(&'static str),
 }
 
-/// Single return-weighted leg of a synthetic stacked/leveraged pre-inception backfill.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SyntheticLeg {
-    pub symbol: &'static str,
-    pub weight: f64,
+/// Built-in synthetic pre-inception portfolio recipes simulated through the core
+/// [`Portfolio`] backtest engine (reusing real leverage, financing, and drift-band rebalancing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntheticPortfolio {
+    /// WisdomTree Efficient Gold Plus Equity Strategy Fund (`GDE`):
+    /// `50% SPY / 50% GLD` with `Fixed Leverage 1.8x Monthly (^IRX + 0.25%)` and `Drift Band ±5%`
+    /// (= 90% S&P 500 + 90% Gold financed at `^IRX`, plus `0.80 × 25 bps = 20 bps/yr` ER drag).
+    Gde,
 }
 
-/// WisdomTree Efficient Gold Plus Equity Strategy Fund (`GDE`): 90% S&P 500 + 90% Gold futures
-/// (+ 10% T-bill collateral, implying `-80%` net risk-free financing drag).
-pub const GDE_SYNTHETIC_LEGS: &[SyntheticLeg] = &[
-    SyntheticLeg {
-        symbol: "SPY",
-        weight: 0.90,
-    },
-    SyntheticLeg {
-        symbol: "GLD",
-        weight: 0.90,
-    },
-];
+impl SyntheticPortfolio {
+    /// Underlying non-recursive base market symbols required to simulate this synthetic portfolio.
+    #[must_use]
+    pub const fn required_symbols(self) -> &'static [&'static str] {
+        match self {
+            Self::Gde => &["SPY", "GLD", RISK_FREE_RATE_TICKER],
+        }
+    }
+
+    /// Constructs the declarative [`Portfolio`] specification for this synthetic backfill.
+    #[must_use]
+    pub fn build_portfolio(self) -> Portfolio {
+        match self {
+            Self::Gde => Portfolio {
+                name: "Synthetic GDE".to_string(),
+                slices: vec![
+                    PortfolioSlice {
+                        target: AllocationTarget::Ticker {
+                            symbol: "SPY".to_string(),
+                        },
+                        weight: 50.0,
+                    },
+                    PortfolioSlice {
+                        target: AllocationTarget::Ticker {
+                            symbol: "GLD".to_string(),
+                        },
+                        weight: 50.0,
+                    },
+                ],
+                strategies: vec![
+                    Strategy::Leverage {
+                        name: "Fixed Leverage 1.8x Monthly (^IRX + 0.25%)".to_string(),
+                        mode: LeverageMode::FixedRatio {
+                            target_leverage: 1.8,
+                            check_frequency: LeverageCheckFreq::Monthly,
+                        },
+                        borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.25 },
+                    },
+                    Strategy::DriftBandRebalance {
+                        name: "Drift Band ±5%".to_string(),
+                        threshold_pct: 5.0,
+                    },
+                ],
+            },
+        }
+    }
+}
 
 /// Source of pre-inception history stitched onto the front of a live [`PriceSource`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackfillSource {
     /// Store-only historical index CSV (`bars:IDX-*`).
     StoredIndex(&'static str),
-    /// Pure-Rust synthetic daily-return stack of cached/live market tickers financed at `rf_symbol`:
-    /// `r_t = sum(w_i * r_{i,t}) + (1 - sum(w_i)) * (rf_{t-1} / 252)`.
-    SyntheticStack {
-        legs: &'static [SyntheticLeg],
-        rf_symbol: &'static str,
-    },
+    /// Pure-Rust synthetic [`Portfolio`] simulated through [`run_portfolio_backtest`].
+    Synthetic(SyntheticPortfolio),
 }
 
 /// Pre-inception history stitched onto the front of a live [`PriceSource`].
@@ -68,7 +106,7 @@ impl Backfill {
     pub const fn lookup_key(&self) -> &'static str {
         match self.source {
             BackfillSource::StoredIndex(sym) => sym,
-            BackfillSource::SyntheticStack { .. } => self.label,
+            BackfillSource::Synthetic(_) => self.label,
         }
     }
 }
@@ -114,12 +152,12 @@ impl<'a> PriceSource<'a> {
                 Self::live("SPMO").backfill_index("IDX-KF-USMOM", "Ken French US Momentum", 13.0)
             }
 
-            // Pre-inception synthetic return-stack stitches (computed purely from cached/live legs)
-            "GDE" => Self::live("GDE").backfill_synthetic_stack(
-                GDE_SYNTHETIC_LEGS,
-                "^IRX",
+            // Pre-inception synthetic portfolio stitches (simulated via the core backtest engine;
+            // GDE's 20 bps/yr ER is already modeled via +0.25% spread on 0.80x debt, so extra drag is 0).
+            "GDE" => Self::live("GDE").backfill_synthetic(
+                SyntheticPortfolio::Gde,
                 "90% SPY + 90% GLD",
-                20.0,
+                0.0,
             ),
 
             _ => Self::live(symbol),
@@ -166,13 +204,12 @@ impl<'a> PriceSource<'a> {
         }
     }
 
-    /// Attaches a pure-Rust synthetic stacked/leveraged backfill synthesized from `legs` and
-    /// `rf_symbol` and stitched prior to live inception.
+    /// Attaches a pure-Rust synthetic [`Portfolio`] backfill simulated via [`run_portfolio_backtest`]
+    /// and stitched prior to live inception.
     #[must_use]
-    pub const fn backfill_synthetic_stack(
+    pub const fn backfill_synthetic(
         self,
-        legs: &'static [SyntheticLeg],
-        rf_symbol: &'static str,
+        recipe: SyntheticPortfolio,
         label: &'static str,
         fee_drag_bps: f64,
     ) -> Self {
@@ -180,7 +217,7 @@ impl<'a> PriceSource<'a> {
             Self::Live { symbol, .. } => Self::Live {
                 symbol,
                 backfill: Some(Backfill {
-                    source: BackfillSource::SyntheticStack { legs, rf_symbol },
+                    source: BackfillSource::Synthetic(recipe),
                     label,
                     fee_drag_bps,
                     boundary: SpliceBoundary::LiveInception,
@@ -382,19 +419,16 @@ fn deduplicated_source_symbols(logical_tickers: &[String]) -> Vec<String> {
         if let PriceSource::Live {
             backfill:
                 Some(Backfill {
-                    source: BackfillSource::SyntheticStack { legs, rf_symbol },
+                    source: BackfillSource::Synthetic(recipe),
                     ..
                 }),
             ..
         } = source
         {
-            for leg in legs {
-                if seen.insert(leg.symbol) {
-                    out.push(leg.symbol.to_string());
+            for &sym in recipe.required_symbols() {
+                if seen.insert(sym) {
+                    out.push(sym.to_string());
                 }
-            }
-            if seen.insert(rf_symbol) {
-                out.push(rf_symbol.to_string());
             }
         }
     }
@@ -506,91 +540,67 @@ async fn load_backfills_from_store<S: DataStore>(
     Ok(by_source)
 }
 
-/// Synthesizes a daily total-return price series (starting at 100.0) for a stacked/leveraged fund:
-/// `r_t = sum(w_i * r_{i,t}) + (1 - sum(w_i)) * (rf_{t-1} / 252.0)`
-/// where `rf_{t-1}` is the annualized risk-free rate from `rf_bars` prevailing at the start of each
-/// trading interval (`date_{t-1}`), forward-filled across bond holidays via [`RiskFreeSchedule`].
+/// Simulates a declarative [`SyntheticPortfolio`] through [`run_portfolio_backtest`] up through
+/// `max_end_date` (typically the live ETF's inception date) to produce pre-inception daily bars.
 ///
-/// Returns `None` if any leg is empty or fewer than 2 common trading dates exist across all legs.
+/// Returns `None` if any required underlying ticker is absent from `series_by_source` or the
+/// simulation has insufficient overlapping history.
 #[must_use]
-pub fn synthesize_stacked_bars(
-    legs: &[SyntheticLeg],
-    bars_by_leg: &[&[DailyBar]],
-    rf_bars: Option<&[DailyBar]>,
+pub fn synthesize_portfolio_bars(
+    recipe: SyntheticPortfolio,
+    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
+    max_end_date: Option<&str>,
 ) -> Option<Vec<DailyBar>> {
-    if legs.is_empty() || legs.len() != bars_by_leg.len() {
-        return None;
-    }
+    let spec = recipe.build_portfolio();
+    let leaf_tickers = spec.leaf_tickers();
 
-    // Index legs 1.. by date for O(N) intersection while preserving leg 0's chronological order.
-    let other_leg_maps: Vec<HashMap<&str, f64>> = bars_by_leg[1..]
-        .iter()
-        .map(|bars| {
-            bars.iter()
-                .filter(|b| is_valid_price_bar(b))
-                .map(|b| (b.date.as_str(), b.adj_close))
-                .collect()
-        })
-        .collect();
-
-    let mut common: Vec<(&str, Vec<f64>)> = Vec::new();
-    for bar0 in bars_by_leg[0] {
-        if !is_valid_price_bar(bar0) {
-            continue;
-        }
-        let date = bar0.date.as_str();
-        let mut prices = Vec::with_capacity(legs.len());
-        prices.push(bar0.adj_close);
-        let mut all_present = true;
-        for map in &other_leg_maps {
-            if let Some(&price) = map.get(date) {
-                prices.push(price);
-            } else {
-                all_present = false;
-                break;
+    let mut sub_bars = HashMap::with_capacity(leaf_tickers.len());
+    for ticker in &leaf_tickers {
+        let (series, _) = series_by_source.get(ticker)?;
+        let slice = match max_end_date {
+            Some(cutoff) => {
+                let end = series.bars.partition_point(|b| b.date.as_str() <= cutoff);
+                &series.bars[..end]
             }
-        }
-        if all_present {
-            common.push((date, prices));
-        }
-    }
-
-    if common.len() < 2 {
-        return None;
-    }
-
-    let cash_weight = 1.0 - legs.iter().map(|leg| leg.weight).sum::<f64>();
-    let rf_schedule = RiskFreeSchedule::from_rate(RiskFreeRate::Historical, rf_bars);
-
-    let mut out = Vec::with_capacity(common.len());
-    let mut level = 100.0_f64;
-    out.push(DailyBar {
-        date: common[0].0.to_string(),
-        close: level,
-        adj_close: level,
-    });
-
-    for idx in 1..common.len() {
-        let (prev_date, ref prev_prices) = common[idx - 1];
-        let (curr_date, ref curr_prices) = common[idx];
-        let mut daily_ret = 0.0;
-        for (leg_idx, leg) in legs.iter().enumerate() {
-            daily_ret += leg.weight * (curr_prices[leg_idx] / prev_prices[leg_idx] - 1.0);
-        }
-        let rf_daily = rf_schedule.rate_pct_for_date(prev_date) / 100.0 / TRADING_DAYS_PER_YEAR;
-        daily_ret += cash_weight * rf_daily;
-        if !daily_ret.is_finite() {
+            None => series.bars.as_slice(),
+        };
+        if slice.len() < 2 {
             return None;
         }
-        level *= (1.0 + daily_ret).max(1e-6);
-        out.push(DailyBar {
-            date: curr_date.to_string(),
-            close: level,
-            adj_close: level,
-        });
+        sub_bars.insert(ticker.clone(), slice.to_vec());
     }
 
-    Some(out)
+    let irx_bars = series_by_source
+        .get(RISK_FREE_RATE_TICKER)
+        .map(|(series, _)| series.bars.as_slice());
+    let rf_schedule = RiskFreeSchedule::from_rate(RiskFreeRate::Historical, irx_bars);
+    let sub_market_data = MarketData::from_bars(sub_bars);
+
+    let req = BacktestRequest {
+        portfolio: spec.clone(),
+        initial_capital: 10_000.0,
+        risk_free_rate: RiskFreeRate::Historical,
+        align_to_benchmarks: false,
+        include_benchmarks: false,
+        start_date: None,
+        end_date: max_end_date.map(str::to_string),
+    };
+
+    let resp = run_portfolio_backtest(&req, spec, rf_schedule, &sub_market_data).ok()?;
+    if resp.series.len() < 2 {
+        return None;
+    }
+
+    Some(
+        resp.series
+            .into_iter()
+            .map(|pt| DailyBar {
+                date: pt.date,
+                close: pt.value,
+                adj_close: pt.value,
+            })
+            .collect(),
+    )
 }
 
 fn populate_synthetic_backfills(
@@ -600,14 +610,15 @@ fn populate_synthetic_backfills(
 ) {
     for ticker in logical_tickers {
         let PriceSource::Live {
+            symbol,
             backfill:
                 Some(
                     backfill @ Backfill {
-                        source: BackfillSource::SyntheticStack { legs, rf_symbol },
+                        source: BackfillSource::Synthetic(recipe),
+                        boundary,
                         ..
                     },
                 ),
-            ..
         } = PriceSource::resolve(ticker)
         else {
             continue;
@@ -618,23 +629,19 @@ fn populate_synthetic_backfills(
             continue;
         }
 
-        let Some(bars_by_leg): Option<Vec<&[DailyBar]>> = legs
-            .iter()
-            .map(|leg| {
-                series_by_source
-                    .get(leg.symbol)
-                    .map(|(series, _)| series.bars.as_slice())
-            })
-            .collect()
-        else {
-            continue;
+        // Only simulate through the splice date (live inception or explicit cutoff) to avoid
+        // wasting CPU on post-inception days that `stitch_pre_inception_bars` discards.
+        let splice_cutoff = match boundary {
+            SpliceBoundary::BeforeDate(cutoff) => Some(cutoff),
+            SpliceBoundary::LiveInception => series_by_source
+                .get(symbol)
+                .and_then(|(s, _)| s.bars.first())
+                .map(|b| b.date.as_str()),
         };
 
-        let rf_bars = series_by_source
-            .get(rf_symbol)
-            .map(|(series, _)| series.bars.as_slice());
-
-        if let Some(synthesized) = synthesize_stacked_bars(legs, &bars_by_leg, rf_bars) {
+        if let Some(synthesized) =
+            synthesize_portfolio_bars(recipe, series_by_source, splice_cutoff)
+        {
             backfills_by_source.insert(key, synthesized);
         }
     }
@@ -1432,11 +1439,10 @@ mod tests {
     fn price_source_resolves_gde_with_synthetic_90_90_spy_gld_backfill() {
         assert_eq!(
             PriceSource::resolve("GDE"),
-            PriceSource::live("GDE").backfill_synthetic_stack(
-                GDE_SYNTHETIC_LEGS,
-                "^IRX",
+            PriceSource::live("GDE").backfill_synthetic(
+                SyntheticPortfolio::Gde,
                 "90% SPY + 90% GLD",
-                20.0,
+                0.0,
             )
         );
     }
@@ -1455,8 +1461,9 @@ mod tests {
                 adj_close: 21.84, // ratio steps to 0.84 (live ETF distribution preserved)
             },
         ];
-        // Pre-inception: 2021-03-17 -> 2022-03-17 (1 year = 365 days)
-        // SPY +10%, GLD +20%, ^IRX = 5.0% -> r_syn = 0.9*0.10 + 0.9*0.20 - 0.8*(0.05/252)
+        // Pre-inception: 2021-03-17 -> 2022-03-17
+        // 50/50 SPY+GLD at 1.8x leverage ($9k SPY + $9k GLD, $8k debt at ^IRX 5.0% + 0.25% spread):
+        // SPY +10%, GLD +20% -> r_syn = 0.9*0.10 + 0.9*0.20 - 0.8*(0.0525/252)
         let spy_bars = make_bars(&[
             ("2021-03-17", 100.0),
             ("2022-03-17", 110.0),
@@ -1498,10 +1505,9 @@ mod tests {
         assert!((bars[1].adj_close - 20.0).abs() < 1e-12);
         assert!((bars[2].adj_close - 21.84).abs() < 1e-12);
 
-        // Pre-inception return matches 0.9*SPY + 0.9*GLD - 0.8*rf minus 20 bps/yr fee drag.
-        let expected_gross = 1.0 + 0.9 * 0.10 + 0.9 * 0.20 - 0.8 * (0.05 / 252.0);
-        let dt_years = 365.0 / 365.25;
-        let expected_net = expected_gross * (1.0 - 0.0020_f64).powf(dt_years);
+        // Pre-inception return matches the 2-slice 1.8x leveraged portfolio (50% SPY / 50% GLD,
+        // 0.80x debt financed at ^IRX + 0.25% spread).
+        let expected_net = 1.0 + 0.9 * 0.10 + 0.9 * 0.20 - 0.8 * (0.0525 / 252.0);
         let actual_net = bars[1].adj_close / bars[0].adj_close;
         assert!(
             (actual_net - expected_net).abs() < 1e-6,
