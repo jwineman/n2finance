@@ -151,10 +151,15 @@ export default function App() {
     parseBacktestTabFromPathname(window.location.pathname)
   );
   const [taxInputs, setTaxInputs] = useState<TaxEstimateInputs>(DEFAULT_TAX_INPUTS);
-  const [rebalanceFilterState, setRebalanceFilterState] = useState<{
-    portfolioKey: string;
-    filter: RebalanceEventFilter;
-  } | null>(null);
+  const [rebalanceFilterState, setRebalanceFilterState] = useState<
+    | { kind: 'initial_url'; strategy: string }
+    | { kind: 'scoped'; portfolioKey: string; filter: RebalanceEventFilter }
+    | null
+  >(() =>
+    initialStore.urlState.strategyFilter
+      ? { kind: 'initial_url', strategy: initialStore.urlState.strategyFilter }
+      : null
+  );
   const [pinnedRebalancesState, setPinnedRebalancesState] = useState<{
     portfolioKey: string;
     dates: readonly string[];
@@ -201,28 +206,6 @@ export default function App() {
 
   const allSeriesKeys = activeBenchmarkTickers;
 
-  const currentSearch = useMemo(() => {
-    const params = buildChartSearchParams(
-      allSeriesKeys,
-      hiddenSeries,
-      scale,
-      showRebalances,
-      chartDateRange,
-      backtests,
-      selectedStrategyKey
-    );
-    const qs = params.toString();
-    return qs ? `?${qs}` : '';
-  }, [
-    allSeriesKeys,
-    hiddenSeries,
-    scale,
-    showRebalances,
-    chartDateRange,
-    backtests,
-    selectedStrategyKey,
-  ]);
-
   const navigateToPage = useCallback((page: AppPage, overridePath?: string) => {
     const targetPath = overridePath ?? pathForPage(page);
     if (window.location.pathname !== targetPath) {
@@ -265,13 +248,6 @@ export default function App() {
     });
   }, [activePage, navigateToPage]);
 
-  // Keep browser URL query parameters (?d=...) in sync across all pages without re-compressing
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    url.search = currentSearch;
-    window.history.replaceState(null, '', url.toString());
-  }, [currentSearch]);
-
   const applyBacktestRekeys = useCallback((rekeyedBacktests: ReadonlyArray<[string, string]>) => {
     if (rekeyedBacktests.length === 0) return;
     const map = new Map(rekeyedBacktests);
@@ -289,6 +265,11 @@ export default function App() {
     });
     setActiveBacktestKey((prev) => (prev ? (map.get(prev) ?? prev) : prev));
     setSelectedStrategyKey((prev) => (prev ? (map.get(prev) ?? prev) : prev));
+    setRebalanceFilterState((prev) => {
+      if (prev?.kind !== 'scoped') return prev;
+      const rekeyed = map.get(prev.portfolioKey);
+      return rekeyed ? { ...prev, portfolioKey: rekeyed } : prev;
+    });
   }, []);
 
   const handleRunBacktest = useCallback(async () => {
@@ -307,6 +288,7 @@ export default function App() {
       [outcome.benchmarkTicker]: false,
     }));
     setSelectedStrategyKey(outcome.backtestKey);
+    setRebalanceFilterState((prev) => (prev?.kind === 'initial_url' ? null : prev));
     if (backtestTab !== 'chart') {
       navigateToBacktestTab('chart');
     }
@@ -376,6 +358,7 @@ export default function App() {
 
     if (wasHidden) {
       setSelectedStrategyKey(key);
+      setRebalanceFilterState((prev) => (prev?.kind === 'initial_url' ? null : prev));
     } else {
       setSelectedStrategyKey((prev) => (prev === key ? null : prev));
     }
@@ -552,23 +535,38 @@ export default function App() {
 
   const activeRebalancePortfolioKey = selectedStrategy?.key ?? '';
 
+  const handleSelectStrategyKey = useCallback(
+    (nextKey: string | null) => {
+      setSelectedStrategyKey(nextKey);
+      if (nextKey !== activeRebalancePortfolioKey) {
+        setRebalanceFilterState((prev) => (prev?.kind === 'initial_url' ? null : prev));
+      }
+    },
+    [activeRebalancePortfolioKey]
+  );
+
   const activeRebalanceFilter: RebalanceEventFilter = useMemo(() => {
-    if (!selectedRebalancePortfolio) {
+    if (!selectedRebalancePortfolio || !rebalanceFilterState) {
       return EMPTY_REBALANCE_FILTER;
     }
     const validStrategies = extractRebalanceStrategyOptions(
       selectedRebalancePortfolio.rebalance_events,
       selectedRebalancePortfolio.strategies
     );
-    if (!rebalanceFilterState || rebalanceFilterState.portfolioKey !== activeRebalancePortfolioKey) {
-      const defaultTrendStrategy =
-        validStrategies.find(
-          (opt) => classifyStrategyVisualKind(opt.strategy) === 'trend_following'
-        )?.strategy ?? null;
+    if (rebalanceFilterState.kind === 'initial_url') {
+      if (selectedStrategyKey !== initialStore.initialSelectedStrategyKey) {
+        return EMPTY_REBALANCE_FILTER;
+      }
+      const strategy = validStrategies.some((opt) => opt.strategy === rebalanceFilterState.strategy)
+        ? rebalanceFilterState.strategy
+        : null;
       return {
         ...EMPTY_REBALANCE_FILTER,
-        strategy: defaultTrendStrategy,
+        strategy,
       };
+    }
+    if (rebalanceFilterState.portfolioKey !== activeRebalancePortfolioKey) {
+      return EMPTY_REBALANCE_FILTER;
     }
     const raw = rebalanceFilterState.filter;
     const strategy =
@@ -582,7 +580,52 @@ export default function App() {
       tradeSide: raw.tradeSide,
       ticker,
     };
-  }, [selectedRebalancePortfolio, rebalanceFilterState, activeRebalancePortfolioKey]);
+  }, [
+    selectedRebalancePortfolio,
+    rebalanceFilterState,
+    activeRebalancePortfolioKey,
+    selectedStrategyKey,
+    initialStore.initialSelectedStrategyKey,
+  ]);
+
+  const urlStrategyFilter: string | null = selectedRebalancePortfolio
+    ? activeRebalanceFilter.strategy
+    : rebalanceFilterState?.kind === 'initial_url' &&
+        selectedStrategyKey === initialStore.initialSelectedStrategyKey
+      ? rebalanceFilterState.strategy
+      : null;
+
+  const currentSearch = useMemo(() => {
+    const params = buildChartSearchParams(
+      allSeriesKeys,
+      hiddenSeries,
+      scale,
+      showRebalances,
+      chartDateRange,
+      backtests,
+      selectedStrategyKey ?? (urlStrategyFilter ? (selectedStrategy?.key ?? null) : null),
+      urlStrategyFilter
+    );
+    const qs = params.toString();
+    return qs ? `?${qs}` : '';
+  }, [
+    allSeriesKeys,
+    hiddenSeries,
+    scale,
+    showRebalances,
+    chartDateRange,
+    backtests,
+    selectedStrategyKey,
+    selectedStrategy?.key,
+    urlStrategyFilter,
+  ]);
+
+  // Keep browser URL query parameters (?d=...) in sync across all pages without re-compressing
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    url.search = currentSearch;
+    window.history.replaceState(null, '', url.toString());
+  }, [currentSearch]);
 
   const selectedRebalanceEvents = useMemo(() => {
     if (
@@ -646,7 +689,11 @@ export default function App() {
         setRebalanceFilterState(null);
         return;
       }
-      setRebalanceFilterState({ portfolioKey: activeRebalancePortfolioKey, filter: next });
+      setRebalanceFilterState({
+        kind: 'scoped',
+        portfolioKey: activeRebalancePortfolioKey,
+        filter: next,
+      });
     },
     [activeRebalancePortfolioKey]
   );
@@ -1038,7 +1085,7 @@ export default function App() {
                                   id="active-backtest-select"
                                   aria-label="Selected backtest"
                                   value={selectedStrategy.key}
-                                  onChange={(e) => setSelectedStrategyKey(e.target.value)}
+                                  onChange={(e) => handleSelectStrategyKey(e.target.value)}
                                   className="w-full appearance-none truncate rounded-xl border border-slate-700/80 bg-slate-950 py-1.5 pr-8 pl-7 font-mono text-xs font-medium text-slate-100 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
                                 >
                                   {(() => {
@@ -1241,7 +1288,7 @@ export default function App() {
                             data={commonView}
                             hidden={hiddenSeries}
                             selectedKey={selectedStrategy?.key ?? ''}
-                            onSelect={setSelectedStrategyKey}
+                            onSelect={handleSelectStrategyKey}
                             isMoneyWeighted={dcaChartMode === 'dollar' && Boolean(activeDcaSummary)}
                           />
                         </div>

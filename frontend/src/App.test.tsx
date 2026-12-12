@@ -3,8 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { DEFAULT_RISK_FREE_RATE_PCT } from './App';
 import { runBacktest } from './api';
-import { encodeCustomPortfolioParam, parseChartUrlState } from './lib/chartUrlState';
-import { PORTFOLIOS_STORAGE_KEY } from './lib/portfolioStore';
+import {
+  buildChartSearchParams,
+  encodeCustomPortfolioParam,
+  parseChartUrlState,
+} from './lib/chartUrlState';
+import { PORTFOLIOS_STORAGE_KEY, type Backtest } from './lib/portfolioStore';
 import {
   computePortfolioLeafAllocations,
   STRATEGIES_STORAGE_KEY,
@@ -1300,14 +1304,17 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: /tax estimate/i })).not.toBeInTheDocument();
 
-    // Trend Following strategy filter starts enabled by default when present; clicking All shows both events
+    // Strategy filter starts on All by default so both events are visible immediately
     const initialFilterGroup = within(growthSection!).getByRole('group', {
       name: /filter rebalance events by strategy/i,
     });
+    expect(within(initialFilterGroup).getByRole('button', { name: /^all \(/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
     expect(
       within(initialFilterGroup).getByRole('button', { name: /trend 21\/126d weekly/i })
-    ).toHaveAttribute('aria-pressed', 'true');
-    await user.click(within(initialFilterGroup).getByRole('button', { name: /^all \(/i }));
+    ).toHaveAttribute('aria-pressed', 'false');
 
     // Rebalance Event Log starts expanded by default — clicking multiple event rows pins ALL of them on the growth graph at once
     await user.click(within(logSection).getByRole('button', { name: /2024-01-04/i }));
@@ -1840,7 +1847,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     });
   });
 
-  it('automatically enables the trend-following strategy filter when the selected backtest has Trend Following, and lets the user switch back to All', async () => {
+  it('keeps the strategy filter on All by default on page load and persists it to ?d= only after the user enables it', async () => {
     const user = userEvent.setup();
     window.history.replaceState(null, '', '/');
 
@@ -1914,30 +1921,159 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     });
     const allBtn = within(growthSection).getByRole('button', { name: /^All \(/i });
 
+    // On initial page load without ?d= strategy filter, All is selected and Trend is NOT enabled
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(parseChartUrlState(window.location.search).strategyFilter).toBeNull();
+
+    // Trend shading switcher stays disabled until the user enables the Trend strategy filter
+    const shadingGroup = within(growthSection).getByRole('group', {
+      name: /trend shading asset selector/i,
+    });
+    expect(within(shadingGroup).getByRole('button', { name: 'Portfolio' })).toBeDisabled();
+
+    // User clicks the Trend strategy filter pill -> enables shading and persists to ?d=
+    await user.click(trendBtn);
     expect(trendBtn).toHaveAttribute('aria-pressed', 'true');
     expect(allBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(within(shadingGroup).getByRole('button', { name: 'Portfolio' })).toBeEnabled();
+    await waitFor(() => {
+      expect(parseChartUrlState(window.location.search).strategyFilter).toBe(
+        'Trend 21/126d Weekly'
+      );
+    });
 
-    // Trend shading switcher is enabled (not disabled)
+    // Clicking All turns off the trend filter and clears it from ?d=
+    await user.click(allBtn);
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'false');
+    await waitFor(() => {
+      expect(parseChartUrlState(window.location.search).strategyFilter).toBeNull();
+    });
+  });
+
+  it('enables the trend strategy filter on load when present in ?d= and clears it when switching portfolios', async () => {
+    const user = userEvent.setup();
+    const trendBacktest: Backtest = {
+      portfolio: {
+        name: 'Trend Core',
+        slices: [
+          { kind: 'ticker', symbol: 'VT', weight: 60 },
+          { kind: 'ticker', symbol: 'GLDM', weight: 40 },
+        ],
+        strategies: [
+          {
+            kind: 'trend_following',
+            name: 'Trend 21/126d Weekly',
+            fast_lookback_days: 21,
+            slow_lookback_days: 126,
+            check_frequency: 'weekly',
+            cash_ticker: null,
+          },
+        ],
+      },
+      overlay_strategies: [],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+    const plainBacktest: Backtest = {
+      portfolio: {
+        name: 'Plain 60/40',
+        slices: [
+          { kind: 'ticker', symbol: 'VT', weight: 60 },
+          { kind: 'ticker', symbol: 'BND', weight: 40 },
+        ],
+      },
+      overlay_strategies: [],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const params = buildChartSearchParams(
+      ['VT'],
+      { VT: false },
+      'linear',
+      true,
+      undefined,
+      [trendBacktest, plainBacktest],
+      null,
+      'Trend 21/126d Weekly'
+    );
+    window.history.replaceState(null, '', `/backtest/chart?${params.toString()}`);
+
+    mockedRunBacktest.mockImplementation(async (req) => {
+      const base = makeResponseFor(req);
+      if (req.portfolio.name !== 'Trend Core') return base;
+      return {
+        ...base,
+        portfolio: {
+          ...base.portfolio,
+          metrics: { ...base.portfolio.metrics, sharpe_ratio: 1.5 },
+          strategies: ['Trend 21/126d Weekly'],
+          rebalance_count: 1,
+          rebalance_events: [
+            {
+              date: '2024-01-03',
+              portfolio_value: 10400,
+              triggers: [{ kind: 'signal', strategy: 'Trend 21/126d Weekly' }],
+              weights_before: { VT: 60, GLDM: 40 },
+              weights_after: { VT: 60, GLDM: 40 },
+            },
+          ],
+          strategy_telemetry: [
+            {
+              date: '2024-01-02',
+              gross_exposure_pct: 100,
+              trend_exposure: 1,
+              ticker_trend_exposure: { VT: 1, GLDM: 1 },
+            },
+            {
+              date: '2024-01-03',
+              gross_exposure_pct: 50,
+              trend_exposure: 0.5,
+              ticker_trend_exposure: { VT: 1, GLDM: 0 },
+            },
+          ],
+        },
+      };
+    });
+
+    render(<App />);
+
+    const growthSection = await waitFor(() => {
+      const el = document.getElementById('growth-chart-section');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const trendBtn = await within(growthSection).findByRole('button', {
+      name: /^Trend 21\/126d Weekly/i,
+    });
+    const allBtn = within(growthSection).getByRole('button', { name: /^All \(/i });
+
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(allBtn).toHaveAttribute('aria-pressed', 'false');
     const shadingGroup = within(growthSection).getByRole('group', {
       name: /trend shading asset selector/i,
     });
     expect(within(shadingGroup).getByRole('button', { name: 'Portfolio' })).toBeEnabled();
+    expect(parseChartUrlState(window.location.search).strategyFilter).toBe('Trend 21/126d Weekly');
 
-    // Clicking All explicitly turns off the trend filter and stays on All
-    await user.click(allBtn);
-    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(trendBtn).toHaveAttribute('aria-pressed', 'false');
-
-    // Switching to a non-trend portfolio (Slow & Steady) defaults to All
+    // Switching to another portfolio clears the URL strategy filter
     const selector = within(growthSection).getByLabelText(/selected backtest/i);
-    const slowOpt = within(selector).getByRole('option', {
-      name: /Slow & Steady/i,
+    const plainOpt = within(selector).getByRole('option', {
+      name: /Plain 60\/40/i,
     }) as HTMLOptionElement;
-    await user.selectOptions(selector, slowOpt.value);
+    await user.selectOptions(selector, plainOpt.value);
 
     await waitFor(() => {
-      const slowAllBtn = within(growthSection).getByRole('button', { name: /^All \(/i });
-      expect(slowAllBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(parseChartUrlState(window.location.search).strategyFilter).toBeNull();
     });
   });
 });

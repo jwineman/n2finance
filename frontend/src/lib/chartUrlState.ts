@@ -105,6 +105,8 @@ interface CompressedShareEnvelope {
   e?: string;
   /** Explicitly selected series: built-in benchmark ticker or 0-based index into `c`. */
   sel?: string | number;
+  /** Active chart strategy filter label (e.g. `"Trend 21/126d Weekly"`) when explicitly enabled. */
+  sf?: string;
 }
 
 export type SelectedUrlSeries =
@@ -124,6 +126,8 @@ export interface ChartUrlState {
   startDate: string | null;
   endDate: string | null;
   selectedSeries: SelectedUrlSeries | null;
+  /** Chart strategy filter label explicitly enabled in `?d=`, or `null` when absent. */
+  strategyFilter: string | null;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -178,6 +182,19 @@ function sanitizePortfolioName(raw: unknown): string | null {
     })
     .join('')
     .slice(0, 48)
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function sanitizeStrategyFilterLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = [...raw.trim()]
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+    .join('')
+    .slice(0, 120)
     .trim();
   return cleaned.length > 0 ? cleaned : null;
 }
@@ -673,6 +690,8 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
     selectedSeries = { kind: 'custom', index: obj.sel };
   }
 
+  const strategyFilter = sanitizeStrategyFilterLabel(obj.sf);
+
   const hasSeries = builtInVisible.length > 0 || portfolios.length > 0;
   return {
     hasSeriesParam: hasSeries,
@@ -687,6 +706,7 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
     startDate,
     endDate,
     selectedSeries,
+    strategyFilter,
   };
 }
 
@@ -767,6 +787,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
         startDate,
         endDate,
         selectedSeries: null,
+        strategyFilter: null,
       };
     }
   }
@@ -782,6 +803,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
     startDate,
     endDate,
     selectedSeries: null,
+    strategyFilter: null,
   };
 }
 
@@ -792,7 +814,8 @@ export function buildChartSearchParams(
   showRebalances: boolean,
   dateRange?: { startDate?: string | null; endDate?: string | null },
   backtests?: readonly Backtest[],
-  selectedKey?: string | null
+  selectedKey?: string | null,
+  strategyFilter?: string | null
 ): URLSearchParams {
   const params = new URLSearchParams();
   // Persist enabled built-in benchmarks and custom backtests in a single raw-deflated Base64url
@@ -822,6 +845,7 @@ export function buildChartSearchParams(
   const cleanEnd = dateRange?.endDate?.trim() ?? '';
   const validStart = ISO_DATE_PATTERN.test(cleanStart) ? cleanStart : undefined;
   const validEnd = ISO_DATE_PATTERN.test(cleanEnd) ? cleanEnd : undefined;
+  const cleanStrategyFilter = sanitizeStrategyFilterLabel(strategyFilter);
 
   if (
     visibleBuiltIns.length === 0 &&
@@ -829,7 +853,8 @@ export function buildChartSearchParams(
     scale === 'linear' &&
     showRebalances &&
     !validStart &&
-    !validEnd
+    !validEnd &&
+    !cleanStrategyFilter
   ) {
     return params;
   }
@@ -843,6 +868,7 @@ export function buildChartSearchParams(
     ...(validStart ? { s: validStart } : {}),
     ...(validEnd ? { e: validEnd } : {}),
     ...(encodedSel !== undefined ? { sel: encodedSel } : {}),
+    ...(cleanStrategyFilter ? { sf: cleanStrategyFilter } : {}),
   };
 
   params.set('d', encodeCompressedShareEnvelope(envelope));

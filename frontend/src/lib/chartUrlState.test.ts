@@ -720,4 +720,59 @@ describe('buildChartSearchParams', () => {
     expect(parsedMulti.portfolios[0].benchmark_ticker).toBeUndefined();
     expect(parsedMulti.portfolios[1].benchmark_ticker).toBe('SPY');
   });
+
+  it('round-trips active chart strategyFilter via ?d= and defaults to null when omitted', () => {
+    expect(parseChartUrlState('').strategyFilter).toBeNull();
+
+    const bt: Backtest = {
+      portfolio: {
+        name: 'Trend Core',
+        slices: [{ kind: 'ticker', symbol: 'SPY', weight: 100 }],
+      },
+      overlay_strategies: [],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const withoutFilter = buildChartSearchParams(
+      ['VT'],
+      { VT: false },
+      'linear',
+      true,
+      undefined,
+      [bt],
+      null,
+      null
+    );
+    expect(parseChartUrlState(`?${withoutFilter.toString()}`).strategyFilter).toBeNull();
+
+    const withFilter = buildChartSearchParams(
+      ['VT'],
+      { VT: false },
+      'linear',
+      true,
+      undefined,
+      [bt],
+      null,
+      'Trend 21/126d Weekly'
+    );
+    expect(parseChartUrlState(`?${withFilter.toString()}`).strategyFilter).toBe(
+      'Trend 21/126d Weekly'
+    );
+
+    const blankFilter = buildChartSearchParams(
+      ['VT'],
+      { VT: false },
+      'linear',
+      true,
+      undefined,
+      [bt],
+      null,
+      '   '
+    );
+    expect(parseChartUrlState(`?${blankFilter.toString()}`).strategyFilter).toBeNull();
+  });
 });
