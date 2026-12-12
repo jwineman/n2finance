@@ -3,9 +3,8 @@
 
 mod cache;
 mod error;
-mod onchain;
+mod http;
 mod search;
-mod yahoo;
 
 use crate::cache::{
     BACKTEST_MEMORY_CACHE_TTL_SECS, BoundedMemoryCache, BoundedSeriesCache, CachedJson,
@@ -14,18 +13,18 @@ use crate::cache::{
     MemoryCachedDataStore, SERIES_MEMORY_CACHE_TTL_SECS, load_or_compute_json,
 };
 use crate::error::ApiError;
-use crate::onchain::{CompositePriceApi, GeckoTerminalApi};
+use crate::http::WorkerHttpClient;
 use crate::search::{
     MAX_SEARCH_CACHE_BYTES, MAX_SEARCH_CACHE_ENTRIES, MAX_SEARCH_CACHE_ENTRY_BYTES,
-    WorkerSearchHttp, execute_search_with_cache,
+    execute_search_with_cache,
 };
-use crate::yahoo::YahooFinanceApi;
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
 use backtester_core::market_data::{DataStore, MarketData, PriceApi};
 use backtester_core::models::{BacktestRequest, RiskFreeRate};
-use backtester_core::og_chart;
 use backtester_core::portfolio::Portfolio;
-use backtester_core::share;
+use backtester_web::og_chart;
+use backtester_web::providers::{CompositePriceApi, SearchProvider};
+use backtester_web::share;
 use futures_util::{Stream, StreamExt};
 use std::rc::Rc;
 use worker::{
@@ -290,7 +289,8 @@ async fn handle_search(req: Request) -> std::result::Result<CachedJson, ApiError
         .unwrap_or_default();
     let now = now_unix_seconds();
     let mem_cache = SEARCH_MEMORY_CACHE.with(Rc::clone);
-    execute_search_with_cache(&raw_query, &mem_cache.at(now), &WorkerSearchHttp).await
+    let provider = SearchProvider::new(WorkerHttpClient);
+    execute_search_with_cache(&raw_query, &mem_cache.at(now), &provider).await
 }
 
 async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
@@ -299,10 +299,7 @@ async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<Cac
     let series_cache = SERIES_MEMORY_CACHE.with(Rc::clone);
     let store = MemoryCachedDataStore::new(kv_store(env)?, &series_cache, now);
     let mem_cache = BACKTEST_MEMORY_CACHE.with(Rc::clone);
-    let price_api = CompositePriceApi {
-        yahoo: YahooFinanceApi,
-        onchain: GeckoTerminalApi,
-    };
+    let price_api = CompositePriceApi::from_http(WorkerHttpClient);
     execute_backtest_with_cache(&body, &mem_cache.at(now), &price_api, &store, now).await
 }
 

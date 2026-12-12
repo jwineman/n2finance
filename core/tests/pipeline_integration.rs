@@ -3,14 +3,9 @@ mod common;
 use backtester_core::error::MarketDataError;
 use backtester_core::market_data::{DataStore, MarketData, PriceApi};
 use backtester_core::models::{PriceSeries, RiskFreeRate, TickerMetadata};
-use backtester_core::og_chart::{OG_HEIGHT, OG_WIDTH, build_og_chart};
 use backtester_core::portfolio::Portfolio;
-use backtester_core::share::ChartQuery;
 use backtester_core::strategy::Strategy;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{bars_from_prices, market_data_from, run_bt, ticker_slice, trading_dates};
-use miniz_oxide::deflate::compress_to_vec;
+use common::{bars_from_prices, run_bt, ticker_slice, trading_dates};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -205,111 +200,4 @@ fn stitched_pre_inception_index_and_live_etf_flows_end_to_end_through_market_dat
     ))
     .expect("cached reload must succeed");
     assert_eq!(api.calls.borrow().len(), calls_before);
-}
-
-#[test]
-fn share_query_parses_nested_portfolios_with_strategies_runs_backtest_and_renders_valid_og_png() {
-    // Build a real v1 compressed `?d=` envelope containing a nested portfolio with native + overlay
-    // strategies, parse it via `ChartQuery::parse_strict`, run it through `build_og_chart`, and
-    // verify the output is a valid 800x420 PNG whose embedded backtest matches direct `run_bt`.
-    let dates = trading_dates("2023-01-02", 120);
-    let spy: Vec<f64> = (0..dates.len())
-        .map(|i| 100.0 * 1.0012_f64.powi(i as i32))
-        .collect();
-    let gld: Vec<f64> = (0..dates.len())
-        .map(|i| 100.0 * 1.0007_f64.powi(i as i32))
-        .collect();
-    let bnd: Vec<f64> = (0..dates.len())
-        .map(|i| 100.0 * 1.0002_f64.powi(i as i32))
-        .collect();
-    let vt: Vec<f64> = (0..dates.len())
-        .map(|i| 100.0 * 1.0010_f64.powi(i as i32))
-        .collect();
-
-    let md = market_data_from(vec![
-        ("SPY", bars_from_prices(&dates, &spy)),
-        ("GLD", bars_from_prices(&dates, &gld)),
-        ("BND", bars_from_prices(&dates, &bnd)),
-        ("VT", bars_from_prices(&dates, &vt)),
-    ]);
-
-    let envelope = serde_json::json!({
-        "v": 1,
-        "b": ["VT"],
-        "c": [{
-            "n": "Nested Shared Mix",
-            "c": 10000.0,
-            "f": 4.0,
-            "p": {
-                "name": "Nested Shared Mix",
-                "slices": [
-                    {
-                        "kind": "portfolio",
-                        "weight": 70.0,
-                        "portfolio": {
-                            "name": "Equity Core",
-                            "slices": [
-                                { "kind": "ticker", "symbol": "SPY", "weight": 80.0 },
-                                { "kind": "ticker", "symbol": "GLD", "weight": 20.0 }
-                            ],
-                            "strategies": [{
-                                "kind": "drift_band_rebalance",
-                                "name": "Drift Band ±3%",
-                                "threshold_pct": 3.0
-                            }]
-                        }
-                    },
-                    { "kind": "ticker", "symbol": "BND", "weight": 30.0 }
-                ],
-                "strategies": []
-            },
-            "o": [{
-                "kind": "time_based_rebalance",
-                "name": "Rebalance Quarterly",
-                "schedule": { "mode": "calendar", "cadence": "quarterly" }
-            }]
-        }]
-    });
-    let json_bytes = serde_json::to_vec(&envelope).expect("serialize envelope");
-    let deflated = compress_to_vec(&json_bytes, 6);
-    let raw_query = format!("d={}", URL_SAFE_NO_PAD.encode(deflated));
-
-    let query = ChartQuery::parse_strict(&raw_query).expect("strict share query parse");
-    assert_eq!(query.built_in_benchmarks, vec!["VT"]);
-    assert_eq!(query.custom_backtests.len(), 1);
-    let decoded = &query.custom_backtests[0];
-    assert_eq!(decoded.portfolio.name, "Nested Shared Mix");
-
-    // Verify required_tickers extracts every nested leaf ticker + benchmark
-    let req_tickers = query.required_tickers(20).expect("required tickers");
-    for expected in ["VT", "SPY", "GLD", "BND"] {
-        assert!(
-            req_tickers.iter().any(|t| t == expected),
-            "missing {expected} from required_tickers: {req_tickers:?}"
-        );
-    }
-
-    // Decoded request runs cleanly through run_bt
-    let direct_resp = run_bt(
-        decoded.portfolio.clone(),
-        &md,
-        decoded.initial_capital,
-        decoded.risk_free_rate,
-    );
-    assert!(direct_resp.portfolio.metrics.final_value > 10_000.0);
-
-    // Full OG PNG pipeline produces a valid 800x420 PNG image
-    let png = build_og_chart(&query, &md).expect("OG chart PNG render");
-    assert!(
-        png.len() > 500,
-        "PNG should contain real rendered chart bytes"
-    );
-    assert_eq!(
-        &png[0..8],
-        &[137, 80, 78, 71, 13, 10, 26, 10],
-        "invalid PNG signature"
-    );
-    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-    assert_eq!((width, height), (OG_WIDTH, OG_HEIGHT));
 }

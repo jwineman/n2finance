@@ -4,12 +4,12 @@
 //! `wasm32-unknown-unknown`) using anti-aliased thick line segments, a crisp 5x7 bitmap font,
 //! and standard zlib-compressed RGB PNG encoding.
 
-use crate::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
-use crate::benchmarks::{benchmark_color_hex, benchmark_label};
-use crate::error::BacktestError;
-use crate::market_data::MarketData;
-use crate::models::RiskFreeRate;
 use crate::share::{ChartQuery, ChartScale};
+use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
+use backtester_core::benchmarks::{benchmark_color_hex, benchmark_label};
+use backtester_core::error::BacktestError;
+use backtester_core::market_data::MarketData;
+use backtester_core::models::RiskFreeRate;
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use std::collections::BTreeMap;
 
