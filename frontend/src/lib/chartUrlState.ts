@@ -3,6 +3,9 @@ import type { AllocationInput, Portfolio, PortfolioSlice, RiskFreeRate, Strategy
 import { ISO_DATE_PATTERN } from '../utils';
 import { backtestKey, type Backtest } from './portfolioStore';
 import { computePortfolioLeafAllocations, isValidStrategy } from './strategyStore';
+import { isValidTickerSymbol, normalizeTickerSymbol } from './tickerSymbol';
+
+export { isValidTickerSymbol, normalizeTickerSymbol };
 
 export type ChartScale = 'linear' | 'log';
 export type AppPage = 'backtest' | 'portfolios' | 'strategies';
@@ -56,11 +59,6 @@ const MAX_CUSTOM_TOKEN_CHARS = 8192;
 const MAX_COMPRESSED_TOKEN_CHARS = 16384;
 const MAX_DECOMPRESSED_SHARE_BYTES = 32768;
 const MAX_SHARED_NESTING_DEPTH = 8;
-const TICKER_PATTERN = /^(?:\^[A-Z0-9]|[A-Z0-9])[A-Z0-9.\-^]{0,15}$/;
-
-export function isValidTickerSymbol(raw: string): boolean {
-  return TICKER_PATTERN.test(raw.trim().toUpperCase());
-}
 
 export interface UrlPortfolio {
   name: string;
@@ -217,8 +215,8 @@ function sanitizePortfolioSpec(raw: unknown, depth = 0): Portfolio | null {
     weightSum += s.weight;
     if (s.kind === 'ticker') {
       if (typeof s.symbol !== 'string') return null;
-      const symbol = s.symbol.trim().toUpperCase();
-      if (!TICKER_PATTERN.test(symbol) || symbol === '.' || symbol.includes('..')) return null;
+      if (!isValidTickerSymbol(s.symbol)) return null;
+      const symbol = normalizeTickerSymbol(s.symbol);
       slices.push({ kind: 'ticker', symbol, weight: s.weight });
     } else if (s.kind === 'portfolio') {
       const child = sanitizePortfolioSpec(s.portfolio, depth + 1);
@@ -289,7 +287,7 @@ function sanitizePortfolioSpec(raw: unknown, depth = 0): Portfolio | null {
 export function encodeCustomPortfolioParam(portfolio: UrlPortfolio): string {
   const payload: CompactCustomPortfolioPayload = {
     n: portfolio.name.trim().slice(0, 48),
-    a: portfolio.allocations.map((a) => [a.ticker.trim().toUpperCase(), a.weight]),
+    a: portfolio.allocations.map((a) => [normalizeTickerSymbol(a.ticker), a.weight]),
     r: portfolio.rebalance_threshold_pct ?? null,
   };
   if (portfolio.initial_capital !== 10000) {
@@ -327,7 +325,7 @@ function buildCompactV1FromUrlPortfolio(portfolio: UrlPortfolio): CompactCustomP
     payload.p = resolvedSpec;
   } else {
     // Flat portfolio: emit compact `a` + optional `ns` (omit verbose `p.slices`)
-    payload.a = portfolio.allocations.map((a) => [a.ticker.trim().toUpperCase(), a.weight]);
+    payload.a = portfolio.allocations.map((a) => [normalizeTickerSymbol(a.ticker), a.weight]);
     const nativeStrategies = resolvedSpec?.strategies ?? [];
     if (nativeStrategies.length > 0) {
       payload.ns = nativeStrategies;
@@ -362,7 +360,9 @@ function buildCompactV1FromUrlPortfolio(portfolio: UrlPortfolio): CompactCustomP
   if (portfolio.overlay_strategies && portfolio.overlay_strategies.length > 0) {
     payload.o = portfolio.overlay_strategies;
   }
-  const cleanBench = portfolio.benchmark_ticker?.trim().toUpperCase();
+  const cleanBench = portfolio.benchmark_ticker
+    ? normalizeTickerSymbol(portfolio.benchmark_ticker)
+    : '';
   if (cleanBench && cleanBench !== DEFAULT_BENCHMARK_TICKER && isValidTickerSymbol(cleanBench)) {
     payload.bm = cleanBench;
   }
@@ -376,7 +376,9 @@ function buildCompactV1FromBacktest(backtest: Backtest): CompactCustomPortfolioP
   const hasNested = portfolio.slices.some((s) => s.kind === 'portfolio');
   const overlayStrategies = backtest.overlay_strategies;
   const needsSpec = hasNested || nativeStrategies.length > 0;
-  const cleanBench = backtest.benchmark_ticker?.trim().toUpperCase();
+  const cleanBench = backtest.benchmark_ticker
+    ? normalizeTickerSymbol(backtest.benchmark_ticker)
+    : '';
 
   return buildCompactV1FromUrlPortfolio({
     name: portfolio.name,
@@ -419,13 +421,9 @@ function decodeCompactPayloadObject(
       if (!Array.isArray(entry) || entry.length !== 2) return null;
       const [rawTicker, rawWeight] = entry;
       if (typeof rawTicker !== 'string' || typeof rawWeight !== 'number') return null;
-      const ticker = rawTicker.trim().toUpperCase();
-      if (
-        !TICKER_PATTERN.test(ticker) ||
-        ticker === '.' ||
-        ticker.includes('..') ||
-        seenTickers.has(ticker)
-      ) {
+      if (!isValidTickerSymbol(rawTicker)) return null;
+      const ticker = normalizeTickerSymbol(rawTicker);
+      if (seenTickers.has(ticker)) {
         return null;
       }
       if (!Number.isFinite(rawWeight) || rawWeight <= 0 || rawWeight > 100) return null;
@@ -534,9 +532,9 @@ function decodeCompactPayloadObject(
   }
 
   let benchmarkTicker: string | undefined;
-  if (typeof obj.bm === 'string') {
-    const cleanBm = obj.bm.trim().toUpperCase();
-    if (cleanBm && cleanBm !== 'PORTFOLIO' && TICKER_PATTERN.test(cleanBm)) {
+  if (typeof obj.bm === 'string' && isValidTickerSymbol(obj.bm)) {
+    const cleanBm = normalizeTickerSymbol(obj.bm);
+    if (cleanBm && cleanBm !== 'PORTFOLIO') {
       benchmarkTicker = cleanBm;
     }
   }
@@ -643,15 +641,10 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
   const builtInVisible: string[] = [];
   if (Array.isArray(obj.b)) {
     for (const rawTicker of obj.b) {
-      if (typeof rawTicker === 'string') {
-        const upper = rawTicker.trim().toUpperCase();
-        if (
-          upper &&
-          upper !== 'PORTFOLIO' &&
-          TICKER_PATTERN.test(upper) &&
-          !builtInVisible.includes(upper)
-        ) {
-          builtInVisible.push(upper);
+      if (typeof rawTicker === 'string' && isValidTickerSymbol(rawTicker)) {
+        const normalized = normalizeTickerSymbol(rawTicker);
+        if (normalized && normalized !== 'PORTFOLIO' && !builtInVisible.includes(normalized)) {
+          builtInVisible.push(normalized);
         }
       }
     }
@@ -677,9 +670,9 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
 
   let selectedSeries: SelectedUrlSeries | null = null;
   if (typeof obj.sel === 'string') {
-    const upper = obj.sel.trim().toUpperCase();
-    if (upper && builtInVisible.includes(upper)) {
-      selectedSeries = { kind: 'benchmark', ticker: upper };
+    const normalized = normalizeTickerSymbol(obj.sel);
+    if (normalized && builtInVisible.includes(normalized)) {
+      selectedSeries = { kind: 'benchmark', ticker: normalized };
     }
   } else if (
     typeof obj.sel === 'number' &&
@@ -769,9 +762,11 @@ export function parseChartUrlState(search: string): ChartUrlState {
         continue;
       }
 
-      const upper = trimmed.toUpperCase();
-      if (upper !== 'PORTFOLIO' && TICKER_PATTERN.test(upper) && !builtInVisible.includes(upper)) {
-        builtInVisible.push(upper);
+      if (isValidTickerSymbol(trimmed)) {
+        const normalized = normalizeTickerSymbol(trimmed);
+        if (normalized !== 'PORTFOLIO' && !builtInVisible.includes(normalized)) {
+          builtInVisible.push(normalized);
+        }
       }
     }
 

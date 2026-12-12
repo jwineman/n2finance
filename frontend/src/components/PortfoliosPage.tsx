@@ -13,6 +13,11 @@ import {
   strategyKey,
   type PortfolioSlice,
 } from '../lib/strategyStore';
+import {
+  formatTickerDisplay,
+  normalizeTickerInputOnChange,
+  normalizeTickerSymbol,
+} from '../lib/tickerSymbol';
 import type { Strategy } from '../types';
 import { formatWeightPct, HOLDING_COLORS } from '../utils';
 import { DisabledTooltip } from './DisabledTooltip';
@@ -145,7 +150,7 @@ export function PortfoliosPage({
   const tickerRows = rows.filter((r) => r.kind === 'ticker');
   const tickerRowSignatures = tickerRows
     .map((r) => {
-      const sym = r.ticker.trim().toUpperCase();
+      const sym = normalizeTickerSymbol(r.ticker);
       if (!sym) return '';
       const stratSig = (r.strategies ?? []).map(strategyKey).sort().join('|');
       return `${sym}::${stratSig}`;
@@ -174,7 +179,7 @@ export function PortfoliosPage({
           slices.push({ kind: 'portfolio', portfolio: child, weight: w });
         }
       } else if (row.ticker.trim()) {
-        slices.push({ kind: 'ticker', symbol: row.ticker.trim().toUpperCase(), weight: w });
+        slices.push({ kind: 'ticker', symbol: normalizeTickerSymbol(row.ticker), weight: w });
       }
     }
     return computeEffectiveLeafAllocations(slices);
@@ -321,7 +326,7 @@ export function PortfoliosPage({
           weight: parseFloat(r.weight),
         });
       } else {
-        const symbol = r.ticker.trim().toUpperCase();
+        const symbol = normalizeTickerSymbol(r.ticker);
         const weight = parseFloat(r.weight);
         if (r.strategies && r.strategies.length > 0) {
           slices.push({
@@ -549,13 +554,41 @@ export function PortfoliosPage({
               <span />
             </div>
 
+            <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-[11px] leading-relaxed text-slate-400">
+              <span className="font-semibold text-slate-300">Supported formats:</span>{' '}
+              <span>
+                Stocks/ETFs <code className="font-mono text-slate-200">VTI</code>,{' '}
+                <code className="font-mono text-slate-200">BRK.B</code>
+              </span>
+              <span className="mx-1.5 text-slate-600">·</span>
+              <span>
+                Major crypto <code className="font-mono text-slate-200">BTC-USD</code>,{' '}
+                <code className="font-mono text-slate-200">SOL-USD</code>
+              </span>
+              <span className="mx-1.5 text-slate-600">·</span>
+              <span>
+                On-chain{' '}
+                <code className="font-mono text-slate-200">base:0x9d0E…d083</code>,{' '}
+                <code className="font-mono text-slate-200">eth:0x…</code>,{' '}
+                <code className="font-mono text-slate-200">solana:…</code>,{' '}
+                <code className="font-mono text-slate-200">robinhood:0x…</code>{' '}
+                <span className="text-slate-500">(+ arbitrum, polygon, bsc)</span>
+              </span>
+              <span className="mx-1.5 text-slate-600">·</span>
+              <span>
+                Or paste a <span className="text-slate-200">DexScreener</span> /{' '}
+                <span className="text-slate-200">GeckoTerminal</span> URL
+              </span>
+            </div>
+
             {rows.map((row, idx) => {
               const color = HOLDING_COLORS[idx % HOLDING_COLORS.length];
               const isSub = row.kind === 'portfolio';
               const rowStrategies = row.strategies ?? [];
               const rowStrategyKeys = new Set(rowStrategies.map(strategyKey));
               const isStrategyPickerOpen = expandedStrategyRowId === row.id;
-              const rowTargetLabel = row.ticker.trim().toUpperCase() || `row ${idx + 1}`;
+              const rowTargetLabel =
+                formatTickerDisplay(normalizeTickerSymbol(row.ticker)) || `row ${idx + 1}`;
               return (
                 <div key={row.id} className="space-y-1.5">
                   <div className="grid grid-cols-[1fr_110px_34px] items-center gap-2">
@@ -586,14 +619,16 @@ export function PortfoliosPage({
                           type="text"
                           value={row.ticker}
                           onChange={(e) =>
-                            updateRow(row.id, { ticker: e.target.value.toUpperCase() })
+                            updateRow(row.id, {
+                              ticker: normalizeTickerInputOnChange(e.target.value),
+                            })
                           }
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' && canSave) handleSave();
                           }}
-                          placeholder="e.g. VTI"
+                          placeholder="e.g. VTI, BTC-USD, base:0x… or DexScreener URL"
                           aria-label={`Ticker ${idx + 1}`}
-                          className="w-full rounded-xl border border-slate-700/80 bg-slate-950/80 py-2 pr-3 pl-8 font-mono text-sm font-semibold tracking-wider text-slate-100 uppercase placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:normal-case placeholder:text-slate-600 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
+                          className="w-full rounded-xl border border-slate-700/80 bg-slate-950/80 py-2 pr-3 pl-8 font-mono text-sm font-semibold tracking-wider text-slate-100 placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:normal-case placeholder:text-slate-600 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
                         />
                       )}
                     </div>

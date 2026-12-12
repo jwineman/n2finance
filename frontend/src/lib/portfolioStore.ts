@@ -17,6 +17,7 @@ import type {
   TaxDragSummary,
   TickerCoverage,
 } from '../types';
+import { formatTickerDisplay, normalizeTickerSymbol } from './tickerSymbol';
 import {
   DEFAULT_RISK_FREE_RATE_PCT,
   getStorage,
@@ -61,7 +62,7 @@ export interface Backtest {
 export function resolveBacktestBenchmarkTicker(
   backtest: Pick<Backtest, 'benchmark_ticker'>
 ): string {
-  const clean = backtest.benchmark_ticker?.trim().toUpperCase() ?? '';
+  const clean = backtest.benchmark_ticker ? normalizeTickerSymbol(backtest.benchmark_ticker) : '';
   return clean || DEFAULT_BACKTEST_BENCHMARK;
 }
 
@@ -76,7 +77,7 @@ export function collectUniqueBenchmarkTickers(
   const seen = new Set<string>();
   const out: string[] = [];
   const pushUnique = (raw: string) => {
-    const clean = raw.trim().toUpperCase();
+    const clean = normalizeTickerSymbol(raw);
     if (!clean || seen.has(clean)) return;
     seen.add(clean);
     out.push(clean);
@@ -229,7 +230,7 @@ function migrateLegacyPortfolios(
         ? rec.slices
         : rec.allocations.map((a) => ({
             kind: 'ticker' as const,
-            symbol: a.ticker.trim().toUpperCase(),
+            symbol: normalizeTickerSymbol(a.ticker),
             weight: a.weight,
           }));
 
@@ -238,7 +239,7 @@ function migrateLegacyPortfolios(
       if (s.kind === 'ticker') {
         slices.push({
           kind: 'ticker',
-          symbol: s.symbol.trim().toUpperCase(),
+          symbol: normalizeTickerSymbol(s.symbol),
           weight: s.weight,
         });
       } else {
@@ -616,13 +617,12 @@ export function buildBenchmarksResponseFromSingleBacktest(
   ticker: string,
   resp: BacktestResponse
 ): BenchmarksResponse {
-  const cleanTicker = ticker.trim().toUpperCase();
+  const cleanTicker = normalizeTickerSymbol(ticker);
+  const coverageName = resp.ticker_coverage.find((c) => c.ticker === cleanTicker)?.name;
   const known = KNOWN_BENCHMARK_META[cleanTicker];
-  const label = known ? known.label : cleanTicker;
+  const label = known ? known.label : formatTickerDisplay(cleanTicker, coverageName);
   const description =
-    known?.description ??
-    resp.ticker_coverage.find((c) => c.ticker === cleanTicker)?.name ??
-    `${cleanTicker} (100% Buy & Hold Benchmark)`;
+    known?.description ?? coverageName ?? `${label} (100% Buy & Hold Benchmark)`;
 
   return {
     start_date: resp.start_date,
@@ -685,11 +685,11 @@ export function combineBenchmarksResponses(
   for (const resp of responses) {
     const newTickers: string[] = [];
     for (const bench of resp.benchmarks) {
-      const upper = bench.ticker.trim().toUpperCase();
-      if (seenTickers.has(upper)) continue;
-      seenTickers.add(upper);
-      newTickers.push(upper);
-      mergedBenchmarks.push({ ...bench, ticker: upper });
+      const normalized = normalizeTickerSymbol(bench.ticker);
+      if (seenTickers.has(normalized)) continue;
+      seenTickers.add(normalized);
+      newTickers.push(normalized);
+      mergedBenchmarks.push({ ...bench, ticker: normalized });
     }
     if (newTickers.length === 0) continue;
 
