@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::error::ParseError;
 use crate::models::{DailyBar, PriceSeries};
+use crate::onchain::parse_onchain_input;
 
 pub const YAHOO_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub const YAHOO_HOSTS: [&str; 2] = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
@@ -71,13 +72,21 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     s[..end].to_string()
 }
 
-/// Normalizes and validates a user-supplied ticker symbol.
+/// Normalizes and validates a user-supplied ticker symbol or on-chain asset identifier.
+///
+/// Accepts traditional Yahoo symbols (`[A-Z0-9.\-^]{1,16}`), canonical `{network}:{address}`
+/// on-chain identifiers (e.g. `base:0x...`, `solana:...`, `robinhood:0x...`), and pasted
+/// DexScreener / GeckoTerminal URLs.
 ///
 /// # Errors
-/// Returns [`ParseError::InvalidTicker`] if empty, longer than 16 characters, containing `..`,
-/// or using the reserved internal `IDX-` prefix, and [`ParseError::UnsupportedTickerChars`] if
-/// characters fall outside `[A-Z0-9.\-^]`.
+/// Returns [`ParseError::InvalidTicker`] if empty, malformed, longer than 16 characters (for
+/// traditional tickers), containing `..`, or using the reserved internal `IDX-` prefix, and
+/// [`ParseError::UnsupportedTickerChars`] if characters fall outside `[A-Z0-9.\-^]`.
 pub fn normalize_ticker(raw: &str) -> Result<String, ParseError> {
+    if let Some(onchain_res) = parse_onchain_input(raw) {
+        return onchain_res.map(|asset| asset.canonical_id());
+    }
+
     let cleaned = raw.trim().to_uppercase();
     let preview = truncate_utf8(raw.trim(), 32);
     if cleaned.is_empty()
@@ -104,7 +113,7 @@ pub fn normalize_ticker(raw: &str) -> Result<String, ParseError> {
     Ok(cleaned)
 }
 
-fn sanitize_metadata(s: &str, max_bytes: usize) -> String {
+pub(crate) fn sanitize_metadata(s: &str, max_bytes: usize) -> String {
     let cleaned: String = s.trim().chars().filter(|c| !c.is_control()).collect();
     truncate_utf8(&cleaned, max_bytes)
 }

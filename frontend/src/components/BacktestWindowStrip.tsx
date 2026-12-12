@@ -1,3 +1,4 @@
+import { formatTickerDisplay } from '../lib/tickerSymbol';
 import type { TickerCoverage } from '../types';
 
 export interface ChartStartLimiter {
@@ -129,7 +130,10 @@ export function BacktestWindowStrip({
               <>
                 synced chart start ({chartStartLimiter.startDate}) is clamped by{' '}
                 <strong className="font-mono font-medium text-amber-200">
-                  {chartStartLimiter.ticker}
+                  {formatTickerDisplay(
+                    chartStartLimiter.ticker,
+                    tickerCoverage.find((c) => c.ticker === chartStartLimiter.ticker)?.name
+                  )}
                 </strong>{' '}
                 in {chartStartLimiter.seriesLabel} (hide newer series above to expand MAX);{' '}
               </>
@@ -145,7 +149,7 @@ export function BacktestWindowStrip({
                 title={
                   c.proxy_ticker
                     ? `${c.ticker} priced via ${c.proxy_ticker} (${c.name ?? c.proxy_ticker}): ${c.first_date} to ${c.last_date} (${c.total_rows.toLocaleString()} daily bars)`
-                    : `${c.name ?? c.ticker}: ${c.first_date} to ${c.last_date} (${c.total_rows.toLocaleString()} daily bars)`
+                    : `${c.name ? `${c.name} · ${c.ticker}` : c.ticker}: ${c.first_date} to ${c.last_date} (${c.total_rows.toLocaleString()} daily bars)`
                 }
                 className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950/80 px-2 py-0.5 font-mono text-[11px] text-slate-300"
               >
@@ -154,7 +158,7 @@ export function BacktestWindowStrip({
                     c.origin === 'cache' ? 'bg-emerald-400' : 'bg-sky-400'
                   }`}
                 />
-                {c.ticker}
+                {formatTickerDisplay(c.ticker, c.name)}
                 {c.proxy_ticker && <span className="text-amber-300">→{c.proxy_ticker}</span>}
                 <span className="text-slate-500">({c.first_date.slice(0, 4)})</span>
               </span>

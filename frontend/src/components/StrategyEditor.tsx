@@ -15,6 +15,7 @@ import {
   DEFAULT_LONG_TERM_TAX_PCT,
   DEFAULT_SHORT_TERM_TAX_PCT,
 } from '../lib/taxEstimate';
+import { normalizeTickerInputOnChange, normalizeTickerSymbol } from '../lib/tickerSymbol';
 import type {
   BorrowRate,
   CashFlowDirection,
@@ -193,7 +194,7 @@ export function StrategyEditor({
     (taxDivRatePct.trim().length > 0 && !isTaxDivValid);
 
   const buildStrategy = (usePlaceholderDefaults: boolean): Strategy | null => {
-    const cleanCash = cashTicker.trim().toUpperCase();
+    const cleanCash = normalizeTickerSymbol(cashTicker);
     const field = (raw: string, parsed: number, valid: boolean, fallback: number): number | null =>
       resolveNumericField(raw, parsed, valid, fallback, usePlaceholderDefaults);
     let draft: Strategy;
@@ -785,9 +786,9 @@ export function StrategyEditor({
                 id="trend-cash-ticker"
                 type="text"
                 value={cashTicker}
-                onChange={(e) => setCashTicker(e.target.value.toUpperCase())}
+                onChange={(e) => setCashTicker(normalizeTickerInputOnChange(e.target.value))}
                 placeholder="Blank = Cash (Risk-Free Rate)"
-                className="mt-1 w-full rounded-lg border border-slate-700/80 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 uppercase placeholder:font-sans placeholder:normal-case placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-700/80 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:font-sans placeholder:normal-case placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
               />
             </div>
             {showTrendError && (

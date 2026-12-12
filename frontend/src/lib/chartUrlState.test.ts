@@ -775,4 +775,46 @@ describe('buildChartSearchParams', () => {
     );
     expect(parseChartUrlState(`?${blankFilter.toString()}`).strategyFilter).toBeNull();
   });
+
+  it('round-trips on-chain crypto tickers (Base, Robinhood, and case-sensitive Solana) in ?d= URLs', () => {
+    const onChainBt: Backtest = {
+      portfolio: {
+        name: 'On-Chain Trio',
+        slices: [
+          {
+            kind: 'ticker',
+            symbol: 'Base:0x7afE438411ee3959C7De6f7fB76bf9C769320bA3',
+            weight: 40,
+          },
+          {
+            kind: 'ticker',
+            symbol: 'sol:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+            weight: 30,
+          },
+          {
+            kind: 'ticker',
+            symbol: 'rh:0x52e65b17fb6e5ba00ed806f37afcd2daa50271ca',
+            weight: 30,
+          },
+        ],
+      },
+      overlay_strategies: [],
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const params = buildChartSearchParams(['VT'], { VT: false }, 'linear', true, undefined, [
+      onChainBt,
+    ]);
+    const parsed = parseChartUrlState(`?${params.toString()}`);
+    expect(parsed.portfolios).toHaveLength(1);
+    expect(parsed.portfolios[0].allocations).toEqual([
+      { ticker: 'base:0x7afe438411ee3959c7de6f7fb76bf9c769320ba3', weight: 40 },
+      { ticker: 'robinhood:0x52e65b17fb6e5ba00ed806f37afcd2daa50271ca', weight: 30 },
+      { ticker: 'solana:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', weight: 30 },
+    ]);
+  });
 });
