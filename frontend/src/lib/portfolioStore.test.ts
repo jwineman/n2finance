@@ -896,4 +896,106 @@ describe('portfolioStore persistence', () => {
     expect(combined.series[1].benchmarks).toEqual({ VT: 10100, SPY: 10000 });
     expect(combined.series[3].benchmarks).toEqual({ SPY: 10400 });
   });
+
+  it('forward-fills closed weekend/holiday dates for ETF series on mixed crypto+ETF charts without distorting ETF metrics', () => {
+    // 5-day/week ETF benchmark (Fri 2026-10-09 -> Mon 2026-10-12 -> Fri 2026-10-16)
+    const vtResp = buildBenchmarksResponseFromSingleBacktest(
+      'VT',
+      makeBacktestResponse({
+        start_date: '2026-10-09',
+        end_date: '2026-10-16',
+        series: [
+          { date: '2026-10-09', value: 10000, dd: 0 },
+          { date: '2026-10-12', value: 10200, dd: 0 },
+          { date: '2026-10-16', value: 9900, dd: -0.02941176 },
+        ],
+      })
+    );
+    const baseView = buildBaseViewFromBenchmarks(vtResp);
+
+    // 7-day/week crypto backtest spanning Thu 2026-10-08 through Sat 2026-10-17 (includes weekends
+    // and starts 1 day BEFORE the ETF benchmark so we verify no back-filling before inception)
+    const cryptoPortfolio = makePortfolio('Crypto', [['BTC-USD', 100]]);
+    const cryptoBt = makeBacktest({ portfolio: cryptoPortfolio, benchmark_ticker: 'VT' });
+    const cryptoKey = backtestKey(cryptoBt);
+    const cryptoSnap = snapshotFromResponse(
+      makeBacktestResponse({
+        start_date: '2026-10-08',
+        end_date: '2026-10-17',
+        series: [
+          { date: '2026-10-08', value: 10000, dd: 0 },
+          { date: '2026-10-09', value: 10100, dd: 0 },
+          { date: '2026-10-10', value: 9800, dd: -0.0297 }, // Saturday
+          { date: '2026-10-11', value: 9950, dd: -0.0149 }, // Sunday
+          { date: '2026-10-12', value: 10300, dd: 0 },
+          { date: '2026-10-16', value: 9500, dd: -0.0777 },
+          { date: '2026-10-17', value: 9200, dd: -0.1068 }, // Trailing Saturday after Friday close
+        ],
+      }),
+      cryptoPortfolio.name
+    );
+
+    // 5-day/week ETF backtest (starts Mon 2026-10-12, ends Fri 2026-10-16)
+    const etfPortfolio = makePortfolio('US Equities', [['VTI', 100]]);
+    const etfBt = makeBacktest({ portfolio: etfPortfolio, benchmark_ticker: 'VT' });
+    const etfKey = backtestKey(etfBt);
+    const etfSnap = snapshotFromResponse(
+      makeBacktestResponse({
+        start_date: '2026-10-09',
+        end_date: '2026-10-16',
+        series: [
+          { date: '2026-10-09', value: 10000, dd: 0, dca_value: 1000, net_invested: 1000 },
+          { date: '2026-10-12', value: 10400, dd: 0, dca_value: 1040, net_invested: 1000 },
+          { date: '2026-10-16', value: 10192, dd: -0.02, dca_value: 1019.2, net_invested: 1000 },
+        ],
+      }),
+      etfPortfolio.name
+    );
+
+    const view = mergeBacktestsIntoView(
+      baseView,
+      [cryptoBt, etfBt],
+      { [cryptoKey]: cryptoSnap, [etfKey]: etfSnap },
+      { alignToCommonWindow: false }
+    );
+
+    const byDate = new Map(view.series.map((pt) => [pt.date, pt]));
+
+    // Before ETF inception (Thu 2026-10-08): ETF benchmark & ETF backtest must stay undefined
+    expect(byDate.get('2026-10-08')?.benchmarks['VT']).toBeUndefined();
+    expect(byDate.get('2026-10-08')?.benchmarks[etfKey]).toBeUndefined();
+
+    // Closed weekend (Sat 2026-10-10 & Sun 2026-10-11): ETF carries forward Friday's close, dd, and DCA value
+    expect(byDate.get('2026-10-10')?.benchmarks['VT']).toBeCloseTo(10000, 6);
+    expect(byDate.get('2026-10-11')?.benchmarks['VT']).toBeCloseTo(10000, 6);
+    expect(byDate.get('2026-10-10')?.benchmark_dds['VT']).toBeCloseTo(0, 6);
+    expect(byDate.get('2026-10-10')?.benchmarks[etfKey]).toBeCloseTo(10000, 6);
+    expect(byDate.get('2026-10-11')?.benchmarks[etfKey]).toBeCloseTo(10000, 6);
+    expect(byDate.get('2026-10-10')?.benchmarks_dca?.[etfKey]).toBeCloseTo(1000, 6);
+    expect(byDate.get('2026-10-10')?.net_invested).toBeCloseTo(1000, 6);
+
+    // Trailing Saturday right after Friday close (2026-10-17, 1 day after 2026-10-16): carried forward
+    expect(byDate.get('2026-10-17')?.benchmarks['VT']).toBeCloseTo(9900, 6);
+    expect(byDate.get('2026-10-17')?.benchmark_dds['VT']).toBeCloseTo(-0.02941176, 6);
+    expect(byDate.get('2026-10-17')?.benchmarks[etfKey]).toBeCloseTo(10192, 6);
+    expect(byDate.get('2026-10-17')?.benchmark_dds[etfKey]).toBeCloseTo(-0.02, 6);
+
+    // Metrics must match computing strictly on ETF's real trading dates (no 0% weekend dilution!)
+    const etfOnlyView = mergeBacktestsIntoView(
+      baseView,
+      [etfBt],
+      { [etfKey]: etfSnap },
+      { alignToCommonWindow: false }
+    );
+    const etfEntryWithCrypto = view.entries.find((e) => e.ticker === etfKey)!;
+    const etfEntryAlone = etfOnlyView.entries.find((e) => e.ticker === etfKey)!;
+    expect(etfEntryWithCrypto.metrics.annualized_volatility).toBeCloseTo(
+      etfEntryAlone.metrics.annualized_volatility,
+      8
+    );
+    expect(etfEntryWithCrypto.metrics.sharpe_ratio).toBeCloseTo(
+      etfEntryAlone.metrics.sharpe_ratio,
+      8
+    );
+  });
 });

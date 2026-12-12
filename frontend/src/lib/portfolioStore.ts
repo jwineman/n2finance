@@ -3,6 +3,7 @@ import type {
   BacktestPoint,
   BacktestResponse,
   BenchmarksResponse,
+  ChartPoint,
   CommonBacktestView,
   DailyRealizedGains,
   DcaSummary,
@@ -784,6 +785,116 @@ export function buildBaseViewFromBenchmarks(resp: BenchmarksResponse): CommonBac
   };
 }
 
+const MAX_TRAILING_CLOSED_MARKET_DAYS = 4;
+
+function calendarDaysBetween(startDate: string, endDate: string): number {
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return Number.POSITIVE_INFINITY;
+  return Math.round((endMs - startMs) / 86_400_000);
+}
+
+/**
+ * Forward-fills closed-market gaps (weekends & market holidays) for display-only chart points so
+ * Mon–Fri ETF curves render smoothly alongside 7-day/week crypto curves without blinking out of
+ * hover tooltips. Called strictly AFTER all performance metrics are computed on real trading days.
+ */
+function carryForwardClosedDays(
+  series: readonly ChartPoint[],
+  entries: readonly SeriesEntry[]
+): ChartPoint[] {
+  if (series.length === 0 || entries.length === 0) return [...series];
+
+  const lastVal = new Map<string, number>();
+  const lastDd = new Map<string, number>();
+  const lastDca = new Map<string, number>();
+  let lastNetInvested: number | undefined;
+
+  return series.map((pt) => {
+    for (const [key, val] of Object.entries(pt.benchmarks)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        lastVal.set(key, val);
+      }
+    }
+    for (const [key, dd] of Object.entries(pt.benchmark_dds)) {
+      if (typeof dd === 'number' && Number.isFinite(dd)) {
+        lastDd.set(key, dd);
+      }
+    }
+    if (pt.benchmarks_dca) {
+      for (const [key, val] of Object.entries(pt.benchmarks_dca)) {
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          lastDca.set(key, val);
+        }
+      }
+    }
+    if (typeof pt.net_invested === 'number' && Number.isFinite(pt.net_invested)) {
+      lastNetInvested = pt.net_invested;
+    }
+
+    let nextBenchmarks: Record<string, number> | null = null;
+    let nextBenchmarkDds: Record<string, number> | null = null;
+    let nextBenchmarksDca: Record<string, number> | null = null;
+    let anyActiveDca = false;
+
+    for (const entry of entries) {
+      const withinActiveRange =
+        pt.date >= entry.start_date &&
+        (pt.date <= entry.end_date ||
+          calendarDaysBetween(entry.end_date, pt.date) <= MAX_TRAILING_CLOSED_MARKET_DAYS);
+      if (!withinActiveRange) continue;
+
+      const key = entry.ticker;
+      if (pt.benchmarks[key] === undefined) {
+        const carriedVal = lastVal.get(key);
+        if (carriedVal !== undefined) {
+          if (nextBenchmarks === null) nextBenchmarks = { ...pt.benchmarks };
+          nextBenchmarks[key] = carriedVal;
+        }
+      }
+      if (pt.benchmark_dds[key] === undefined) {
+        const carriedDd = lastDd.get(key);
+        if (carriedDd !== undefined) {
+          if (nextBenchmarkDds === null) nextBenchmarkDds = { ...pt.benchmark_dds };
+          nextBenchmarkDds[key] = carriedDd;
+        }
+      }
+      if (lastDca.has(key)) {
+        anyActiveDca = true;
+        if (pt.benchmarks_dca?.[key] === undefined) {
+          const carriedDca = lastDca.get(key);
+          if (carriedDca !== undefined) {
+            if (nextBenchmarksDca === null) {
+              nextBenchmarksDca = pt.benchmarks_dca ? { ...pt.benchmarks_dca } : {};
+            }
+            nextBenchmarksDca[key] = carriedDca;
+          }
+        }
+      }
+    }
+
+    const carriedNetInvested =
+      pt.net_invested === undefined && anyActiveDca ? lastNetInvested : undefined;
+
+    if (
+      nextBenchmarks === null &&
+      nextBenchmarkDds === null &&
+      nextBenchmarksDca === null &&
+      carriedNetInvested === undefined
+    ) {
+      return pt;
+    }
+
+    return {
+      ...pt,
+      ...(nextBenchmarks !== null ? { benchmarks: nextBenchmarks } : {}),
+      ...(nextBenchmarkDds !== null ? { benchmark_dds: nextBenchmarkDds } : {}),
+      ...(nextBenchmarksDca !== null ? { benchmarks_dca: nextBenchmarksDca } : {}),
+      ...(carriedNetInvested !== undefined ? { net_invested: carriedNetInvested } : {}),
+    };
+  });
+}
+
 function calendarYearsBetween(startDate: string, endDate: string): number {
   const startMs = Date.parse(`${startDate}T00:00:00Z`);
   const endMs = Date.parse(`${endDate}T00:00:00Z`);
@@ -1478,6 +1589,9 @@ export function mergeBacktestsIntoView(
     };
   });
 
+  const allEntries: SeriesEntry[] = [...customBacktests, ...updatedBuiltIns];
+  const displaySeries = carryForwardClosedDays(mergedSeries, allEntries);
+
   return {
     ...baseView,
     start_date: activeStart,
@@ -1486,7 +1600,7 @@ export function mergeBacktestsIntoView(
       windowChanged || baseView.years <= 0
         ? calendarYearsBetween(activeStart, activeEnd)
         : baseView.years,
-    entries: [...customBacktests, ...updatedBuiltIns],
-    series: mergedSeries,
+    entries: allEntries,
+    series: displaySeries,
   };
 }

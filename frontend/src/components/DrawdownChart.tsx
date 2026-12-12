@@ -170,6 +170,7 @@ export function DrawdownChart({
                     strokeWidth={entry.kind === 'backtest' ? 2.2 : 1.5}
                     strokeOpacity={0.9}
                     dot={false}
+                    connectNulls
                     isAnimationActive={false}
                   />
                 )
