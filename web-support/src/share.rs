@@ -509,14 +509,11 @@ fn decode_compressed_share(encoded: &str) -> Option<ChartQuery> {
 }
 
 fn is_recognized_query_key(key: &str) -> bool {
-    matches!(
-        key,
-        "d" | "data" | "series" | "scale" | "start" | "end" | "ticks"
-    )
+    matches!(key, "d" | "data" | "series" | "scale" | "start" | "end")
 }
 
 /// Retains only recognized share query parameters so social/analytics tracking parameters
-/// (e.g. `fbclid`, `utm_*`) do not fragment `/api/og-chart.png` cache keys.
+/// (e.g. `fbclid`, `utm_*`, `ticks`) do not fragment `/api/og-chart.png` cache keys.
 fn canonicalize_og_query(raw_query: &str) -> String {
     let query = raw_query.strip_prefix('?').unwrap_or(raw_query);
     if query.is_empty() || query.len() > MAX_OG_QUERY_BYTES {
@@ -540,13 +537,15 @@ fn canonicalize_og_query(raw_query: &str) -> String {
 }
 
 impl ChartQuery {
-    /// Strict variant of [`Self::parse`] for `/api/og-chart.png`: rejects oversized queries and
-    /// unrecognized query parameters so arbitrary nonces (`?cb=...`) cannot bypass public edge caching.
+    /// Strict variant of [`Self::parse`] for `/api/og-chart.png`: rejects oversized queries,
+    /// unrecognized or duplicate parameters, empty `&` segments, invalid scalar values, and
+    /// conflicting payload keys (`d` alongside `data`/`series`) so cache-busting nonces cannot
+    /// bypass public edge caching.
     ///
     /// # Errors
     ///
-    /// Returns [`BacktestError::Validation`] if the query exceeds [`MAX_OG_QUERY_BYTES`] or contains
-    /// any unrecognized query key.
+    /// Returns [`BacktestError::Validation`] if the query exceeds [`MAX_OG_QUERY_BYTES`] or fails
+    /// strict validation.
     pub fn parse_strict(raw_query: &str) -> Result<Self, BacktestError> {
         let query = raw_query.strip_prefix('?').unwrap_or(raw_query);
         if query.len() > MAX_OG_QUERY_BYTES {
@@ -554,19 +553,109 @@ impl ChartQuery {
                 "Query string exceeds {MAX_OG_QUERY_BYTES} bytes."
             )));
         }
-        for pair in query.split('&') {
-            if pair.is_empty() {
-                continue;
+        if !query.is_empty() {
+            let mut seen_keys = HashSet::new();
+            let mut has_d = false;
+            let mut has_data = false;
+            let mut has_series = false;
+
+            for pair in query.split('&') {
+                if pair.is_empty() {
+                    return Err(BacktestError::Validation(
+                        "Empty query parameter segment is not allowed.".to_string(),
+                    ));
+                }
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                let key = percent_decode(k);
+                let val = percent_decode(v);
+                if !is_recognized_query_key(&key) {
+                    return Err(BacktestError::Validation(
+                        "Unrecognized query parameter for chart preview.".to_string(),
+                    ));
+                }
+                if !seen_keys.insert(key.clone()) {
+                    return Err(BacktestError::Validation(format!(
+                        "Duplicate query parameter '{key}'."
+                    )));
+                }
+                match key.as_str() {
+                    "d" => {
+                        if val.trim().is_empty() {
+                            return Err(BacktestError::Validation(
+                                "Query parameter 'd' cannot be empty.".to_string(),
+                            ));
+                        }
+                        has_d = true;
+                    }
+                    "data" => has_data = true,
+                    "series" => has_series = true,
+                    "scale" => {
+                        let s = val.trim();
+                        if !s.eq_ignore_ascii_case("linear") && !s.eq_ignore_ascii_case("log") {
+                            return Err(BacktestError::Validation(
+                                "Query parameter 'scale' must be 'linear' or 'log'.".to_string(),
+                            ));
+                        }
+                    }
+                    "start" | "end" => {
+                        if !is_iso_date(val.trim()) {
+                            return Err(BacktestError::Validation(format!(
+                                "Query parameter '{key}' must be YYYY-MM-DD."
+                            )));
+                        }
+                    }
+                    _ => {}
+                }
             }
-            let (k, _) = pair.split_once('=').unwrap_or((pair, ""));
-            let key = percent_decode(k);
-            if !is_recognized_query_key(&key) {
+
+            if (has_d && (has_data || has_series)) || (has_data && has_series) {
                 return Err(BacktestError::Validation(
-                    "Unrecognized query parameter for chart preview.".to_string(),
+                    "Conflicting chart payload parameters.".to_string(),
                 ));
             }
         }
         Ok(Self::parse(raw_query))
+    }
+
+    /// Produces a deterministic, percent-encoded canonical query string from the validated fields
+    /// of this [`ChartQuery`] so semantically equivalent URLs share a single edge cache entry.
+    #[must_use]
+    pub fn canonical_cache_query(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct CanonicalBacktest<'a> {
+            display_name: &'a str,
+            portfolio: &'a Portfolio,
+            initial_capital: f64,
+            risk_free_rate: RiskFreeRate,
+        }
+        #[derive(serde::Serialize)]
+        struct CanonicalQuery<'a> {
+            benchmarks: &'a [String],
+            custom: Vec<CanonicalBacktest<'a>>,
+            log_scale: bool,
+            start: Option<&'a str>,
+            end: Option<&'a str>,
+        }
+
+        let canonical = CanonicalQuery {
+            benchmarks: &self.built_in_benchmarks,
+            custom: self
+                .custom_backtests
+                .iter()
+                .map(|bt| CanonicalBacktest {
+                    display_name: &bt.display_name,
+                    portfolio: &bt.portfolio,
+                    initial_capital: bt.initial_capital,
+                    risk_free_rate: bt.risk_free_rate,
+                })
+                .collect(),
+            log_scale: self.scale == ChartScale::Log,
+            start: self.start_date.as_deref(),
+            end: self.end_date.as_deref(),
+        };
+        let json = serde_json::to_vec(&canonical).unwrap_or_default();
+        let compressed = miniz_oxide::deflate::compress_to_vec(&json, 6);
+        format!("k={}", URL_SAFE_NO_PAD.encode(compressed))
     }
 
     /// Parses a URL query string (with or without leading `?`) into validated chart state.
@@ -990,9 +1079,27 @@ mod tests {
         assert_eq!(ok.built_in_benchmarks, vec!["VT"]);
         assert_eq!(ok.scale, ChartScale::Log);
 
-        let err = ChartQuery::parse_strict("?series=VT&cb=12345")
-            .expect_err("must reject unrecognized cache-busting query parameter");
-        assert!(matches!(err, BacktestError::Validation(_)));
+        // Equivalent queries in different parameter order / casing yield identical canonical keys.
+        let ok_reordered =
+            ChartQuery::parse_strict("?scale=LOG&data=vt").expect("equivalent query valid");
+        assert_eq!(
+            ok.canonical_cache_query(),
+            ok_reordered.canonical_cache_query()
+        );
+
+        for invalid in [
+            "?series=VT&cb=12345",
+            "?series=VT&ticks=nonce",
+            "?series=VT&scale=nonce",
+            "?series=VT&start=not-a-date",
+            "?series=VT&&scale=log",
+            "?series=VT&series=SPY",
+            "?d=abc&data=VT",
+        ] {
+            let err = ChartQuery::parse_strict(invalid)
+                .expect_err(&format!("must reject cache-busting query: {invalid}"));
+            assert!(matches!(err, BacktestError::Validation(_)));
+        }
     }
 
     #[test]

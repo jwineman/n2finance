@@ -213,8 +213,13 @@ async fn handle_search(
     let outcome = provider.search(&query).await;
     let body = serde_json::to_string(&outcome.response)
         .map_err(|e| ApiError::internal(format!("Failed to serialize search response: {e}")))?;
+    let cache_control = if outcome.all_queried_succeeded {
+        "public, max-age=3600"
+    } else {
+        "no-store"
+    };
 
-    Ok(json_response(StatusCode::OK, body, "public, max-age=3600"))
+    Ok(json_response(StatusCode::OK, body, cache_control))
 }
 
 async fn handle_backtest(
@@ -378,7 +383,7 @@ mod tests {
             .expect("health body");
         assert!(String::from_utf8_lossy(&health_bytes).contains("\"native-axum\""));
 
-        // 2. /api/search?q=V
+        // 2. /api/search?q=V (single-char: only Yahoo queried -> succeeds -> public cacheable)
         let search = router
             .clone()
             .oneshot(
@@ -390,10 +395,37 @@ mod tests {
             .await
             .expect("search resp");
         assert_eq!(search.status(), StatusCode::OK);
+        assert_eq!(
+            search
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=3600")
+        );
         let search_bytes = to_bytes(search.into_body(), usize::MAX)
             .await
             .expect("search body");
         assert!(String::from_utf8_lossy(&search_bytes).contains("\"VTI\""));
+
+        // 2b. /api/search?q=VTI (2+ chars: GeckoTerminal stub returns 404 -> degraded -> no-store)
+        let degraded_search = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/search?q=VTI")
+                    .body(Body::empty())
+                    .expect("degraded search req"),
+            )
+            .await
+            .expect("degraded search resp");
+        assert_eq!(degraded_search.status(), StatusCode::OK);
+        assert_eq!(
+            degraded_search
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
 
         // 3. /api/backtest rejects non-JSON Content-Type with 415
         let bad_ct = router

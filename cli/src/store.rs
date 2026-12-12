@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const NEGATIVE_CACHE_TTL_SECS: i64 = 10 * 60;
+const MAX_NEGATIVE_CACHE_ENTRIES: usize = 256;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -194,10 +195,17 @@ impl DataStore for FileDataStore {
     }
 
     async fn mark_missing(&self, symbol: &str, synced_at: i64) -> Result<(), MarketDataError> {
-        let expires_at = synced_at
-            .max(current_unix_secs())
-            .saturating_add(NEGATIVE_CACHE_TTL_SECS);
+        let now = current_unix_secs();
+        let expires_at = synced_at.max(now).saturating_add(NEGATIVE_CACHE_TTL_SECS);
         if let Ok(mut guard) = self.missing_until.lock() {
+            if !guard.contains_key(symbol) && guard.len() >= MAX_NEGATIVE_CACHE_ENTRIES {
+                guard.retain(|_, &mut exp| now < exp);
+                if guard.len() >= MAX_NEGATIVE_CACHE_ENTRIES
+                    && let Some(any_key) = guard.keys().next().cloned()
+                {
+                    guard.remove(&any_key);
+                }
+            }
             guard.insert(symbol.to_string(), expires_at);
         }
         Ok(())
@@ -284,5 +292,24 @@ mod tests {
         assert!(!dir.join(encode_symbol_filename("NOPE")).exists());
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn file_data_store_caps_in_memory_negative_cache_entries() {
+        let dir = unique_temp_dir("negcap");
+        let store = FileDataStore::new(&dir);
+        let now = current_unix_secs();
+
+        for i in 0..(MAX_NEGATIVE_CACHE_ENTRIES + 32) {
+            store
+                .mark_missing(&format!("MISS{i}"), now)
+                .await
+                .expect("mark missing");
+        }
+        let len = store.missing_until.lock().expect("lock").len();
+        assert!(
+            len <= MAX_NEGATIVE_CACHE_ENTRIES,
+            "negative cache must stay bounded at <= {MAX_NEGATIVE_CACHE_ENTRIES} (got {len})"
+        );
     }
 }

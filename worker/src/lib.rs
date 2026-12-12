@@ -16,7 +16,7 @@ use crate::error::ApiError;
 use crate::http::WorkerHttpClient;
 use crate::search::{
     MAX_SEARCH_CACHE_BYTES, MAX_SEARCH_CACHE_ENTRIES, MAX_SEARCH_CACHE_ENTRY_BYTES,
-    execute_search_with_cache,
+    SearchResponsePayload, execute_search_with_cache,
 };
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
 use backtester_core::market_data::{DataStore, MarketData, PriceApi};
@@ -24,6 +24,7 @@ use backtester_core::models::{BacktestRequest, RiskFreeRate};
 use backtester_core::portfolio::Portfolio;
 use backtester_web::og_chart;
 use backtester_web::providers::{CompositePriceApi, SearchProvider};
+use backtester_web::search::{encode_query_component, normalize_search_query};
 use backtester_web::share;
 use futures_util::{Stream, StreamExt};
 use std::rc::Rc;
@@ -278,7 +279,7 @@ fn parse_og_query(
     Ok((query, tickers))
 }
 
-async fn handle_search(req: Request) -> std::result::Result<CachedJson, ApiError> {
+fn parse_search_query(req: &Request) -> std::result::Result<(String, String), ApiError> {
     let url = req.url().map_err(|e| ApiError::BadRequest {
         client_message: "Invalid request URL.".to_string(),
         internal_detail: Some(e.to_string()),
@@ -287,10 +288,27 @@ async fn handle_search(req: Request) -> std::result::Result<CachedJson, ApiError
         .query_pairs()
         .find_map(|(k, v)| (k == "q").then(|| v.into_owned()))
         .unwrap_or_default();
+    let Some(normalized) = normalize_search_query(&raw_query) else {
+        return Err(ApiError::BadRequest {
+            client_message: "Query parameter 'q' must be 1 to 64 characters.".to_string(),
+            internal_detail: None,
+        });
+    };
+    let origin = url.origin().ascii_serialization();
+    let canonical_cache_url = format!(
+        "{origin}/api/search?q={}",
+        encode_query_component(&normalized.to_ascii_lowercase())
+    );
+    Ok((normalized, canonical_cache_url))
+}
+
+async fn handle_search(
+    normalized_query: &str,
+) -> std::result::Result<SearchResponsePayload, ApiError> {
     let now = now_unix_seconds();
     let mem_cache = SEARCH_MEMORY_CACHE.with(Rc::clone);
     let provider = SearchProvider::new(WorkerHttpClient);
-    execute_search_with_cache(&raw_query, &mem_cache.at(now), &provider).await
+    execute_search_with_cache(normalized_query, &mem_cache.at(now), &provider).await
 }
 
 async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<CachedJson, ApiError> {
@@ -303,39 +321,66 @@ async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<Cac
     execute_backtest_with_cache(&body, &mem_cache.at(now), &price_api, &store, now).await
 }
 
-async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>, ApiError> {
-    let (query, tickers) = parse_og_query(&req)?;
+fn parse_og_request(
+    req: &Request,
+) -> std::result::Result<(share::ChartQuery, Vec<String>, String), ApiError> {
+    let url = req.url().map_err(|e| ApiError::BadRequest {
+        client_message: "Invalid request URL.".to_string(),
+        internal_detail: Some(e.to_string()),
+    })?;
+    let (query, tickers) = parse_og_query(req)?;
+    let origin = url.origin().ascii_serialization();
+    let canonical_cache_url = format!(
+        "{origin}/api/og-chart.png?{}",
+        query.canonical_cache_query()
+    );
+    Ok((query, tickers, canonical_cache_url))
+}
+
+async fn handle_og_chart(
+    query: &share::ChartQuery,
+    tickers: &[String],
+    env: &Env,
+) -> std::result::Result<Vec<u8>, ApiError> {
     let now = now_unix_seconds();
     let series_cache = SERIES_MEMORY_CACHE.with(Rc::clone);
     let store = MemoryCachedDataStore::new(kv_store(env)?, &series_cache, now);
-    let market_data = MarketData::load_cached(&tickers, &store).await?;
+    let market_data = MarketData::load_cached(tickers, &store).await?;
 
-    Ok(og_chart::build_og_chart(&query, &market_data)?)
+    Ok(og_chart::build_og_chart(query, &market_data)?)
+}
+
+fn is_public_cache_control(cache_control: Option<&str>) -> bool {
+    let Some(header) = cache_control else {
+        return false;
+    };
+    let lower = header.to_ascii_lowercase();
+    lower.contains("public") && !lower.contains("no-store") && !lower.contains("private")
 }
 
 /// Serves a public cacheable GET response through Cloudflare's free PoP-shared Cache API
-/// (`Cache::default()`), failing open cleanly if the edge cache is unavailable.
-async fn serve_with_edge_cache<F, Fut>(req: &Request, compute: F) -> Result<Response>
+/// (`Cache::default()`) keyed on a validated, canonical URL. Never caches non-200 or
+/// `no-store`/`private` responses (such as degraded search responses), and fails open cleanly
+/// if the edge cache is unavailable.
+async fn serve_with_edge_cache<F, Fut>(canonical_cache_url: &str, compute: F) -> Result<Response>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Response>>,
 {
-    let cache_key = req.url().ok().map(|u| u.to_string());
     let edge_cache = Cache::default();
 
-    if let Some(ref key) = cache_key
-        && let Ok(Some(mut hit)) = edge_cache.get(key.as_str(), false).await
-    {
+    if let Ok(Some(mut hit)) = edge_cache.get(canonical_cache_url, false).await {
         let _ = hit.headers_mut().set("X-Cache", "EDGE-HIT");
         return Ok(hit);
     }
 
     let mut resp = compute().await?;
+    let cache_control = resp.headers().get("cache-control").ok().flatten();
     if resp.status_code() == 200
-        && let Some(ref key) = cache_key
+        && is_public_cache_control(cache_control.as_deref())
         && let Ok(cloned) = resp.cloned()
     {
-        let _ = edge_cache.put(key.as_str(), cloned).await;
+        let _ = edge_cache.put(canonical_cache_url, cloned).await;
     }
     Ok(resp)
 }
@@ -385,10 +430,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             json_ok(&serde_json::json!({ "status": "ok", "runtime": "cloudflare-workers" }))
         })
         .get_async("/api/search", |req, _ctx| async move {
-            let cache_req = req.clone()?;
-            serve_with_edge_cache(&cache_req, || async move {
-                match handle_search(req).await {
-                    Ok(cached) => public_cached_json_ok(cached),
+            let (normalized_query, cache_url) = match parse_search_query(&req) {
+                Ok(parsed) => parsed,
+                Err(err) => return err.into_response(),
+            };
+            serve_with_edge_cache(&cache_url, || async move {
+                match handle_search(&normalized_query).await {
+                    Ok(resp) if resp.cacheable => public_cached_json_ok(resp.cached),
+                    Ok(resp) => private_cached_json_ok(resp.cached),
                     Err(err) => err.into_response(),
                 }
             })
@@ -401,9 +450,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
         })
         .get_async("/api/og-chart.png", |req, ctx| async move {
-            let cache_req = req.clone()?;
-            serve_with_edge_cache(&cache_req, || async move {
-                match handle_og_chart(req, &ctx.env).await {
+            let (query, tickers, cache_url) = match parse_og_request(&req) {
+                Ok(parsed) => parsed,
+                Err(err) => return err.into_response(),
+            };
+            serve_with_edge_cache(&cache_url, || async move {
+                match handle_og_chart(&query, &tickers, &ctx.env).await {
                     Ok(png_bytes) => Ok(with_og_image_headers(Response::from_bytes(png_bytes)?)),
                     Err(err) => err.into_response(),
                 }
@@ -677,5 +729,14 @@ pub(crate) mod tests {
         ]);
         let err = block_on(read_bounded_stream(oversized, 10)).expect_err("must reject > 10 bytes");
         assert_eq!(err, BoundedReadError::TooLarge);
+    }
+
+    #[test]
+    fn public_cache_control_guard_rejects_no_store_and_private_responses() {
+        assert!(is_public_cache_control(Some("public, max-age=3600")));
+        assert!(!is_public_cache_control(Some("no-store")));
+        assert!(!is_public_cache_control(Some("private, max-age=60")));
+        assert!(!is_public_cache_control(Some("public, no-store")));
+        assert!(!is_public_cache_control(None));
     }
 }
