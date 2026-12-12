@@ -24,75 +24,55 @@ pub enum SpliceBoundary {
     BeforeDate(&'static str),
 }
 
-/// Built-in synthetic pre-inception portfolio recipes simulated through the core
-/// [`Portfolio`] backtest engine (reusing real leverage, financing, and drift-band rebalancing).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyntheticPortfolio {
-    /// WisdomTree Efficient Gold Plus Equity Strategy Fund (`GDE`):
-    /// `50% SPY / 50% GLD` with `Fixed Leverage 1.8x Monthly (^IRX + 0.25%)` and `Drift Band ±5%`
-    /// (= 90% S&P 500 + 90% Gold financed at `^IRX`, plus `0.80 × 25 bps = 20 bps/yr` ER drag).
-    Gde,
-}
-
-impl SyntheticPortfolio {
-    /// Underlying non-recursive base market symbols required to simulate this synthetic portfolio.
-    #[must_use]
-    pub const fn required_symbols(self) -> &'static [&'static str] {
-        match self {
-            Self::Gde => &["SPY", "GLD", RISK_FREE_RATE_TICKER],
-        }
-    }
-
-    /// Constructs the declarative [`Portfolio`] specification for this synthetic backfill.
-    #[must_use]
-    pub fn build_portfolio(self) -> Portfolio {
-        match self {
-            Self::Gde => Portfolio {
-                name: "Synthetic GDE".to_string(),
-                slices: vec![
-                    PortfolioSlice {
-                        target: AllocationTarget::Ticker {
-                            symbol: "SPY".to_string(),
-                        },
-                        weight: 50.0,
-                    },
-                    PortfolioSlice {
-                        target: AllocationTarget::Ticker {
-                            symbol: "GLD".to_string(),
-                        },
-                        weight: 50.0,
-                    },
-                ],
-                strategies: vec![
-                    Strategy::Leverage {
-                        name: "Fixed Leverage 1.8x Monthly (^IRX + 0.25%)".to_string(),
-                        mode: LeverageMode::FixedRatio {
-                            target_leverage: 1.8,
-                            check_frequency: LeverageCheckFreq::Monthly,
-                        },
-                        borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.25 },
-                    },
-                    Strategy::DriftBandRebalance {
-                        name: "Drift Band ±5%".to_string(),
-                        threshold_pct: 5.0,
-                    },
-                ],
+/// Builds the 2-slice leveraged [`Portfolio`] that replicates WisdomTree's `GDE`
+/// (`50% SPY / 50% GLD` + `Fixed Leverage 1.8x Monthly (^IRX + 0.25%)` + `Drift Band ±5%`
+/// = 90% S&P 500 + 90% Gold financed at `^IRX` + `0.80 × 25 bps = 20 bps/yr` ER drag).
+#[must_use]
+pub fn gde_backfill_portfolio() -> Portfolio {
+    Portfolio {
+        name: "Synthetic GDE".to_string(),
+        slices: vec![
+            PortfolioSlice {
+                target: AllocationTarget::Ticker {
+                    symbol: "SPY".to_string(),
+                },
+                weight: 50.0,
             },
-        }
+            PortfolioSlice {
+                target: AllocationTarget::Ticker {
+                    symbol: "GLD".to_string(),
+                },
+                weight: 50.0,
+            },
+        ],
+        strategies: vec![
+            Strategy::Leverage {
+                name: "Fixed Leverage 1.8x Monthly (^IRX + 0.25%)".to_string(),
+                mode: LeverageMode::FixedRatio {
+                    target_leverage: 1.8,
+                    check_frequency: LeverageCheckFreq::Monthly,
+                },
+                borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.25 },
+            },
+            Strategy::DriftBandRebalance {
+                name: "Drift Band ±5%".to_string(),
+                threshold_pct: 5.0,
+            },
+        ],
     }
 }
 
 /// Source of pre-inception history stitched onto the front of a live [`PriceSource`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BackfillSource {
     /// Store-only historical index CSV (`bars:IDX-*`).
     StoredIndex(&'static str),
-    /// Pure-Rust synthetic [`Portfolio`] simulated through [`run_portfolio_backtest`].
-    Synthetic(SyntheticPortfolio),
+    /// Pure-Rust [`Portfolio`] simulated through [`run_portfolio_backtest`].
+    Portfolio(Box<Portfolio>),
 }
 
 /// Pre-inception history stitched onto the front of a live [`PriceSource`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Backfill {
     pub source: BackfillSource,
     pub label: &'static str,
@@ -106,13 +86,13 @@ impl Backfill {
     pub const fn lookup_key(&self) -> &'static str {
         match self.source {
             BackfillSource::StoredIndex(sym) => sym,
-            BackfillSource::Synthetic(_) => self.label,
+            BackfillSource::Portfolio(_) => self.label,
         }
     }
 }
 
 /// Declarative specification describing how a logical ticker resolves its [`PriceSeries`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PriceSource<'a> {
     /// Use the ticker's own market feed, optionally stitched with a pre-inception [`Backfill`].
     Live {
@@ -152,10 +132,10 @@ impl<'a> PriceSource<'a> {
                 Self::live("SPMO").backfill_index("IDX-KF-USMOM", "Ken French US Momentum", 13.0)
             }
 
-            // Pre-inception synthetic portfolio stitches (simulated via the core backtest engine;
+            // Pre-inception portfolio stitches (simulated via the core backtest engine;
             // GDE's 20 bps/yr ER is already modeled via +0.25% spread on 0.80x debt, so extra drag is 0).
-            "GDE" => Self::live("GDE").backfill_synthetic(
-                SyntheticPortfolio::Gde,
+            "GDE" => Self::live("GDE").backfill_portfolio(
+                gde_backfill_portfolio(),
                 "90% SPY + 90% GLD",
                 0.0,
             ),
@@ -184,7 +164,7 @@ impl<'a> PriceSource<'a> {
 
     /// Attaches a store-only historical index CSV (`bars:IDX-*`) stitched prior to live inception.
     #[must_use]
-    pub const fn backfill_index(
+    pub fn backfill_index(
         self,
         index_symbol: &'static str,
         label: &'static str,
@@ -204,12 +184,12 @@ impl<'a> PriceSource<'a> {
         }
     }
 
-    /// Attaches a pure-Rust synthetic [`Portfolio`] backfill simulated via [`run_portfolio_backtest`]
-    /// and stitched prior to live inception.
+    /// Attaches a [`Portfolio`] backfill simulated via [`run_portfolio_backtest`] and stitched
+    /// prior to live inception.
     #[must_use]
-    pub const fn backfill_synthetic(
+    pub fn backfill_portfolio(
         self,
-        recipe: SyntheticPortfolio,
+        portfolio: Portfolio,
         label: &'static str,
         fee_drag_bps: f64,
     ) -> Self {
@@ -217,7 +197,7 @@ impl<'a> PriceSource<'a> {
             Self::Live { symbol, .. } => Self::Live {
                 symbol,
                 backfill: Some(Backfill {
-                    source: BackfillSource::Synthetic(recipe),
+                    source: BackfillSource::Portfolio(Box::new(portfolio)),
                     label,
                     fee_drag_bps,
                     boundary: SpliceBoundary::LiveInception,
@@ -229,7 +209,7 @@ impl<'a> PriceSource<'a> {
 
     /// Overrides the splice boundary of an attached [`Backfill`] to an explicit `YYYY-MM-DD` cutoff.
     #[must_use]
-    pub const fn before(self, cutoff_date: &'static str) -> Self {
+    pub fn before(self, cutoff_date: &'static str) -> Self {
         match self {
             Self::Live {
                 symbol,
@@ -257,7 +237,7 @@ impl<'a> PriceSource<'a> {
     /// Optional store-only index symbol referenced by this source's [`Backfill`].
     #[must_use]
     pub const fn stored_index_symbol(&self) -> Option<&'static str> {
-        match *self {
+        match self {
             Self::Live {
                 backfill:
                     Some(Backfill {
@@ -265,7 +245,7 @@ impl<'a> PriceSource<'a> {
                         ..
                     }),
                 ..
-            } => Some(index_symbol),
+            } => Some(*index_symbol),
             _ => None,
         }
     }
@@ -280,8 +260,8 @@ impl<'a> PriceSource<'a> {
         origin: DataOrigin,
         backfills: &HashMap<&'static str, Vec<DailyBar>>,
     ) -> (Vec<DailyBar>, TickerCoverage) {
-        let (bars, proxy_label) = match *self {
-            Self::Proxy { label, .. } => (primary.bars, Some(label.to_string())),
+        let (bars, proxy_label) = match self {
+            Self::Proxy { label, .. } => (primary.bars, Some((*label).to_string())),
             Self::Live {
                 backfill: Some(backfill),
                 ..
@@ -408,27 +388,30 @@ pub trait DataStore {
 }
 
 fn deduplicated_source_symbols(logical_tickers: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(logical_tickers.len());
     for ticker in logical_tickers {
         let source = PriceSource::resolve(ticker);
         let primary = source.primary_symbol();
-        if seen.insert(primary) {
+        if seen.insert(primary.to_string()) {
             out.push(primary.to_string());
         }
         if let PriceSource::Live {
             backfill:
                 Some(Backfill {
-                    source: BackfillSource::Synthetic(recipe),
+                    source: BackfillSource::Portfolio(portfolio),
                     ..
                 }),
             ..
         } = source
         {
-            for &sym in recipe.required_symbols() {
-                if seen.insert(sym) {
-                    out.push(sym.to_string());
+            for sym in portfolio.leaf_tickers() {
+                if seen.insert(sym.clone()) {
+                    out.push(sym);
                 }
+            }
+            if seen.insert(RISK_FREE_RATE_TICKER.to_string()) {
+                out.push(RISK_FREE_RATE_TICKER.to_string());
             }
         }
     }
@@ -540,18 +523,17 @@ async fn load_backfills_from_store<S: DataStore>(
     Ok(by_source)
 }
 
-/// Simulates a declarative [`SyntheticPortfolio`] through [`run_portfolio_backtest`] up through
-/// `max_end_date` (typically the live ETF's inception date) to produce pre-inception daily bars.
+/// Simulates a [`Portfolio`] through [`run_portfolio_backtest`] up through `max_end_date`
+/// (typically the live ETF's inception date) to produce pre-inception daily bars.
 ///
 /// Returns `None` if any required underlying ticker is absent from `series_by_source` or the
 /// simulation has insufficient overlapping history.
 #[must_use]
 pub fn synthesize_portfolio_bars(
-    recipe: SyntheticPortfolio,
+    spec: Portfolio,
     series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
     max_end_date: Option<&str>,
 ) -> Option<Vec<DailyBar>> {
-    let spec = recipe.build_portfolio();
     let leaf_tickers = spec.leaf_tickers();
 
     let mut sub_bars = HashMap::with_capacity(leaf_tickers.len());
@@ -611,27 +593,23 @@ fn populate_synthetic_backfills(
     for ticker in logical_tickers {
         let PriceSource::Live {
             symbol,
-            backfill:
-                Some(
-                    backfill @ Backfill {
-                        source: BackfillSource::Synthetic(recipe),
-                        boundary,
-                        ..
-                    },
-                ),
+            backfill: Some(backfill),
         } = PriceSource::resolve(ticker)
         else {
             continue;
         };
 
         let key = backfill.lookup_key();
+        let BackfillSource::Portfolio(portfolio) = backfill.source else {
+            continue;
+        };
         if backfills_by_source.contains_key(key) {
             continue;
         }
 
         // Only simulate through the splice date (live inception or explicit cutoff) to avoid
         // wasting CPU on post-inception days that `stitch_pre_inception_bars` discards.
-        let splice_cutoff = match boundary {
+        let splice_cutoff = match backfill.boundary {
             SpliceBoundary::BeforeDate(cutoff) => Some(cutoff),
             SpliceBoundary::LiveInception => series_by_source
                 .get(symbol)
@@ -640,7 +618,7 @@ fn populate_synthetic_backfills(
         };
 
         if let Some(synthesized) =
-            synthesize_portfolio_bars(recipe, series_by_source, splice_cutoff)
+            synthesize_portfolio_bars(*portfolio, series_by_source, splice_cutoff)
         {
             backfills_by_source.insert(key, synthesized);
         }
@@ -1439,8 +1417,8 @@ mod tests {
     fn price_source_resolves_gde_with_synthetic_90_90_spy_gld_backfill() {
         assert_eq!(
             PriceSource::resolve("GDE"),
-            PriceSource::live("GDE").backfill_synthetic(
-                SyntheticPortfolio::Gde,
+            PriceSource::live("GDE").backfill_portfolio(
+                gde_backfill_portfolio(),
                 "90% SPY + 90% GLD",
                 0.0,
             )
