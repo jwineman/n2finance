@@ -1,9 +1,10 @@
 //! Hexagonal market-data ports ([`PriceApi`], [`DataStore`]), declarative [`PriceSource`] rules,
 //! and immutable [`MarketData`] constructors for cache-miss loading and ETF/index stitching.
 
+use crate::backtest::{RiskFreeSchedule, TRADING_DAYS_PER_YEAR};
 use crate::error::MarketDataError;
 pub use crate::models::DataOrigin;
-use crate::models::{DailyBar, PriceSeries, TickerCoverage, TickerMetadata};
+use crate::models::{DailyBar, PriceSeries, RiskFreeRate, TickerCoverage, TickerMetadata};
 use crate::yahoo_parse::normalize_ticker;
 use chrono::NaiveDate;
 use futures_util::future::join_all;
@@ -19,13 +20,57 @@ pub enum SpliceBoundary {
     BeforeDate(&'static str),
 }
 
-/// Pre-inception store-only index history (`bars:IDX-*`) stitched onto the front of a live [`PriceSource`].
+/// Single return-weighted leg of a synthetic stacked/leveraged pre-inception backfill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntheticLeg {
+    pub symbol: &'static str,
+    pub weight: f64,
+}
+
+/// WisdomTree Efficient Gold Plus Equity Strategy Fund (`GDE`): 90% S&P 500 + 90% Gold futures
+/// (+ 10% T-bill collateral, implying `-80%` net risk-free financing drag).
+pub const GDE_SYNTHETIC_LEGS: &[SyntheticLeg] = &[
+    SyntheticLeg {
+        symbol: "SPY",
+        weight: 0.90,
+    },
+    SyntheticLeg {
+        symbol: "GLD",
+        weight: 0.90,
+    },
+];
+
+/// Source of pre-inception history stitched onto the front of a live [`PriceSource`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BackfillSource {
+    /// Store-only historical index CSV (`bars:IDX-*`).
+    StoredIndex(&'static str),
+    /// Pure-Rust synthetic daily-return stack of cached/live market tickers financed at `rf_symbol`:
+    /// `r_t = sum(w_i * r_{i,t}) + (1 - sum(w_i)) * (rf_{t-1} / 252)`.
+    SyntheticStack {
+        legs: &'static [SyntheticLeg],
+        rf_symbol: &'static str,
+    },
+}
+
+/// Pre-inception history stitched onto the front of a live [`PriceSource`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Backfill {
-    pub index_symbol: &'static str,
+    pub source: BackfillSource,
     pub label: &'static str,
     pub fee_drag_bps: f64,
     pub boundary: SpliceBoundary,
+}
+
+impl Backfill {
+    /// Lookup key for this backfill's bar series in the materialized backfill map.
+    #[must_use]
+    pub const fn lookup_key(&self) -> &'static str {
+        match self.source {
+            BackfillSource::StoredIndex(sym) => sym,
+            BackfillSource::SyntheticStack { .. } => self.label,
+        }
+    }
 }
 
 /// Declarative specification describing how a logical ticker resolves its [`PriceSeries`].
@@ -69,6 +114,14 @@ impl<'a> PriceSource<'a> {
                 Self::live("SPMO").backfill_index("IDX-KF-USMOM", "Ken French US Momentum", 13.0)
             }
 
+            // Pre-inception synthetic return-stack stitches (computed purely from cached/live legs)
+            "GDE" => Self::live("GDE").backfill_synthetic_stack(
+                GDE_SYNTHETIC_LEGS,
+                "^IRX",
+                "90% SPY + 90% GLD",
+                20.0,
+            ),
+
             _ => Self::live(symbol),
         }
     }
@@ -103,7 +156,31 @@ impl<'a> PriceSource<'a> {
             Self::Live { symbol, .. } => Self::Live {
                 symbol,
                 backfill: Some(Backfill {
-                    index_symbol,
+                    source: BackfillSource::StoredIndex(index_symbol),
+                    label,
+                    fee_drag_bps,
+                    boundary: SpliceBoundary::LiveInception,
+                }),
+            },
+            proxy @ Self::Proxy { .. } => proxy,
+        }
+    }
+
+    /// Attaches a pure-Rust synthetic stacked/leveraged backfill synthesized from `legs` and
+    /// `rf_symbol` and stitched prior to live inception.
+    #[must_use]
+    pub const fn backfill_synthetic_stack(
+        self,
+        legs: &'static [SyntheticLeg],
+        rf_symbol: &'static str,
+        label: &'static str,
+        fee_drag_bps: f64,
+    ) -> Self {
+        match self {
+            Self::Live { symbol, .. } => Self::Live {
+                symbol,
+                backfill: Some(Backfill {
+                    source: BackfillSource::SyntheticStack { legs, rf_symbol },
                     label,
                     fee_drag_bps,
                     boundary: SpliceBoundary::LiveInception,
@@ -145,14 +222,18 @@ impl<'a> PriceSource<'a> {
     pub const fn stored_index_symbol(&self) -> Option<&'static str> {
         match *self {
             Self::Live {
-                backfill: Some(Backfill { index_symbol, .. }),
+                backfill:
+                    Some(Backfill {
+                        source: BackfillSource::StoredIndex(index_symbol),
+                        ..
+                    }),
                 ..
             } => Some(index_symbol),
             _ => None,
         }
     }
 
-    /// Materializes this [`PriceSource`] against loaded primary and store-only backfill bars into
+    /// Materializes this [`PriceSource`] against loaded primary and backfill bars into
     /// final daily bars and [`TickerCoverage`] metadata.
     #[must_use]
     pub fn materialize(
@@ -168,7 +249,7 @@ impl<'a> PriceSource<'a> {
                 backfill: Some(backfill),
                 ..
             } => {
-                match backfills.get(backfill.index_symbol).and_then(|bf_bars| {
+                match backfills.get(backfill.lookup_key()).and_then(|bf_bars| {
                     stitch_pre_inception_bars(
                         &primary.bars,
                         bf_bars,
@@ -291,12 +372,33 @@ pub trait DataStore {
 
 fn deduplicated_source_symbols(logical_tickers: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    logical_tickers
-        .iter()
-        .map(|t| PriceSource::resolve(t).primary_symbol())
-        .filter(|&src| seen.insert(src))
-        .map(str::to_string)
-        .collect()
+    let mut out = Vec::with_capacity(logical_tickers.len());
+    for ticker in logical_tickers {
+        let source = PriceSource::resolve(ticker);
+        let primary = source.primary_symbol();
+        if seen.insert(primary) {
+            out.push(primary.to_string());
+        }
+        if let PriceSource::Live {
+            backfill:
+                Some(Backfill {
+                    source: BackfillSource::SyntheticStack { legs, rf_symbol },
+                    ..
+                }),
+            ..
+        } = source
+        {
+            for leg in legs {
+                if seen.insert(leg.symbol) {
+                    out.push(leg.symbol.to_string());
+                }
+            }
+            if seen.insert(rf_symbol) {
+                out.push(rf_symbol.to_string());
+            }
+        }
+    }
+    out
 }
 
 fn deduplicated_backfill_symbols(logical_tickers: &[String]) -> Vec<&'static str> {
@@ -404,11 +506,149 @@ async fn load_backfills_from_store<S: DataStore>(
     Ok(by_source)
 }
 
+/// Synthesizes a daily total-return price series (starting at 100.0) for a stacked/leveraged fund:
+/// `r_t = sum(w_i * r_{i,t}) + (1 - sum(w_i)) * (rf_{t-1} / 252.0)`
+/// where `rf_{t-1}` is the annualized risk-free rate from `rf_bars` prevailing at the start of each
+/// trading interval (`date_{t-1}`), forward-filled across bond holidays via [`RiskFreeSchedule`].
+///
+/// Returns `None` if any leg is empty or fewer than 2 common trading dates exist across all legs.
+#[must_use]
+pub fn synthesize_stacked_bars(
+    legs: &[SyntheticLeg],
+    bars_by_leg: &[&[DailyBar]],
+    rf_bars: Option<&[DailyBar]>,
+) -> Option<Vec<DailyBar>> {
+    if legs.is_empty() || legs.len() != bars_by_leg.len() {
+        return None;
+    }
+
+    // Index legs 1.. by date for O(N) intersection while preserving leg 0's chronological order.
+    let other_leg_maps: Vec<HashMap<&str, f64>> = bars_by_leg[1..]
+        .iter()
+        .map(|bars| {
+            bars.iter()
+                .filter(|b| is_valid_price_bar(b))
+                .map(|b| (b.date.as_str(), b.adj_close))
+                .collect()
+        })
+        .collect();
+
+    let mut common: Vec<(&str, Vec<f64>)> = Vec::new();
+    for bar0 in bars_by_leg[0] {
+        if !is_valid_price_bar(bar0) {
+            continue;
+        }
+        let date = bar0.date.as_str();
+        let mut prices = Vec::with_capacity(legs.len());
+        prices.push(bar0.adj_close);
+        let mut all_present = true;
+        for map in &other_leg_maps {
+            if let Some(&price) = map.get(date) {
+                prices.push(price);
+            } else {
+                all_present = false;
+                break;
+            }
+        }
+        if all_present {
+            common.push((date, prices));
+        }
+    }
+
+    if common.len() < 2 {
+        return None;
+    }
+
+    let cash_weight = 1.0 - legs.iter().map(|leg| leg.weight).sum::<f64>();
+    let rf_schedule = RiskFreeSchedule::from_rate(RiskFreeRate::Historical, rf_bars);
+
+    let mut out = Vec::with_capacity(common.len());
+    let mut level = 100.0_f64;
+    out.push(DailyBar {
+        date: common[0].0.to_string(),
+        close: level,
+        adj_close: level,
+    });
+
+    for idx in 1..common.len() {
+        let (prev_date, ref prev_prices) = common[idx - 1];
+        let (curr_date, ref curr_prices) = common[idx];
+        let mut daily_ret = 0.0;
+        for (leg_idx, leg) in legs.iter().enumerate() {
+            daily_ret += leg.weight * (curr_prices[leg_idx] / prev_prices[leg_idx] - 1.0);
+        }
+        let rf_daily = rf_schedule.rate_pct_for_date(prev_date) / 100.0 / TRADING_DAYS_PER_YEAR;
+        daily_ret += cash_weight * rf_daily;
+        if !daily_ret.is_finite() {
+            return None;
+        }
+        level *= (1.0 + daily_ret).max(1e-6);
+        out.push(DailyBar {
+            date: curr_date.to_string(),
+            close: level,
+            adj_close: level,
+        });
+    }
+
+    Some(out)
+}
+
+fn populate_synthetic_backfills(
+    logical_tickers: &[String],
+    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
+    backfills_by_source: &mut HashMap<&'static str, Vec<DailyBar>>,
+) {
+    for ticker in logical_tickers {
+        let PriceSource::Live {
+            backfill:
+                Some(
+                    backfill @ Backfill {
+                        source: BackfillSource::SyntheticStack { legs, rf_symbol },
+                        ..
+                    },
+                ),
+            ..
+        } = PriceSource::resolve(ticker)
+        else {
+            continue;
+        };
+
+        let key = backfill.lookup_key();
+        if backfills_by_source.contains_key(key) {
+            continue;
+        }
+
+        let Some(bars_by_leg): Option<Vec<&[DailyBar]>> = legs
+            .iter()
+            .map(|leg| {
+                series_by_source
+                    .get(leg.symbol)
+                    .map(|(series, _)| series.bars.as_slice())
+            })
+            .collect()
+        else {
+            continue;
+        };
+
+        let rf_bars = series_by_source
+            .get(rf_symbol)
+            .map(|(series, _)| series.bars.as_slice());
+
+        if let Some(synthesized) = synthesize_stacked_bars(legs, &bars_by_leg, rf_bars) {
+            backfills_by_source.insert(key, synthesized);
+        }
+    }
+}
+
 fn assemble_market_data(
     logical_tickers: &[String],
     mut series_by_source: HashMap<String, (PriceSeries, DataOrigin)>,
-    backfills_by_source: &HashMap<&'static str, Vec<DailyBar>>,
+    mut backfills_by_source: HashMap<&'static str, Vec<DailyBar>>,
 ) -> MarketData {
+    // Synthesize any stacked/leveraged backfills by immutably borrowing `series_by_source`
+    // before the consumption loop below moves owned `PriceSeries` values on their last use.
+    populate_synthetic_backfills(logical_tickers, &series_by_source, &mut backfills_by_source);
+
     // Count how many logical tickers share each primary feed so we move the `Vec<DailyBar>`
     // on the last use instead of cloning tens of thousands of bars per request.
     let mut remaining_uses: HashMap<&str, usize> = HashMap::with_capacity(series_by_source.len());
@@ -437,7 +677,7 @@ fn assemble_market_data(
         };
 
         if let Some((series, origin)) = entry_opt {
-            let (bars, coverage) = source.materialize(ticker, series, origin, backfills_by_source);
+            let (bars, coverage) = source.materialize(ticker, series, origin, &backfills_by_source);
             coverage_by_ticker.insert(ticker.clone(), coverage);
             bars_by_ticker.insert(ticker.clone(), bars);
         }
@@ -561,7 +801,7 @@ impl MarketData {
         Ok(assemble_market_data(
             logical_tickers,
             series_by_source,
-            &backfills_by_source,
+            backfills_by_source,
         ))
     }
 
@@ -600,7 +840,7 @@ impl MarketData {
         Ok(assemble_market_data(
             logical_tickers,
             series_by_source,
-            &backfills_by_source,
+            backfills_by_source,
         ))
     }
 }
@@ -1186,5 +1426,155 @@ mod tests {
 
         let md = block_on(MarketData::load_cached(&["NOPE".to_string()], &store)).unwrap();
         assert!(md.bars("NOPE").is_none());
+    }
+
+    #[test]
+    fn price_source_resolves_gde_with_synthetic_90_90_spy_gld_backfill() {
+        assert_eq!(
+            PriceSource::resolve("GDE"),
+            PriceSource::live("GDE").backfill_synthetic_stack(
+                GDE_SYNTHETIC_LEGS,
+                "^IRX",
+                "90% SPY + 90% GLD",
+                20.0,
+            )
+        );
+    }
+
+    #[test]
+    fn synthesizes_and_stitches_gde_pre_inception_bars_from_spy_gld_and_irx() {
+        let live_gde = vec![
+            DailyBar {
+                date: "2022-03-17".into(),
+                close: 25.0,
+                adj_close: 20.0, // ratio = 0.80
+            },
+            DailyBar {
+                date: "2022-03-18".into(),
+                close: 26.0,
+                adj_close: 21.84, // ratio steps to 0.84 (live ETF distribution preserved)
+            },
+        ];
+        // Pre-inception: 2021-03-17 -> 2022-03-17 (1 year = 365 days)
+        // SPY +10%, GLD +20%, ^IRX = 5.0% -> r_syn = 0.9*0.10 + 0.9*0.20 - 0.8*(0.05/252)
+        let spy_bars = make_bars(&[
+            ("2021-03-17", 100.0),
+            ("2022-03-17", 110.0),
+            ("2022-03-18", 112.0),
+        ]);
+        let gld_bars = make_bars(&[
+            ("2021-03-17", 100.0),
+            ("2022-03-17", 120.0),
+            ("2022-03-18", 121.0),
+        ]);
+        let irx_bars = make_bars(&[
+            ("2021-03-17", 5.0),
+            ("2022-03-17", 5.0),
+            ("2022-03-18", 5.0),
+        ]);
+
+        let store = InMemoryDataStore::with_entry("GDE", live_gde, 1_700_000_000);
+        store.insert("SPY", spy_bars, 1_700_000_000);
+        store.insert("GLD", gld_bars, 1_700_000_000);
+        store.insert("^IRX", irx_bars, 1_700_000_000);
+
+        let api = FakePriceApi::with_series(&[]);
+        let loaded = block_on(MarketData::load(
+            &["GDE".to_string()],
+            &api,
+            &store,
+            1_700_000_000,
+        ))
+        .expect("synthesized GDE load");
+
+        assert!(api.calls().is_empty());
+        let bars = &loaded.bars_by_ticker["GDE"];
+        assert_eq!(bars.len(), 3);
+        assert_eq!(bars[0].date, "2021-03-17");
+        assert_eq!(bars[1].date, "2022-03-17");
+        assert_eq!(bars[2].date, "2022-03-18");
+
+        // Live GDE bars are completely untouched.
+        assert!((bars[1].adj_close - 20.0).abs() < 1e-12);
+        assert!((bars[2].adj_close - 21.84).abs() < 1e-12);
+
+        // Pre-inception return matches 0.9*SPY + 0.9*GLD - 0.8*rf minus 20 bps/yr fee drag.
+        let expected_gross = 1.0 + 0.9 * 0.10 + 0.9 * 0.20 - 0.8 * (0.05 / 252.0);
+        let dt_years = 365.0 / 365.25;
+        let expected_net = expected_gross * (1.0 - 0.0020_f64).powf(dt_years);
+        let actual_net = bars[1].adj_close / bars[0].adj_close;
+        assert!(
+            (actual_net - expected_net).abs() < 1e-6,
+            "expected net factor {expected_net:.6}, got {actual_net:.6}"
+        );
+
+        // Dividend ratio continuity across splice prevents false dividend on inception date.
+        assert!((bars[0].adj_close / bars[0].close - 0.80).abs() < 1e-9);
+        assert_eq!(
+            loaded.coverage_by_ticker["GDE"].proxy_ticker.as_deref(),
+            Some("90% SPY + 90% GLD pre-2022-03-17")
+        );
+    }
+
+    #[test]
+    fn load_cached_degrades_gracefully_to_live_gde_when_synthetic_leg_missing() {
+        let store = InMemoryDataStore::with_entry(
+            "GDE",
+            make_bars(&[("2022-03-17", 25.0), ("2022-03-18", 25.5)]),
+            1_700_000_000,
+        );
+
+        let loaded = block_on(MarketData::load_cached(&["GDE".to_string()], &store))
+            .expect("graceful fallback");
+
+        assert_eq!(loaded.bars_by_ticker["GDE"].len(), 2);
+        assert_eq!(loaded.coverage_by_ticker["GDE"].proxy_ticker, None);
+    }
+
+    #[test]
+    fn deduplicates_fetches_when_portfolio_holds_gde_alongside_spy_and_irx() {
+        let api = FakePriceApi::with_series(&[
+            ("GDE", &[("2022-03-17", 25.0), ("2022-03-18", 26.0)]),
+            (
+                "SPY",
+                &[
+                    ("2021-03-17", 100.0),
+                    ("2022-03-17", 110.0),
+                    ("2022-03-18", 111.0),
+                ],
+            ),
+            (
+                "GLD",
+                &[
+                    ("2021-03-17", 100.0),
+                    ("2022-03-17", 105.0),
+                    ("2022-03-18", 106.0),
+                ],
+            ),
+            (
+                "^IRX",
+                &[
+                    ("2021-03-17", 1.0),
+                    ("2022-03-17", 1.0),
+                    ("2022-03-18", 1.0),
+                ],
+            ),
+        ]);
+        let store = InMemoryDataStore::empty();
+
+        let loaded = block_on(MarketData::load(
+            &["GDE".to_string(), "SPY".to_string(), "^IRX".to_string()],
+            &api,
+            &store,
+            1_700_000_000,
+        ))
+        .expect("deduplicated load");
+
+        let mut calls = api.calls();
+        calls.sort();
+        assert_eq!(calls, vec!["GDE", "GLD", "SPY", "^IRX"]);
+        assert_eq!(loaded.bars_by_ticker["GDE"].len(), 3);
+        assert_eq!(loaded.bars_by_ticker["SPY"].len(), 3);
+        assert_eq!(loaded.bars_by_ticker["^IRX"].len(), 3);
     }
 }
