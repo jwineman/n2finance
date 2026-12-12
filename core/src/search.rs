@@ -115,6 +115,28 @@ struct YahooSearchQuote {
     exchange: Option<String>,
 }
 
+/// Strips Yahoo Finance's `-USD` currency pair suffix and 4+ digit CoinMarketCap numeric IDs
+/// from crypto symbols for clean UI display (`BTC-USD` -> `BTC`, `HYPE32196-USD` -> `HYPE`,
+/// `DRV35014-USD` -> `DRV`), while preserving real numeric tickers like `1INCH-USD` -> `1INCH`
+/// and `C98-USD` -> `C98`.
+#[must_use]
+pub fn clean_crypto_display(symbol: &str) -> String {
+    let Some(base) = symbol
+        .strip_suffix("-USD")
+        .or_else(|| symbol.strip_suffix("-usd"))
+    else {
+        return symbol.to_string();
+    };
+    let digit_count = base.bytes().rev().take_while(u8::is_ascii_digit).count();
+    if digit_count >= 4 {
+        let prefix = &base[..base.len() - digit_count];
+        if prefix.bytes().any(|b| b.is_ascii_alphabetic()) {
+            return prefix.to_ascii_uppercase();
+        }
+    }
+    base.to_ascii_uppercase()
+}
+
 /// Parses Yahoo Finance `/v1/finance/search` JSON into validated [`TickerSearchResult`] entries.
 #[must_use]
 pub fn parse_yahoo_search_json(body: &str) -> Vec<TickerSearchResult> {
@@ -165,8 +187,12 @@ pub fn parse_yahoo_search_json(body: &str) -> Vec<TickerSearchResult> {
                 _ => "Market".to_string(),
             });
 
+        let display = match asset_kind {
+            SearchAssetKind::Crypto => clean_crypto_display(&symbol),
+            _ => symbol.clone(),
+        };
         results.push(TickerSearchResult {
-            display: symbol.clone(),
+            display,
             symbol,
             name,
             asset_kind,
@@ -546,20 +572,22 @@ pub fn merge_search_results(
     for (idx, item) in yahoo.into_iter().enumerate() {
         let is_primary = is_primary_yahoo_listing(&item);
         let (tier, subtier) = if !is_primary {
-            let sub = if is_exact_yahoo_match(&item.display, &query_upper) {
+            let sub = if is_exact_yahoo_match(&item.symbol, &query_upper) {
                 0
             } else {
                 1
             };
             (MergeTier::SecondaryMarket, sub)
-        } else if is_exact_yahoo_match(&item.display, &query_upper) {
-            let sub = if is_direct_exact_yahoo_match(&item.display, &query_upper) {
+        } else if is_exact_yahoo_match(&item.symbol, &query_upper) {
+            let sub = if is_direct_exact_yahoo_match(&item.symbol, &query_upper) {
                 0
             } else {
                 1
             };
             (MergeTier::PrimaryExact, sub)
-        } else if item.display.to_ascii_uppercase().starts_with(&query_upper) {
+        } else if item.display.to_ascii_uppercase().starts_with(&query_upper)
+            || item.symbol.to_ascii_uppercase().starts_with(&query_upper)
+        {
             let tier = match item.asset_kind {
                 SearchAssetKind::Etf | SearchAssetKind::Equity | SearchAssetKind::Crypto => {
                     MergeTier::PrimaryPrefixCore
@@ -569,7 +597,9 @@ pub fn merge_search_results(
                 }
             };
             (tier, 0)
-        } else if item.display.to_ascii_uppercase().contains(&query_upper) {
+        } else if item.display.to_ascii_uppercase().contains(&query_upper)
+            || item.symbol.to_ascii_uppercase().contains(&query_upper)
+        {
             (MergeTier::PrimaryTickerSubstring, 0)
         } else {
             (MergeTier::PrimaryNameMatch, 0)
@@ -654,9 +684,19 @@ mod tests {
         let parsed = parse_yahoo_search_json(body);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].symbol, "HYPE32196-USD");
+        assert_eq!(parsed[0].display, "HYPE");
         assert_eq!(parsed[0].asset_kind, SearchAssetKind::Crypto);
         assert_eq!(parsed[1].symbol, "BHYP");
+        assert_eq!(parsed[1].display, "BHYP");
         assert_eq!(parsed[1].asset_kind, SearchAssetKind::Etf);
+
+        assert_eq!(clean_crypto_display("BTC-USD"), "BTC");
+        assert_eq!(clean_crypto_display("ETH-USD"), "ETH");
+        assert_eq!(clean_crypto_display("SOL-USD"), "SOL");
+        assert_eq!(clean_crypto_display("HYPE32196-USD"), "HYPE");
+        assert_eq!(clean_crypto_display("DRV35014-USD"), "DRV");
+        assert_eq!(clean_crypto_display("1INCH-USD"), "1INCH");
+        assert_eq!(clean_crypto_display("C98-USD"), "C98");
     }
 
     #[test]

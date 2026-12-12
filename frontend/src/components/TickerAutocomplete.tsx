@@ -1,6 +1,11 @@
 import { type KeyboardEvent, useEffect, useId, useState } from 'react';
 import { searchTickers } from '../lib/tickerSearchApi';
-import { normalizeTickerInputOnChange, parseOnChainTickerInput } from '../lib/tickerSymbol';
+import {
+  formatTickerDisplay,
+  normalizeTickerInputOnChange,
+  parseOnChainTickerInput,
+  rememberTickerDisplayLabel,
+} from '../lib/tickerSymbol';
 import type { SearchAssetKind, TickerSearchResult } from '../types';
 
 const MAX_SEARCH_QUERY_LEN = 64;
@@ -70,11 +75,13 @@ export function TickerAutocomplete({
 }: TickerAutocompleteProps) {
   const listboxId = useId();
   const [isOpen, setIsOpen] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<TickerSearchResult[]>([]);
   const [searchedQuery, setSearchedQuery] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
 
+  const displayedValue = isEditing ? value : formatTickerDisplay(value);
   const trimmedQuery = value.trim();
   const canSearch = !disabled && isOpen && shouldSearchTickerQuery(trimmedQuery);
 
@@ -122,8 +129,15 @@ export function TickerAutocomplete({
     setHighlightedIndex(-1);
   };
 
-  const selectItem = (item: TickerSearchResult) => {
+  const handleBlur = () => {
     closeDropdown();
+    setIsEditing(false);
+  };
+
+  const selectItem = (item: TickerSearchResult) => {
+    rememberTickerDisplayLabel(item.symbol, item.display);
+    closeDropdown();
+    setIsEditing(false);
     setResults([]);
     setSearchedQuery(null);
     onChange(item.symbol);
@@ -132,6 +146,7 @@ export function TickerAutocomplete({
   const handleInputChange = (raw: string) => {
     const normalized = transformInput(raw);
     const searchable = shouldSearchTickerQuery(normalized);
+    setIsEditing(true);
     setIsOpen(searchable);
     setHighlightedIndex(-1);
     if (!searchable) {
@@ -189,11 +204,12 @@ export function TickerAutocomplete({
         spellCheck={false}
         required={required}
         disabled={disabled}
-        value={value}
+        value={displayedValue}
+        title={displayedValue !== value && value ? value : undefined}
         placeholder={placeholder}
         onChange={(e) => handleInputChange(e.target.value)}
         onKeyDown={handleKeyDown}
-        onBlur={closeDropdown}
+        onBlur={handleBlur}
         className={className}
       />
 

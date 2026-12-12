@@ -118,7 +118,7 @@ where
         });
     };
 
-    let cache_key = format!("search:v2:{}", query.to_ascii_lowercase());
+    let cache_key = format!("search:v3:{}", query.to_ascii_lowercase());
     if let Ok(Some(body)) = cache.get_json(&cache_key).await
         && !body.is_empty()
     {

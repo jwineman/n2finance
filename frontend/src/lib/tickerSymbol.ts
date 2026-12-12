@@ -157,16 +157,53 @@ export function normalizeTickerInputOnChange(raw: string): string {
   return raw.toUpperCase();
 }
 
+const MAX_REMEMBERED_DISPLAY_LABELS = 128;
+const rememberedDisplayLabels = new Map<string, string>();
+
 /**
- * Formats a ticker for compact UI badges/pills.
+ * Remembers a clean human-readable display ticker (e.g. `"DRV"`) for a canonical symbol
+ * (e.g. `"base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083"`) after autocomplete selection so
+ * inputs, portfolio cards, and allocation previews show `"DRV"` instead of a raw contract address.
+ */
+export function rememberTickerDisplayLabel(symbol: string, display: string): void {
+  const canonical = normalizeTickerSymbol(symbol);
+  const cleanDisplay = display.trim();
+  if (!canonical || !cleanDisplay) return;
+  if (rememberedDisplayLabels.has(canonical)) {
+    rememberedDisplayLabels.delete(canonical);
+  } else if (rememberedDisplayLabels.size >= MAX_REMEMBERED_DISPLAY_LABELS) {
+    const oldest = rememberedDisplayLabels.keys().next().value;
+    if (oldest !== undefined) rememberedDisplayLabels.delete(oldest);
+  }
+  rememberedDisplayLabels.set(canonical, cleanDisplay);
+}
+
+export function clearRememberedTickerDisplayLabels(): void {
+  rememberedDisplayLabels.clear();
+}
+
+/**
+ * Strips Yahoo Finance's `-USD` currency pair suffix and 4+ digit CoinMarketCap numeric IDs
+ * (`BTC-USD` -> `BTC`, `HYPE32196-USD` -> `HYPE`, `DRV35014-USD` -> `DRV`), while preserving
+ * short numeric tickers like `1INCH-USD` -> `1INCH` and `C98-USD` -> `C98`.
+ */
+function stripYahooCryptoSuffix(ticker: string): string {
+  const match = /^([A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*?)(?:\d{4,})?-USD$/i.exec(ticker.trim());
+  if (!match) return ticker;
+  return match[1].toUpperCase();
+}
+
+/**
+ * Formats a ticker for compact UI badges, pills, and autocomplete inputs.
  *
- * Standard tickers render as-is (`SPY`, `BTC-USD`). On-chain assets render using their short
- * token symbol from `coverageName` (e.g. `"BLOCKTRONICS"` from `"BLOCKTRONICS (Base)"`), falling
- * back to a shortened `chain:0x1234…abcd` form before metadata loads.
+ * - Traditional tickers render as-is (`SPY`, `BRK.B`).
+ * - Yahoo crypto tickers strip `-USD` and 4+ digit CMC IDs (`BTC-USD` -> `BTC`, `HYPE32196-USD` -> `HYPE`).
+ * - On-chain assets render using `coverageName`, a remembered autocomplete label (`DRV`), or a
+ *   shortened `chain:0x1234…abcd` fallback before metadata loads.
  */
 export function formatTickerDisplay(ticker: string, coverageName?: string | null): string {
   const parsed = parseOnChainTickerInput(ticker);
-  if (!parsed) return ticker;
+  if (!parsed) return stripYahooCryptoSuffix(ticker);
 
   if (coverageName) {
     const trimmed = coverageName.trim();
@@ -176,6 +213,9 @@ export function formatTickerDisplay(ticker: string, coverageName?: string | null
       return shortName;
     }
   }
+
+  const remembered = rememberedDisplayLabels.get(parsed.canonical);
+  if (remembered) return remembered;
 
   const { network, address } = parsed;
   if (address.length > 12) {
