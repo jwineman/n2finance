@@ -9,7 +9,11 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isValidTickerSymbol } from '../lib/chartUrlState';
-import { normalizeTickerInputOnChange, normalizeTickerSymbol } from '../lib/tickerSymbol';
+import {
+  formatTickerDisplay,
+  normalizeTickerInputOnChange,
+  normalizeTickerSymbol,
+} from '../lib/tickerSymbol';
 import type { Portfolio } from '../lib/portfolioStore';
 import {
   collectNestedBuiltInStrategies,
@@ -279,7 +283,7 @@ export function PortfolioBuilder({
                           </div>
                           <div className="mt-1 truncate font-mono text-[10px] text-slate-400">
                             {computePortfolioLeafAllocations(portfolio)
-                              .map((a) => `${formatWeightPct(a.weight)} ${a.ticker}`)
+                              .map((a) => `${formatWeightPct(a.weight)} ${formatTickerDisplay(a.ticker)}`)
                               .join(' · ')}
                           </div>
                         </button>

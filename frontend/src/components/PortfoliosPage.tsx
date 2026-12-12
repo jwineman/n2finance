@@ -346,7 +346,7 @@ export function PortfoliosPage({
     }
     const allocations = computeEffectiveLeafAllocations(slices);
     const autoLabel = allocations
-      .map((a) => `${Number(a.weight.toFixed(1))}% ${a.ticker}`)
+      .map((a) => `${Number(a.weight.toFixed(1))}% ${formatTickerDisplay(a.ticker)}`)
       .join(' / ');
     const resolvedName = portfolioName.trim() || autoLabel || 'Custom Portfolio';
 
@@ -426,7 +426,7 @@ export function PortfoliosPage({
                       </div>
                       <div className="mt-0.5 break-words font-mono text-[11px] leading-relaxed text-slate-400">
                         {computePortfolioLeafAllocations(portfolio)
-                          .map((a) => `${formatWeightPct(a.weight)} ${a.ticker}`)
+                          .map((a) => `${formatWeightPct(a.weight)} ${formatTickerDisplay(a.ticker)}`)
                           .join(' · ')}
                       </div>
                       {(nativeList.length > 0 || nestedStrategies.length > 0) && (
@@ -775,7 +775,7 @@ export function PortfoliosPage({
               <span className="font-semibold text-sky-300">Effective mix: </span>
               <span className="font-mono">
                 {effectiveLeafPreview
-                  .map((a) => `${formatWeightPct(a.weight)} ${a.ticker}`)
+                  .map((a) => `${formatWeightPct(a.weight)} ${formatTickerDisplay(a.ticker)}`)
                   .join(' · ')}
               </span>
             </div>
@@ -812,7 +812,7 @@ export function PortfoliosPage({
                   row.kind === 'portfolio'
                     ? (row.portfolioKey ? portfoliosByKey.get(row.portfolioKey)?.name : undefined) ??
                       'Sub-Portfolio'
-                    : row.ticker || 'Ticker';
+                    : formatTickerDisplay(row.ticker) || 'Ticker';
                 return (
                   <div
                     key={row.id}

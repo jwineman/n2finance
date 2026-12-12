@@ -1,13 +1,14 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearRememberedTickerDisplayLabels } from '../lib/tickerSymbol';
 import type { TickerSearchResult } from '../types';
 import { TickerAutocomplete } from './TickerAutocomplete';
 
 const MIXED_RESULTS: TickerSearchResult[] = [
   {
     symbol: 'HYPE32196-USD',
-    display: 'HYPE32196-USD',
+    display: 'HYPE',
     name: 'Hyperliquid USD',
     asset_kind: 'crypto',
     exchange: 'CCC',
@@ -26,17 +27,22 @@ function ControlledHarness({
   initial = '',
   searchFn,
   onKeyDown,
+  onCanonicalChange,
 }: {
   initial?: string;
   searchFn: (query: string, signal?: AbortSignal) => Promise<TickerSearchResult[]>;
   onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  onCanonicalChange?: (next: string) => void;
 }) {
   const [value, setValue] = useState(initial);
   return (
     <TickerAutocomplete
       aria-label="Ticker Input"
       value={value}
-      onChange={setValue}
+      onChange={(next) => {
+        setValue(next);
+        onCanonicalChange?.(next);
+      }}
       onKeyDown={onKeyDown}
       searchFn={searchFn}
       debounceMs={250}
@@ -51,11 +57,13 @@ describe('TickerAutocomplete', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    clearRememberedTickerDisplayLabels();
   });
 
-  it('debounces search, renders Yahoo and On-Chain badges with liquidity, and writes canonical symbol on click', async () => {
+  it('debounces search, renders Yahoo and On-Chain badges with liquidity, writes canonical symbol, and displays clean ticker', async () => {
     const searchFn = vi.fn().mockResolvedValue(MIXED_RESULTS);
-    render(<ControlledHarness searchFn={searchFn} />);
+    const onCanonicalChange = vi.fn();
+    render(<ControlledHarness searchFn={searchFn} onCanonicalChange={onCanonicalChange} />);
 
     const input = screen.getByRole('combobox', { name: 'Ticker Input' }) as HTMLInputElement;
     fireEvent.focus(input);
@@ -79,14 +87,25 @@ describe('TickerAutocomplete', () => {
     const onChainOption = screen.getByRole('option', { name: /DRV/i });
     fireEvent.mouseDown(onChainOption);
 
-    expect(input.value).toBe('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083');
+    // Stores canonical chain:address in state while displaying clean 'DRV' in the input
+    expect(onCanonicalChange).toHaveBeenLastCalledWith(
+      'base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083'
+    );
+    expect(input.value).toBe('DRV');
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it('supports ArrowDown + Enter to pick an option and forwards Enter when no option is highlighted', async () => {
+  it('supports ArrowDown + Enter to pick an option, displays clean crypto ticker, and forwards Enter when no option is highlighted', async () => {
     const searchFn = vi.fn().mockResolvedValue(MIXED_RESULTS);
     const parentKeyDown = vi.fn();
-    render(<ControlledHarness searchFn={searchFn} onKeyDown={parentKeyDown} />);
+    const onCanonicalChange = vi.fn();
+    render(
+      <ControlledHarness
+        searchFn={searchFn}
+        onKeyDown={parentKeyDown}
+        onCanonicalChange={onCanonicalChange}
+      />
+    );
 
     const input = screen.getByRole('combobox', { name: 'Ticker Input' }) as HTMLInputElement;
     fireEvent.focus(input);
@@ -109,7 +128,9 @@ describe('TickerAutocomplete', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
 
-    expect(input.value).toBe('HYPE32196-USD');
+    // Emits canonical Yahoo symbol while displaying clean 'HYPE' (no 32196, no -USD)
+    expect(onCanonicalChange).toHaveBeenLastCalledWith('HYPE32196-USD');
+    expect(input.value).toBe('HYPE');
     expect(parentKeyDown).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('listbox')).toBeNull();
   });

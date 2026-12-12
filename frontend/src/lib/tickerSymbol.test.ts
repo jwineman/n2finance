@@ -1,13 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
+  clearRememberedTickerDisplayLabels,
   formatTickerDisplay,
   isValidTickerSymbol,
   normalizeTickerInputOnChange,
   normalizeTickerSymbol,
   parseOnChainTickerInput,
+  rememberTickerDisplayLabel,
 } from './tickerSymbol';
 
 describe('tickerSymbol', () => {
+  afterEach(() => {
+    clearRememberedTickerDisplayLabels();
+  });
   it('validates and normalizes traditional tickers and on-chain chain:address inputs', () => {
     expect(isValidTickerSymbol('SPY')).toBe(true);
     expect(isValidTickerSymbol('btc-usd')).toBe(true);
@@ -78,5 +83,19 @@ describe('tickerSymbol', () => {
     expect(formatTickerDisplay('base:0x7afe438411ee3959c7de6f7fb76bf9c769320ba3')).toBe(
       'base:0x7afe…0ba3'
     );
+  });
+
+  it('strips -USD currency pairs and Yahoo CMC numeric IDs and uses remembered on-chain labels', () => {
+    expect(formatTickerDisplay('BTC-USD')).toBe('BTC');
+    expect(formatTickerDisplay('ETH-USD')).toBe('ETH');
+    expect(formatTickerDisplay('SOL-USD')).toBe('SOL');
+    expect(formatTickerDisplay('HYPE32196-USD')).toBe('HYPE');
+    expect(formatTickerDisplay('DRV35014-USD')).toBe('DRV');
+    expect(formatTickerDisplay('1INCH-USD')).toBe('1INCH');
+    expect(formatTickerDisplay('C98-USD')).toBe('C98');
+    expect(formatTickerDisplay('BRK.B')).toBe('BRK.B');
+
+    rememberTickerDisplayLabel('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083', 'DRV');
+    expect(formatTickerDisplay('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083')).toBe('DRV');
   });
 });
