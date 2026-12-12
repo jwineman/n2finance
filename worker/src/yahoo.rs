@@ -4,11 +4,13 @@ use backtester_core::error::MarketDataError;
 use backtester_core::market_data::PriceApi;
 use backtester_core::models::PriceSeries;
 use backtester_core::yahoo_parse::{
-    YAHOO_HOSTS, YAHOO_USER_AGENT, build_full_history_query, parse_yahoo_chart_json,
+    YAHOO_HOSTS, YAHOO_USER_AGENT, build_full_history_query, build_range_history_query,
+    parse_yahoo_chart_json,
 };
 use worker::{Fetch, Headers, Method, Request, RequestInit, RequestRedirect, console_log};
 
 const MAX_YAHOO_BODY_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
+const MAX_YAHOO_ERROR_BODY_BYTES: usize = 4 * 1024; // 4 KiB snippet on non-2xx responses
 
 struct YahooRequestSpec {
     url: String,
@@ -82,25 +84,25 @@ fn classify_yahoo_status(host: &str, symbol: &str, status: u16, body: &str) -> S
 /// Upstream [`PriceApi`] client fetching daily chart history from Yahoo Finance via Workers `Fetch`.
 pub struct YahooFinanceApi;
 
-impl PriceApi for YahooFinanceApi {
-    async fn fetch_full_history(
+impl YahooFinanceApi {
+    async fn fetch_with_query(
         &self,
         symbol: &str,
-        now_unix_secs: i64,
+        query: &str,
+        event: &str,
     ) -> Result<PriceSeries, MarketDataError> {
         console_log!(
             "{}",
             serde_json::json!({
-                "event": "yahoo_cache_miss_fetch",
+                "event": event,
                 "symbol": symbol
             })
         );
 
-        let query = build_full_history_query(now_unix_secs);
         let mut last_err = String::new();
 
         for host in YAHOO_HOSTS {
-            let req = build_yahoo_request_spec(host, symbol, &query).into_worker_request(symbol)?;
+            let req = build_yahoo_request_spec(host, symbol, query).into_worker_request(symbol)?;
 
             let mut resp = match Fetch::Request(req).send().await {
                 Ok(r) => r,
@@ -111,7 +113,26 @@ impl PriceApi for YahooFinanceApi {
             };
 
             let status = resp.status_code();
-            if crate::content_length_exceeds(resp.headers(), MAX_YAHOO_BODY_BYTES) {
+            // Check status BEFORE buffering up to 10 MiB so 404/429/3xx never waste isolate RAM.
+            if status == 404 || status == 429 {
+                match classify_yahoo_status(host, symbol, status, "") {
+                    StatusAction::Abort(err) => return Err(err),
+                    StatusAction::RetryHost(err) => {
+                        last_err = err;
+                        continue;
+                    }
+                    StatusAction::Ok => {}
+                }
+            }
+
+            let is_ok = (200..300).contains(&status);
+            let max_bytes = if is_ok {
+                MAX_YAHOO_BODY_BYTES
+            } else {
+                MAX_YAHOO_ERROR_BODY_BYTES
+            };
+
+            if is_ok && crate::content_length_exceeds(resp.headers(), max_bytes) {
                 last_err = "Yahoo Finance response exceeded size limit".to_string();
                 continue;
             }
@@ -122,8 +143,9 @@ impl PriceApi for YahooFinanceApi {
                     continue;
                 }
             };
-            let bytes = match crate::read_bounded_stream(stream, MAX_YAHOO_BODY_BYTES).await {
+            let bytes = match crate::read_bounded_stream(stream, max_bytes).await {
                 Ok(bytes) => bytes,
+                Err(crate::BoundedReadError::TooLarge) if !is_ok => Vec::new(),
                 Err(crate::BoundedReadError::TooLarge) => {
                     last_err = "Yahoo Finance response exceeded size limit".to_string();
                     continue;
@@ -133,12 +155,16 @@ impl PriceApi for YahooFinanceApi {
                     continue;
                 }
             };
-            let body = match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(e) => {
-                    last_err = format!("Yahoo response from {host} was not valid UTF-8: {e}");
-                    continue;
+            let body = if is_ok {
+                match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        last_err = format!("Yahoo response from {host} was not valid UTF-8: {e}");
+                        continue;
+                    }
                 }
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
             };
             match classify_yahoo_status(host, symbol, status, &body) {
                 StatusAction::Ok => return Ok(parse_yahoo_chart_json(symbol, &body)?),
@@ -153,6 +179,29 @@ impl PriceApi for YahooFinanceApi {
             symbol: symbol.to_string(),
             detail: last_err,
         })
+    }
+}
+
+impl PriceApi for YahooFinanceApi {
+    async fn fetch_full_history(
+        &self,
+        symbol: &str,
+        now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        let query = build_full_history_query(now_unix_secs);
+        self.fetch_with_query(symbol, &query, "yahoo_cache_miss_fetch")
+            .await
+    }
+
+    async fn fetch_range(
+        &self,
+        symbol: &str,
+        period1_unix_secs: i64,
+        now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        let query = build_range_history_query(period1_unix_secs, now_unix_secs);
+        self.fetch_with_query(symbol, &query, "yahoo_tail_refresh_fetch")
+            .await
     }
 }
 

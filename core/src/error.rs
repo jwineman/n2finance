@@ -122,6 +122,8 @@ pub enum MarketDataError {
     Store(String),
     /// Upstream network request, size cap, or non-2xx HTTP status failed.
     Upstream { symbol: String, detail: String },
+    /// Request exceeded the per-invocation cold-fetch budget (guards edge subrequest limits).
+    FetchBudgetExceeded { requested: usize, limit: usize },
 }
 
 impl From<ParseError> for MarketDataError {
@@ -135,11 +137,17 @@ impl fmt::Display for MarketDataError {
         match self {
             Self::Parse(err) => err.fmt(f),
             Self::NotFound { symbol } => {
-                write!(f, "Ticker '{symbol}' was not found on Yahoo Finance.")
+                write!(f, "Ticker '{symbol}' was not found.")
             }
             Self::Store(msg) => f.write_str(msg),
             Self::Upstream { symbol, detail } => {
                 write!(f, "Failed to load market data for {symbol}: {detail}")
+            }
+            Self::FetchBudgetExceeded { requested, limit } => {
+                write!(
+                    f,
+                    "Too many uncached assets requested at once ({requested}; max {limit} per request). Please add fewer new tickers at a time."
+                )
             }
         }
     }

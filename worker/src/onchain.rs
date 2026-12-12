@@ -365,6 +365,45 @@ impl<H: OnChainHttp> PriceApi for GeckoTerminalClient<H> {
         let merged = merge_onchain_bars(all_primary_bars, backfill_bars);
         Ok(build_onchain_price_series(&asset, &token_meta, merged)?)
     }
+
+    async fn fetch_range(
+        &self,
+        symbol: &str,
+        _period1_unix_secs: i64,
+        _now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        let Some(asset) = parse_canonical_onchain(symbol) else {
+            return Err(MarketDataError::NotFound {
+                symbol: symbol.to_string(),
+            });
+        };
+        // Incremental on-chain tail refresh: fetch only the most recent OHLCV page (skipping
+        // multi-page pagination and DefiLlama backfill) so EOD updates cost 2 HTTP subrequests
+        // instead of 11.
+        let target = resolve_geckoterminal_pool(&self.http, symbol, &asset).await?;
+        let spec = build_ohlcv_spec(&asset, &target, None);
+        let body = match self.http.get_json("GeckoTerminal", symbol, spec).await? {
+            HttpOutcome::Ok(body) => body,
+            HttpOutcome::NotFound => {
+                return Err(MarketDataError::NotFound {
+                    symbol: symbol.to_string(),
+                });
+            }
+            HttpOutcome::RateLimited(detail) | HttpOutcome::Error(detail) => {
+                return Err(MarketDataError::Upstream {
+                    symbol: symbol.to_string(),
+                    detail,
+                });
+            }
+        };
+        let page = parse_geckoterminal_ohlcv(symbol, &asset, &body)?;
+        let merged = merge_onchain_bars(page.bars, Vec::new());
+        Ok(build_onchain_price_series(
+            &asset,
+            &page.token_meta,
+            merged,
+        )?)
+    }
 }
 
 /// Upstream [`PriceApi`] client fetching daily USD history for `{network}:{address}` on-chain
@@ -381,6 +420,20 @@ impl PriceApi for GeckoTerminalApi {
             http: WorkerOnChainHttp,
         };
         client.fetch_full_history(symbol, now_unix_secs).await
+    }
+
+    async fn fetch_range(
+        &self,
+        symbol: &str,
+        period1_unix_secs: i64,
+        now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        let client = GeckoTerminalClient {
+            http: WorkerOnChainHttp,
+        };
+        client
+            .fetch_range(symbol, period1_unix_secs, now_unix_secs)
+            .await
     }
 }
 
@@ -401,6 +454,23 @@ impl<Y: PriceApi, O: PriceApi> PriceApi for CompositePriceApi<Y, O> {
             self.onchain.fetch_full_history(symbol, now_unix_secs).await
         } else {
             self.yahoo.fetch_full_history(symbol, now_unix_secs).await
+        }
+    }
+
+    async fn fetch_range(
+        &self,
+        symbol: &str,
+        period1_unix_secs: i64,
+        now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        if parse_canonical_onchain(symbol).is_some() {
+            self.onchain
+                .fetch_range(symbol, period1_unix_secs, now_unix_secs)
+                .await
+        } else {
+            self.yahoo
+                .fetch_range(symbol, period1_unix_secs, now_unix_secs)
+                .await
         }
     }
 }
@@ -647,6 +717,8 @@ mod tests {
             let stored = PriceSeries {
                 metadata: meta.clone(),
                 bars: series.bars.clone(),
+                dividends: series.dividends.clone(),
+                splits: series.splits.clone(),
             };
             self.series.borrow_mut().insert(symbol.clone(), stored);
             Ok(meta)

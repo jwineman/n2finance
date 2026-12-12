@@ -2,10 +2,10 @@
 
 use chrono::DateTime;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::error::ParseError;
-use crate::models::{DailyBar, PriceSeries};
+use crate::models::{DailyBar, DividendEvent, PriceSeries, SplitEvent};
 use crate::onchain::parse_onchain_input;
 
 pub const YAHOO_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -33,6 +33,29 @@ struct YahooChartResult {
     meta: YahooChartMeta,
     timestamp: Option<Vec<i64>>,
     indicators: YahooIndicators,
+    #[serde(default)]
+    events: Option<YahooChartEvents>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooChartEvents {
+    #[serde(default)]
+    dividends: Option<HashMap<String, YahooDividendEvent>>,
+    #[serde(default)]
+    splits: Option<HashMap<String, YahooSplitEvent>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooDividendEvent {
+    amount: Option<f64>,
+    date: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooSplitEvent {
+    numerator: Option<f64>,
+    denominator: Option<f64>,
+    date: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,11 +141,22 @@ pub(crate) fn sanitize_metadata(s: &str, max_bytes: usize) -> String {
     truncate_utf8(&cleaned, max_bytes)
 }
 
-/// Builds the query string for a full daily history fetch from epoch through `now_ts + 1 day`.
+/// Builds the query string for a full daily history fetch from epoch through `now_ts + 1 day`,
+/// including sparse dividend and split corporate-action events (`events=div,split`).
 #[must_use]
 pub fn build_full_history_query(now_ts: i64) -> String {
+    build_range_history_query(0, now_ts)
+}
+
+/// Builds the query string for an incremental daily history fetch from `period1_ts` through
+/// `now_ts + 1 day`, including sparse dividend and split corporate-action events.
+#[must_use]
+pub fn build_range_history_query(period1_ts: i64, now_ts: i64) -> String {
+    let period1 = period1_ts.max(0);
     let period2 = now_ts.saturating_add(86_400);
-    format!("period1=0&period2={period2}&interval=1d&includeAdjustedClose=true")
+    format!(
+        "period1={period1}&period2={period2}&interval=1d&includeAdjustedClose=true&events=div,split"
+    )
 }
 
 /// Parses a Yahoo Finance v8 `/chart/{symbol}` JSON response into deduplicated daily bars.
@@ -235,7 +269,58 @@ pub fn parse_yahoo_chart_json(symbol: &str, body: &str) -> Result<PriceSeries, P
         });
     }
 
-    Ok(PriceSeries::new(symbol, name, currency, bars, 0))
+    let mut divs_by_date: BTreeMap<String, f64> = BTreeMap::new();
+    let mut splits_by_date: BTreeMap<String, SplitEvent> = BTreeMap::new();
+    if let Some(events) = result.events {
+        if let Some(dividends) = events.dividends {
+            for ev in dividends.into_values() {
+                let (Some(ts), Some(amount)) = (ev.date, ev.amount) else {
+                    continue;
+                };
+                if !amount.is_finite() || amount <= 0.0 {
+                    continue;
+                }
+                let local_ts = ts.saturating_add(gmtoffset);
+                if let Some(dt) = DateTime::from_timestamp(local_ts, 0) {
+                    let date = dt.format("%Y-%m-%d").to_string();
+                    *divs_by_date.entry(date).or_insert(0.0) += amount;
+                }
+            }
+        }
+        if let Some(splits) = events.splits {
+            for ev in splits.into_values() {
+                let (Some(ts), Some(num), Some(den)) = (ev.date, ev.numerator, ev.denominator)
+                else {
+                    continue;
+                };
+                if !num.is_finite() || !den.is_finite() || num <= 0.0 || den <= 0.0 {
+                    continue;
+                }
+                let local_ts = ts.saturating_add(gmtoffset);
+                if let Some(dt) = DateTime::from_timestamp(local_ts, 0) {
+                    let date = dt.format("%Y-%m-%d").to_string();
+                    splits_by_date.insert(
+                        date.clone(),
+                        SplitEvent {
+                            date,
+                            numerator: num,
+                            denominator: den,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let dividends: Vec<DividendEvent> = divs_by_date
+        .into_iter()
+        .map(|(date, amount)| DividendEvent { date, amount })
+        .collect();
+    let splits: Vec<SplitEvent> = splits_by_date.into_values().collect();
+
+    Ok(PriceSeries::with_events(
+        symbol, name, currency, bars, dividends, splits, 0,
+    ))
 }
 
 #[cfg(test)]
@@ -317,5 +402,43 @@ mod tests {
             Err(ParseError::InvalidTicker { .. })
         ));
         assert_eq!(normalize_ticker("DBMF").expect("valid ETF"), "DBMF");
+    }
+
+    #[test]
+    fn parses_yahoo_dividend_and_split_events_and_builds_range_query() {
+        let query = build_range_history_query(1_700_000_000, 1_705_000_000);
+        assert!(query.contains("period1=1700000000"));
+        assert!(query.contains("events=div,split"));
+
+        let payload = r#"{
+            "chart": {
+                "result": [{
+                    "meta": {"longName": "Apple Inc.", "currency": "USD", "gmtoffset": 0},
+                    "timestamp": [1704153600, 1704240000],
+                    "indicators": {
+                        "quote": [{"close": [100.0, 98.0]}],
+                        "adjclose": [{"adjclose": [98.0, 98.0]}]
+                    },
+                    "events": {
+                        "dividends": {
+                            "1704240000": { "amount": 2.0, "date": 1704240000 }
+                        },
+                        "splits": {
+                            "1704240000": { "numerator": 4.0, "denominator": 1.0, "date": 1704240000 }
+                        }
+                    }
+                }],
+                "error": null
+            }
+        }"#;
+
+        let parsed = parse_yahoo_chart_json("AAPL", payload).unwrap();
+        assert_eq!(parsed.dividends.len(), 1);
+        assert_eq!(parsed.dividends[0].date, "2024-01-03");
+        assert!((parsed.dividends[0].amount - 2.0).abs() < 1e-9);
+        assert_eq!(parsed.splits.len(), 1);
+        assert_eq!(parsed.splits[0].date, "2024-01-03");
+        assert!((parsed.splits[0].numerator - 4.0).abs() < 1e-9);
+        assert!((parsed.splits[0].denominator - 1.0).abs() < 1e-9);
     }
 }
