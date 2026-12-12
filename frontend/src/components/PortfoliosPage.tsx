@@ -13,14 +13,11 @@ import {
   strategyKey,
   type PortfolioSlice,
 } from '../lib/strategyStore';
-import {
-  formatTickerDisplay,
-  normalizeTickerInputOnChange,
-  normalizeTickerSymbol,
-} from '../lib/tickerSymbol';
+import { formatTickerDisplay, normalizeTickerSymbol } from '../lib/tickerSymbol';
 import type { Strategy } from '../types';
 import { formatWeightPct, HOLDING_COLORS } from '../utils';
 import { DisabledTooltip } from './DisabledTooltip';
+import { TickerAutocomplete } from './TickerAutocomplete';
 
 export interface PortfolioFormRow {
   id: string;
@@ -594,7 +591,7 @@ export function PortfoliosPage({
                   <div className="grid grid-cols-[1fr_110px_34px] items-center gap-2">
                     <div className="relative flex items-center">
                       <span
-                        className="pointer-events-none absolute left-3 h-2.5 w-2.5 rounded-full"
+                        className="pointer-events-none absolute left-3 z-10 h-2.5 w-2.5 rounded-full"
                         style={{ backgroundColor: color }}
                       />
                       {isSub ? (
@@ -615,14 +612,9 @@ export function PortfoliosPage({
                           })}
                         </select>
                       ) : (
-                        <input
-                          type="text"
+                        <TickerAutocomplete
                           value={row.ticker}
-                          onChange={(e) =>
-                            updateRow(row.id, {
-                              ticker: normalizeTickerInputOnChange(e.target.value),
-                            })
-                          }
+                          onChange={(ticker) => updateRow(row.id, { ticker })}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' && canSave) handleSave();
                           }}

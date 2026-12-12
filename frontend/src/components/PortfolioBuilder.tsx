@@ -23,6 +23,7 @@ import {
 import type { RiskFreeRate, Strategy } from '../types';
 import { DEFAULT_RISK_FREE_RATE_PCT, formatWeightPct } from '../utils';
 import { DisabledTooltip } from './DisabledTooltip';
+import { TickerAutocomplete } from './TickerAutocomplete';
 
 export interface TestRunConfig {
   selectedPortfolioKey: string;
@@ -472,23 +473,23 @@ export function PortfolioBuilder({
                     </p>
                   </div>
                   <div className="relative w-28 shrink-0">
-                    <input
+                    <TickerAutocomplete
                       id="benchmark-ticker-input"
-                      type="text"
                       required
                       placeholder="VT"
                       value={config.benchmarkTicker}
-                      onChange={(e) =>
+                      transformInput={(raw) =>
+                        normalizeTickerInputOnChange(raw).replace(/\s+/g, '')
+                      }
+                      onChange={(benchmarkTicker) =>
                         onChange({
                           ...config,
-                          benchmarkTicker: normalizeTickerInputOnChange(e.target.value).replace(
-                            /\s+/g,
-                            ''
-                          ),
+                          benchmarkTicker,
                         })
                       }
                       aria-label="Benchmark Ticker"
                       aria-invalid={!hasValidBenchmark}
+                      dropdownAlign="right"
                       className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none ${
                         hasValidBenchmark
                           ? 'border-slate-700/80 focus:border-emerald-500'

@@ -328,3 +328,25 @@ export interface CommonBacktestView {
   entries: SeriesEntry[];
   series: ChartPoint[];
 }
+
+export type SearchAssetKind =
+  | 'etf'
+  | 'equity'
+  | 'mutual_fund'
+  | 'index'
+  | 'crypto'
+  | 'on_chain';
+
+export interface TickerSearchResult {
+  symbol: string;
+  display: string;
+  name: string;
+  asset_kind: SearchAssetKind;
+  exchange: string;
+  liquidity_usd?: number;
+}
+
+export interface TickerSearchResponse {
+  query: string;
+  results: TickerSearchResult[];
+}
