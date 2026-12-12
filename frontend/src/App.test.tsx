@@ -1535,10 +1535,17 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       '2024-01-04'
     );
 
-    // Disabling then re-enabling Global Stock Market (a benchmark pill) makes it the selected backtest
+    // Disabling then re-enabling Global Stock Market (a benchmark pill) does NOT steal focus from Alpha Trend
     const vtToggle = within(toggleGroup).getByRole('button', { name: 'Global Stock Market' });
     await user.click(vtToggle); // disable Global Stock Market
-    await user.click(vtToggle); // re-enable Global Stock Market -> selects it!
+    await user.click(vtToggle); // re-enable Global Stock Market -> Alpha Trend remains selected
+    expect(screen.getByRole('region', { name: /rebalance event log/i })).toHaveTextContent(
+      'Alpha Trend'
+    );
+    expect((selector as HTMLSelectElement).value).not.toBe('VT');
+
+    // Explicitly selecting Global Stock Market from the dropdown still selects VT and persists it in ?d=
+    await user.selectOptions(selector, 'VT');
     expect(screen.getByRole('region', { name: /rebalance event log/i })).toHaveTextContent(
       'Global Stock Market'
     );
@@ -1570,6 +1577,76 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
         'Beta Drift'
       );
     });
+  });
+
+  it('prefers visible portfolio backtests over higher-Sharpe benchmarks in default focus so strategy filters stay visible', async () => {
+    const user = userEvent.setup();
+    mockedRunBacktest.mockImplementation(async (req): Promise<BacktestResponse> => {
+      const base = makeResponseFor(req);
+      const name = req.portfolio?.name ?? '';
+      if (name !== 'Crypto Drift') {
+        return {
+          ...base,
+          portfolio: {
+            ...base.portfolio,
+            label: 'Global Stock Market',
+            metrics: makeMetrics({ sharpe_ratio: 2.5, cagr: 0.2 }),
+          },
+        };
+      }
+      return {
+        ...base,
+        portfolio: {
+          ...base.portfolio,
+          label: 'Crypto Drift',
+          strategies: ['Drift Band ±15%'],
+          metrics: makeMetrics({ sharpe_ratio: 0.4, cagr: 0.05 }),
+          rebalance_count: 1,
+          rebalance_events: [
+            {
+              date: '2024-01-03',
+              portfolio_value: 10200,
+              triggers: [{ kind: 'drift_band', ticker: 'BTC-USD', drift_pct: 16.0 }],
+              weights_before: { 'BTC-USD': 66, 'ETH-USD': 34 },
+              weights_after: { 'BTC-USD': 50, 'ETH-USD': 50 },
+            },
+          ],
+        },
+      };
+    });
+
+    const token = encodeCustomPortfolioParam({
+      name: 'Crypto Drift',
+      allocations: [
+        { ticker: 'BTC-USD', weight: 50 },
+        { ticker: 'ETH-USD', weight: 50 },
+      ],
+      rebalance_threshold_pct: 15,
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    });
+    window.history.replaceState(null, '', `/backtest/chart?data=${token},VT`);
+
+    render(<App />);
+
+    // Even though VT has Sharpe 2.5 vs Crypto Drift's 0.4, default focus picks the portfolio backtest
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: /rebalance event log/i })).toHaveTextContent(
+        'Crypto Drift'
+      );
+    });
+    const growthSection = document.getElementById('growth-chart-section')!;
+    expect(within(growthSection).getByRole('button', { name: /drift band ±15%/i })).toBeInTheDocument();
+
+    // Hiding the only visible portfolio falls back cleanly to the remaining benchmark (Global Stock Market)
+    const toggleGroup = await screen.findByRole('group', { name: /chart series toggles/i });
+    await user.click(within(toggleGroup).getByRole('button', { name: /^crypto drift/i }));
+    expect(screen.getByRole('region', { name: /rebalance event log/i })).toHaveTextContent(
+      'Global Stock Market'
+    );
   });
 
   it('shows Exposure & Allocation collapsed by default inside the chart card and omits Vol Target / Risk Parity from strategy filter pills', async () => {
