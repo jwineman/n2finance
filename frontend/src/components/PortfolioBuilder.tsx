@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isValidTickerSymbol } from '../lib/chartUrlState';
+import { normalizeTickerInputOnChange, normalizeTickerSymbol } from '../lib/tickerSymbol';
 import type { Portfolio } from '../lib/portfolioStore';
 import {
   collectNestedBuiltInStrategies,
@@ -137,8 +138,8 @@ export function PortfolioBuilder({
     return formatBacktestDisplayName(selectedPortfolio.name, selectedStrategies);
   }, [selectedPortfolio, selectedStrategies]);
 
-  const cleanBenchmarkTicker = config.benchmarkTicker.trim().toUpperCase();
-  const hasValidBenchmark = isValidTickerSymbol(cleanBenchmarkTicker);
+  const cleanBenchmarkTicker = normalizeTickerSymbol(config.benchmarkTicker);
+  const hasValidBenchmark = isValidTickerSymbol(config.benchmarkTicker);
   const canRun = !loading && selectedPortfolio !== null && hasValidBenchmark;
   const runDisabledReason = canRun
     ? null
@@ -480,12 +481,15 @@ export function PortfolioBuilder({
                       onChange={(e) =>
                         onChange({
                           ...config,
-                          benchmarkTicker: e.target.value.toUpperCase().replace(/\s+/g, ''),
+                          benchmarkTicker: normalizeTickerInputOnChange(e.target.value).replace(
+                            /\s+/g,
+                            ''
+                          ),
                         })
                       }
                       aria-label="Benchmark Ticker"
                       aria-invalid={!hasValidBenchmark}
-                      className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 uppercase placeholder:text-slate-600 focus:outline-none ${
+                      className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none ${
                         hasValidBenchmark
                           ? 'border-slate-700/80 focus:border-emerald-500'
                           : 'border-rose-500/60 focus:border-rose-400'

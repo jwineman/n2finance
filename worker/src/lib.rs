@@ -3,6 +3,7 @@
 
 mod cache;
 mod error;
+mod onchain;
 mod yahoo;
 
 use crate::cache::{
@@ -11,6 +12,7 @@ use crate::cache::{
     MAX_BACKTEST_CACHE_ENTRY_BYTES, load_or_compute_json,
 };
 use crate::error::ApiError;
+use crate::onchain::{CompositePriceApi, GeckoTerminalApi};
 use crate::yahoo::YahooFinanceApi;
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
 use backtester_core::market_data::{DataStore, MarketData, PriceApi};
@@ -263,7 +265,11 @@ async fn handle_backtest(mut req: Request, env: &Env) -> std::result::Result<Cac
     let store = kv_store(env)?;
     let now = now_unix_seconds();
     let mem_cache = BACKTEST_MEMORY_CACHE.with(Rc::clone);
-    execute_backtest_with_cache(&body, &mem_cache.at(now), &YahooFinanceApi, &store, now).await
+    let price_api = CompositePriceApi {
+        yahoo: YahooFinanceApi,
+        onchain: GeckoTerminalApi,
+    };
+    execute_backtest_with_cache(&body, &mem_cache.at(now), &price_api, &store, now).await
 }
 
 async fn handle_og_chart(req: Request, env: &Env) -> std::result::Result<Vec<u8>, ApiError> {

@@ -15,6 +15,7 @@ import type {
   VolTargetMode,
 } from '../types';
 import { getStorage, ISO_DATE_PATTERN, normalizeName } from '../utils';
+import { formatTickerDisplay, normalizeTickerSymbol } from './tickerSymbol';
 import {
   savePortfolioByAllocationKey,
   upsertPortfolio,
@@ -417,8 +418,8 @@ export function formatStrategyName(strategy: Strategy): string {
     case 'risk_parity':
       return `Risk Parity ${strategy.vol_lookback_days}d ${capitalizeWord(strategy.check_frequency)}`;
     case 'trend_following': {
-      const cash = strategy.cash_ticker?.trim().toUpperCase();
-      const dest = cash ? ` → ${cash}` : '';
+      const cash = strategy.cash_ticker ? normalizeTickerSymbol(strategy.cash_ticker) : '';
+      const dest = cash ? ` → ${formatTickerDisplay(cash)}` : '';
       return `Trend ${strategy.fast_lookback_days}/${strategy.slow_lookback_days}d ${capitalizeWord(strategy.check_frequency)}${dest}`;
     }
     case 'volatility_targeting': {
@@ -456,10 +457,10 @@ export function formatStrategyName(strategy: Strategy): string {
 
 export function normalizeStrategy(strategy: Strategy): Strategy {
   if (strategy.kind === 'trend_following') {
-    const cash = strategy.cash_ticker?.trim().toUpperCase();
+    const cash = strategy.cash_ticker ? normalizeTickerSymbol(strategy.cash_ticker) : '';
     const cleaned: Strategy = {
       ...strategy,
-      cash_ticker: cash && cash.length > 0 ? cash : null,
+      cash_ticker: cash.length > 0 ? cash : null,
     };
     return {
       ...cleaned,
@@ -595,7 +596,7 @@ export function dedupeStrategyValues(strategies: readonly Strategy[]): Strategy[
 export function normalizePortfolio(portfolio: Portfolio): Portfolio {
   const slices: PortfolioSlice[] = portfolio.slices.map((slice) =>
     slice.kind === 'ticker'
-      ? { kind: 'ticker', symbol: slice.symbol.trim().toUpperCase(), weight: slice.weight }
+      ? { kind: 'ticker', symbol: normalizeTickerSymbol(slice.symbol), weight: slice.weight }
       : { kind: 'portfolio', portfolio: normalizePortfolio(slice.portfolio), weight: slice.weight }
   );
   const strategies = dedupeStrategyValues(portfolio.strategies ?? []);
@@ -617,7 +618,7 @@ export function portfolioSignature(
     .map((s) =>
       s.kind === 'portfolio'
         ? `p:(${portfolioSignature(s.portfolio)}):${Number(s.weight.toFixed(4))}`
-        : `t:${s.symbol.trim().toUpperCase()}:${Number(s.weight.toFixed(4))}`
+        : `t:${normalizeTickerSymbol(s.symbol)}:${Number(s.weight.toFixed(4))}`
     )
     .sort()
     .join('|');
@@ -738,7 +739,7 @@ export function computeEffectiveLeafAllocations(
       if (!Number.isFinite(slice.weight) || slice.weight <= 0) continue;
       const scaled = scale * slice.weight;
       if (slice.kind === 'ticker') {
-        const sym = slice.symbol.trim().toUpperCase();
+        const sym = normalizeTickerSymbol(slice.symbol);
         if (!sym) continue;
         totals.set(sym, (totals.get(sym) ?? 0) + scaled);
       } else {
@@ -911,7 +912,7 @@ export function isInlineTickerPortfolio(portfolio: Portfolio): boolean {
   if (only.kind !== 'ticker') return false;
   return (
     Math.abs(only.weight - 100) <= 0.01 &&
-    portfolio.name.trim().toUpperCase() === only.symbol.trim().toUpperCase() &&
+    normalizeTickerSymbol(portfolio.name) === normalizeTickerSymbol(only.symbol) &&
     (portfolio.strategies?.length ?? 0) > 0
   );
 }
@@ -1025,7 +1026,7 @@ export function importSharedPortfolioSpec(
       if (slice.kind === 'ticker') {
         slices.push({
           kind: 'ticker',
-          symbol: slice.symbol.trim().toUpperCase(),
+          symbol: normalizeTickerSymbol(slice.symbol),
           weight: slice.weight,
         });
       } else {
@@ -1084,7 +1085,7 @@ function stripPortfolioSpecNames(spec: Portfolio): unknown {
   return {
     slices: spec.slices.map((slice) =>
       slice.kind === 'ticker'
-        ? { k: 't', s: slice.symbol.trim().toUpperCase(), w: Math.round(slice.weight * 1e6) / 1e6 }
+        ? { k: 't', s: normalizeTickerSymbol(slice.symbol), w: Math.round(slice.weight * 1e6) / 1e6 }
         : {
             k: 'p',
             w: Math.round(slice.weight * 1e6) / 1e6,

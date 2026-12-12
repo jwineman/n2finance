@@ -5,6 +5,7 @@ import {
   DEFAULT_BENCHMARK_TICKER,
   encodeCustomPortfolioParam,
   isValidTickerSymbol,
+  normalizeTickerSymbol,
   parseChartUrlState,
   type ChartUrlState,
   type UrlPortfolio,
@@ -345,7 +346,7 @@ function importSingleUrlPortfolio(
       name: urlPortfolio.name,
       slices: urlPortfolio.allocations.map((a) => ({
         kind: 'ticker' as const,
-        symbol: a.ticker.trim().toUpperCase(),
+        symbol: normalizeTickerSymbol(a.ticker),
         weight: a.weight,
       })),
     });
@@ -781,11 +782,12 @@ export function usePortfolioStore() {
       portfolioKey: string;
       benchmarkTicker: string;
     } | null> => {
-      const cleanBenchmark = (cfg.benchmarkTicker ?? '').trim().toUpperCase();
-      if (!isValidTickerSymbol(cleanBenchmark)) {
-        setError('A valid benchmark ticker (e.g. VT or SPY) is required.');
+      const rawBenchmark = (cfg.benchmarkTicker ?? '').trim();
+      if (!isValidTickerSymbol(rawBenchmark)) {
+        setError('A valid benchmark ticker (e.g. VT, SPY, or base:0x...) is required.');
         return null;
       }
+      const cleanBenchmark = normalizeTickerSymbol(rawBenchmark);
 
       setLoadingBacktest(true);
       setError(null);
