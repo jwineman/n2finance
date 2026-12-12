@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearRememberedTickerDisplayLabels,
   formatTickerDisplay,
+  hasRememberedTickerDisplayLabel,
   isValidTickerSymbol,
   normalizeTickerInputOnChange,
   normalizeTickerSymbol,
   parseOnChainTickerInput,
   rememberTickerDisplayLabel,
+  rememberTickerDisplayLabelsFromCoverage,
 } from './tickerSymbol';
 
 describe('tickerSymbol', () => {
@@ -96,6 +98,18 @@ describe('tickerSymbol', () => {
     expect(formatTickerDisplay('BRK.B')).toBe('BRK.B');
 
     rememberTickerDisplayLabel('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083', 'DRV');
+    expect(hasRememberedTickerDisplayLabel('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083')).toBe(
+      true
+    );
     expect(formatTickerDisplay('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083')).toBe('DRV');
+
+    // Hydrates on-chain display labels directly from backend ticker_coverage metadata
+    rememberTickerDisplayLabelsFromCoverage([
+      {
+        ticker: 'base:0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee',
+        name: 'AERO (Base)',
+      },
+    ]);
+    expect(formatTickerDisplay('base:0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee')).toBe('AERO');
   });
 });

@@ -172,4 +172,38 @@ describe('TickerAutocomplete', () => {
     expect(input.value).toBe('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083');
     expect(searchFn).not.toHaveBeenCalled();
   });
+
+  it('lazily resolves an unknown saved chain:address to its clean ticker symbol on mount in edit mode', async () => {
+    const searchFn = vi.fn().mockResolvedValue([
+      {
+        symbol: 'base:0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee',
+        display: 'AERO',
+        name: 'AERO (0x3f5b…a4ee)',
+        asset_kind: 'on_chain',
+        exchange: 'Base',
+        liquidity_usd: 730_000,
+      },
+    ]);
+
+    render(
+      <ControlledHarness
+        initial="base:0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee"
+        searchFn={searchFn}
+      />
+    );
+
+    const input = screen.getByRole('combobox', { name: 'Ticker Input' }) as HTMLInputElement;
+    expect(input.value).toBe('base:0x3f5b…a4ee');
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(searchFn).toHaveBeenCalledTimes(1);
+    expect(searchFn).toHaveBeenCalledWith(
+      '0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee',
+      expect.any(AbortSignal)
+    );
+    expect(input.value).toBe('AERO');
+  });
 });
