@@ -2,7 +2,7 @@
 //! Yahoo Finance `/v1/finance/search` and GeckoTerminal `/api/v2/search/pools` with in-isolate
 //! caching (no KV writes on search keystrokes).
 
-use crate::cache::{CachedJson, JsonResponseCache, load_or_compute_json};
+use crate::cache::{CacheStatus, CachedJson, JsonResponseCache};
 use crate::error::ApiError;
 use backtester_core::search::{
     TickerSearchResponse, encode_query_component, merge_search_results, normalize_search_query,
@@ -43,7 +43,7 @@ fn build_yahoo_search_spec(query: &str) -> SearchRequestSpec {
     let encoded = encode_query_component(query);
     SearchRequestSpec {
         url: format!(
-            "https://{}/v1/finance/search?q={encoded}&quotesCount=8&newsCount=0&listsCount=0",
+            "https://{}/v1/finance/search?q={encoded}&quotesCount=12&newsCount=0&listsCount=0",
             YAHOO_HOSTS[0]
         ),
         headers: vec![
@@ -118,33 +118,53 @@ where
         });
     };
 
-    let cache_key = format!("search:v1:{}", query.to_ascii_lowercase());
-    load_or_compute_json(cache, &cache_key, SEARCH_CACHE_TTL_SECS, || async {
-        let should_query_dex = query.len() >= 2;
-        let (yahoo_body, gecko_body) = if should_query_dex {
-            join(http.fetch_yahoo(&query), http.fetch_geckoterminal(&query)).await
-        } else {
-            (http.fetch_yahoo(&query).await, None)
-        };
+    let cache_key = format!("search:v2:{}", query.to_ascii_lowercase());
+    if let Ok(Some(body)) = cache.get_json(&cache_key).await
+        && !body.is_empty()
+    {
+        return Ok(CachedJson {
+            body,
+            status: CacheStatus::Hit,
+        });
+    }
 
-        let yahoo_results = yahoo_body
-            .as_deref()
-            .map(parse_yahoo_search_json)
-            .unwrap_or_default();
-        let onchain_results = gecko_body
-            .as_deref()
-            .map(parse_geckoterminal_search_pools_json)
-            .unwrap_or_default();
+    let should_query_dex = query.len() >= 2;
+    let (yahoo_body, gecko_body) = if should_query_dex {
+        join(http.fetch_yahoo(&query), http.fetch_geckoterminal(&query)).await
+    } else {
+        (http.fetch_yahoo(&query).await, None)
+    };
 
-        let response = TickerSearchResponse {
-            results: merge_search_results(&query, yahoo_results, onchain_results),
-            query,
-        };
-        serde_json::to_string(&response).map_err(|e| ApiError::Internal {
-            detail: format!("Failed to serialize search response: {e}"),
-        })
+    let yahoo_results = yahoo_body
+        .as_deref()
+        .map(parse_yahoo_search_json)
+        .unwrap_or_default();
+    let onchain_results = gecko_body
+        .as_deref()
+        .map(parse_geckoterminal_search_pools_json)
+        .unwrap_or_default();
+
+    let response = TickerSearchResponse {
+        results: merge_search_results(&query, yahoo_results, onchain_results),
+        query,
+    };
+    let body = serde_json::to_string(&response).map_err(|e| ApiError::Internal {
+        detail: format!("Failed to serialize search response: {e}"),
+    })?;
+
+    // Only cache when every queried provider responded, so a transient 429/timeout from
+    // GeckoTerminal or Yahoo never poisons the cache with partial or empty results for 1 hour.
+    let all_queried_succeeded = yahoo_body.is_some() && (!should_query_dex || gecko_body.is_some());
+    if all_queried_succeeded {
+        let _ = cache
+            .put_json(&cache_key, &body, SEARCH_CACHE_TTL_SECS)
+            .await;
+    }
+
+    Ok(CachedJson {
+        body,
+        status: CacheStatus::Miss,
     })
-    .await
 }
 
 #[cfg(test)]
@@ -177,7 +197,7 @@ mod tests {
     fn search_request_specs_use_manual_redirects_and_percent_encode_queries() {
         let yahoo = build_yahoo_search_spec("HYPE&foo=bar");
         assert_eq!(<&str>::from(yahoo.redirect), "manual");
-        assert!(yahoo.url.contains("q=HYPE%26foo%3Dbar&quotesCount=8"));
+        assert!(yahoo.url.contains("q=HYPE%26foo%3Dbar&quotesCount=12"));
 
         let gecko = build_geckoterminal_search_spec("DRV #1");
         assert_eq!(<&str>::from(gecko.redirect), "manual");
@@ -265,15 +285,26 @@ mod tests {
         assert_eq!(parsed.results.len(), 1);
         assert_eq!(parsed.results[0].symbol, "V");
 
-        // Multi-char query where GeckoTerminal fails (returns None) still returns Yahoo results
+        // Multi-char query where GeckoTerminal fails (returns None) still returns Yahoo results,
+        // and intentionally does NOT poison the cache with degraded partial data.
         let degraded = block_on(execute_search_with_cache(
             "Visa",
             &cache.at(1_000),
             &yahoo_only,
         ))
         .expect("should degrade gracefully when GeckoTerminal fails");
+        assert_eq!(degraded.status, CacheStatus::Miss);
         assert_eq!(yahoo_only.gecko_calls.get(), 1);
         let parsed2: TickerSearchResponse = serde_json::from_str(&degraded.body).unwrap();
         assert_eq!(parsed2.results.len(), 1);
+
+        let retry = block_on(execute_search_with_cache(
+            "Visa",
+            &cache.at(1_060),
+            &yahoo_only,
+        ))
+        .expect("degraded response should not have been cached");
+        assert_eq!(retry.status, CacheStatus::Miss);
+        assert_eq!(yahoo_only.gecko_calls.get(), 2);
     }
 }
