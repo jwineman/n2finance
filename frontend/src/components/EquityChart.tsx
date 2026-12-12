@@ -1241,6 +1241,7 @@ export function EquityChart({
                 strokeWidth={1.4}
                 strokeDasharray="4 4"
                 dot={false}
+                connectNulls
                 isAnimationActive={false}
               />
             )}
@@ -1257,6 +1258,7 @@ export function EquityChart({
                   strokeOpacity={s.key === activePortfolioKey || s.isCustomBacktest ? 1 : 0.85}
                   dot={false}
                   activeDot={{ r: 4, strokeWidth: 0 }}
+                  connectNulls
                   isAnimationActive={false}
                 />
               )
