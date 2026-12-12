@@ -18,7 +18,11 @@ import type {
   TaxDragSummary,
   TickerCoverage,
 } from '../types';
-import { formatTickerDisplay, normalizeTickerSymbol } from './tickerSymbol';
+import {
+  formatTickerDisplay,
+  normalizeTickerSymbol,
+  rememberTickerDisplayLabelsFromCoverage,
+} from './tickerSymbol';
 import {
   DEFAULT_RISK_FREE_RATE_PCT,
   getStorage,
@@ -566,6 +570,7 @@ export function snapshotFromResponse(
         ? `${allocSummary}${strategySuffix}`
         : `${allocSummary}Buy & Hold`;
 
+  rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
   return {
     start_date: resp.start_date,
     end_date: resp.end_date,
@@ -618,6 +623,7 @@ export function buildBenchmarksResponseFromSingleBacktest(
   ticker: string,
   resp: BacktestResponse
 ): BenchmarksResponse {
+  rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
   const cleanTicker = normalizeTickerSymbol(ticker);
   const coverageName = resp.ticker_coverage.find((c) => c.ticker === cleanTicker)?.name;
   const known = KNOWN_BENCHMARK_META[cleanTicker];

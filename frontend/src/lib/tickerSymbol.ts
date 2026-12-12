@@ -158,14 +158,69 @@ export function normalizeTickerInputOnChange(raw: string): string {
 }
 
 const MAX_REMEMBERED_DISPLAY_LABELS = 128;
+const DISPLAY_LABELS_STORAGE_KEY = 'portfolio-backtester:ticker-labels:v1';
 const rememberedDisplayLabels = new Map<string, string>();
+let displayLabelsHydrated = false;
+
+function readLabelStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateDisplayLabelsFromStorage(): void {
+  if (displayLabelsHydrated) return;
+  displayLabelsHydrated = true;
+  const storage = readLabelStorage();
+  if (!storage) return;
+  try {
+    const raw = storage.getItem(DISPLAY_LABELS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 24) {
+        const canonical = normalizeTickerSymbol(k);
+        if (canonical) rememberedDisplayLabels.set(canonical, v.trim());
+      }
+      if (rememberedDisplayLabels.size >= MAX_REMEMBERED_DISPLAY_LABELS) break;
+    }
+  } catch {
+    // Ignore corrupt or restricted storage entries
+  }
+}
+
+function persistDisplayLabelsToStorage(): void {
+  const storage = readLabelStorage();
+  if (!storage) return;
+  try {
+    const obj: Record<string, string> = {};
+    for (const [k, v] of rememberedDisplayLabels.entries()) {
+      obj[k] = v;
+    }
+    storage.setItem(DISPLAY_LABELS_STORAGE_KEY, JSON.stringify(obj));
+  } catch {
+    // Ignore quota or privacy-mode storage errors
+  }
+}
+
+function extractCoverageShortName(coverageName: string | null | undefined): string | null {
+  if (!coverageName) return null;
+  const trimmed = coverageName.trim();
+  const parenIdx = trimmed.lastIndexOf(' (');
+  const shortName = (parenIdx > 0 ? trimmed.slice(0, parenIdx) : trimmed).trim();
+  return shortName.length > 0 && shortName.length <= 24 ? shortName : null;
+}
 
 /**
- * Remembers a clean human-readable display ticker (e.g. `"DRV"`) for a canonical symbol
- * (e.g. `"base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083"`) after autocomplete selection so
- * inputs, portfolio cards, and allocation previews show `"DRV"` instead of a raw contract address.
+ * Remembers a clean human-readable display ticker (e.g. `"DRV"`, `"AERO"`) for a canonical symbol
+ * (e.g. `"base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083"`) and persists it in `localStorage` so
+ * inputs, portfolio cards, and allocation previews show clean symbols even after a page reload.
  */
 export function rememberTickerDisplayLabel(symbol: string, display: string): void {
+  hydrateDisplayLabelsFromStorage();
   const canonical = normalizeTickerSymbol(symbol);
   const cleanDisplay = display.trim();
   if (!canonical || !cleanDisplay) return;
@@ -176,10 +231,38 @@ export function rememberTickerDisplayLabel(symbol: string, display: string): voi
     if (oldest !== undefined) rememberedDisplayLabels.delete(oldest);
   }
   rememberedDisplayLabels.set(canonical, cleanDisplay);
+  persistDisplayLabelsToStorage();
+}
+
+export function hasRememberedTickerDisplayLabel(symbol: string): boolean {
+  hydrateDisplayLabelsFromStorage();
+  const canonical = normalizeTickerSymbol(symbol);
+  return Boolean(canonical && rememberedDisplayLabels.has(canonical));
+}
+
+export function rememberTickerDisplayLabelsFromCoverage(
+  coverage: readonly { ticker: string; name?: string | null }[] | undefined
+): void {
+  if (!coverage || coverage.length === 0) return;
+  for (const item of coverage) {
+    const parsed = parseOnChainTickerInput(item.ticker);
+    if (!parsed) continue;
+    const shortName = extractCoverageShortName(item.name);
+    if (shortName) {
+      rememberTickerDisplayLabel(parsed.canonical, shortName);
+    }
+  }
 }
 
 export function clearRememberedTickerDisplayLabels(): void {
   rememberedDisplayLabels.clear();
+  displayLabelsHydrated = true;
+  const storage = readLabelStorage();
+  try {
+    storage?.removeItem(DISPLAY_LABELS_STORAGE_KEY);
+  } catch {
+    // Ignore storage cleanup errors
+  }
 }
 
 /**
@@ -198,22 +281,17 @@ function stripYahooCryptoSuffix(ticker: string): string {
  *
  * - Traditional tickers render as-is (`SPY`, `BRK.B`).
  * - Yahoo crypto tickers strip `-USD` and 4+ digit CMC IDs (`BTC-USD` -> `BTC`, `HYPE32196-USD` -> `HYPE`).
- * - On-chain assets render using `coverageName`, a remembered autocomplete label (`DRV`), or a
- *   shortened `chain:0x1234…abcd` fallback before metadata loads.
+ * - On-chain assets render using `coverageName`, a remembered autocomplete label (`DRV`, `AERO`),
+ *   or a shortened `chain:0x1234…abcd` fallback before metadata loads.
  */
 export function formatTickerDisplay(ticker: string, coverageName?: string | null): string {
   const parsed = parseOnChainTickerInput(ticker);
   if (!parsed) return stripYahooCryptoSuffix(ticker);
 
-  if (coverageName) {
-    const trimmed = coverageName.trim();
-    const parenIdx = trimmed.lastIndexOf(' (');
-    const shortName = (parenIdx > 0 ? trimmed.slice(0, parenIdx) : trimmed).trim();
-    if (shortName.length > 0 && shortName.length <= 24) {
-      return shortName;
-    }
-  }
+  const shortName = extractCoverageShortName(coverageName);
+  if (shortName) return shortName;
 
+  hydrateDisplayLabelsFromStorage();
   const remembered = rememberedDisplayLabels.get(parsed.canonical);
   if (remembered) return remembered;
 

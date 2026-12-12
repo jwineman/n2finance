@@ -2,6 +2,7 @@ import { type KeyboardEvent, useEffect, useId, useState } from 'react';
 import { searchTickers } from '../lib/tickerSearchApi';
 import {
   formatTickerDisplay,
+  hasRememberedTickerDisplayLabel,
   normalizeTickerInputOnChange,
   parseOnChainTickerInput,
   rememberTickerDisplayLabel,
@@ -80,8 +81,43 @@ export function TickerAutocomplete({
   const [results, setResults] = useState<TickerSearchResult[]>([]);
   const [searchedQuery, setSearchedQuery] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [resolvedLabel, setResolvedLabel] = useState<{ canonical: string; display: string } | null>(
+    null
+  );
 
-  const displayedValue = isEditing ? value : formatTickerDisplay(value);
+  const parsedOnChain = parseOnChainTickerInput(value);
+  const needsOnChainLabelResolve =
+    !disabled &&
+    !isEditing &&
+    parsedOnChain !== null &&
+    !hasRememberedTickerDisplayLabel(parsedOnChain.canonical);
+  const onChainCanonical = parsedOnChain?.canonical ?? null;
+  const onChainAddress = parsedOnChain?.address ?? null;
+
+  useEffect(() => {
+    if (!needsOnChainLabelResolve || !onChainCanonical || !onChainAddress) return;
+    const controller = new AbortController();
+    searchFn(onChainAddress, controller.signal)
+      .then((hits) => {
+        if (controller.signal.aborted || hits.length === 0) return;
+        const match =
+          hits.find((h) => h.symbol.toLowerCase() === onChainCanonical.toLowerCase()) ?? hits[0];
+        if (match?.display) {
+          rememberTickerDisplayLabel(onChainCanonical, match.display);
+          setResolvedLabel({ canonical: onChainCanonical, display: match.display });
+        }
+      })
+      .catch(() => {
+        // Ignore background label lookup failures; keep shortened chain:0x… fallback
+      });
+    return () => controller.abort();
+  }, [needsOnChainLabelResolve, onChainCanonical, onChainAddress, searchFn]);
+
+  const displayedValue = isEditing
+    ? value
+    : onChainCanonical && resolvedLabel?.canonical === onChainCanonical
+      ? resolvedLabel.display
+      : formatTickerDisplay(value);
   const trimmedQuery = value.trim();
   const canSearch = !disabled && isOpen && shouldSearchTickerQuery(trimmedQuery);
 
