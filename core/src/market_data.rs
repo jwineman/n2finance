@@ -24,35 +24,37 @@ pub enum SpliceBoundary {
     BeforeDate(&'static str),
 }
 
-/// Builds the 2-slice leveraged [`Portfolio`] that replicates WisdomTree's `GDE`
-/// (`50% SPY / 50% GLD` + `Fixed Leverage 1.8x Monthly (^IRX + 0.25%)` + `Drift Band ±5%`
-/// = 90% S&P 500 + 90% Gold financed at `^IRX` + `0.80 × 25 bps = 20 bps/yr` ER drag).
-#[must_use]
-pub fn gde_backfill_portfolio() -> Portfolio {
+fn stacked_two_slice_portfolio(
+    name: &str,
+    leg_a: &str,
+    leg_b: &str,
+    target_leverage: f64,
+    spread_pct: f64,
+) -> Portfolio {
     Portfolio {
-        name: "Synthetic GDE".to_string(),
+        name: name.to_string(),
         slices: vec![
             PortfolioSlice {
                 target: AllocationTarget::Ticker {
-                    symbol: "SPY".to_string(),
+                    symbol: leg_a.to_string(),
                 },
                 weight: 50.0,
             },
             PortfolioSlice {
                 target: AllocationTarget::Ticker {
-                    symbol: "GLD".to_string(),
+                    symbol: leg_b.to_string(),
                 },
                 weight: 50.0,
             },
         ],
         strategies: vec![
             Strategy::Leverage {
-                name: "Fixed Leverage 1.8x Monthly (^IRX + 0.25%)".to_string(),
+                name: format!("Fixed Leverage {target_leverage}x Monthly (^IRX + {spread_pct}%)"),
                 mode: LeverageMode::FixedRatio {
-                    target_leverage: 1.8,
+                    target_leverage,
                     check_frequency: LeverageCheckFreq::Monthly,
                 },
-                borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.25 },
+                borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct },
             },
             Strategy::DriftBandRebalance {
                 name: "Drift Band ±5%".to_string(),
@@ -60,6 +62,30 @@ pub fn gde_backfill_portfolio() -> Portfolio {
             },
         ],
     }
+}
+
+/// Builds the 2-slice leveraged [`Portfolio`] that replicates WisdomTree's `GDE`
+/// (`50% SPY / 50% GLD` + `Fixed Leverage 1.8x Monthly (^IRX + 0.25%)` + `Drift Band ±5%`
+/// = 90% S&P 500 + 90% Gold financed at `^IRX` + `0.80 × 25 bps = 20 bps/yr` ER drag).
+#[must_use]
+pub fn gde_backfill_portfolio() -> Portfolio {
+    stacked_two_slice_portfolio("90% SPY + 90% GLD", "SPY", "GLD", 1.8, 0.25)
+}
+
+/// Builds the 2-slice leveraged [`Portfolio`] that replicates Return Stacked's `RSBT`
+/// (`50% BND / 50% DBMF` + `Fixed Leverage 2x Monthly (^IRX + 0.15%)` + `Drift Band ±5%`
+/// = 100% US Aggregate Bonds + 100% Managed Futures back to 2008 via `DBMF -> IDX-SGCTA`).
+#[must_use]
+pub fn rsbt_backfill_portfolio() -> Portfolio {
+    stacked_two_slice_portfolio("100% BND + 100% DBMF", "BND", "DBMF", 2.0, 0.15)
+}
+
+/// Builds the 2-slice leveraged [`Portfolio`] that replicates Return Stacked's `RSST`
+/// (`50% SPY / 50% DBMF` + `Fixed Leverage 2x Monthly (^IRX + 0.15%)` + `Drift Band ±5%`
+/// = 100% S&P 500 + 100% Managed Futures back to 2008 via `DBMF -> IDX-SGCTA`).
+#[must_use]
+pub fn rsst_backfill_portfolio() -> Portfolio {
+    stacked_two_slice_portfolio("100% SPY + 100% DBMF", "SPY", "DBMF", 2.0, 0.15)
 }
 
 /// Source of pre-inception history stitched onto the front of a live [`PriceSource`].
@@ -133,10 +159,20 @@ impl<'a> PriceSource<'a> {
             }
 
             // Pre-inception portfolio stitches (simulated via the core backtest engine;
-            // GDE's 20 bps/yr ER is already modeled via +0.25% spread on 0.80x debt, so extra drag is 0).
+            // fund expense ratios are already modeled via borrow spread, so extra drag is 0).
             "GDE" => Self::live("GDE").backfill_portfolio(
                 gde_backfill_portfolio(),
                 "90% SPY + 90% GLD",
+                0.0,
+            ),
+            "RSBT" => Self::live("RSBT").backfill_portfolio(
+                rsbt_backfill_portfolio(),
+                "100% BND + 100% DBMF",
+                0.0,
+            ),
+            "RSST" => Self::live("RSST").backfill_portfolio(
+                rsst_backfill_portfolio(),
+                "100% SPY + 100% DBMF",
                 0.0,
             ),
 
@@ -405,9 +441,10 @@ fn deduplicated_source_symbols(logical_tickers: &[String]) -> Vec<String> {
             ..
         } = source
         {
-            for sym in portfolio.leaf_tickers() {
-                if seen.insert(sym.clone()) {
-                    out.push(sym);
+            for leaf in portfolio.leaf_tickers() {
+                let leaf_primary = PriceSource::resolve(&leaf).primary_symbol().to_string();
+                if seen.insert(leaf_primary.clone()) {
+                    out.push(leaf_primary);
                 }
             }
             if seen.insert(RISK_FREE_RATE_TICKER.to_string()) {
@@ -420,11 +457,33 @@ fn deduplicated_source_symbols(logical_tickers: &[String]) -> Vec<String> {
 
 fn deduplicated_backfill_symbols(logical_tickers: &[String]) -> Vec<&'static str> {
     let mut seen = HashSet::new();
-    logical_tickers
-        .iter()
-        .filter_map(|t| PriceSource::resolve(t).stored_index_symbol())
-        .filter(|&sym| seen.insert(sym))
-        .collect()
+    let mut out = Vec::new();
+    for ticker in logical_tickers {
+        let source = PriceSource::resolve(ticker);
+        if let Some(sym) = source.stored_index_symbol()
+            && seen.insert(sym)
+        {
+            out.push(sym);
+        }
+        if let PriceSource::Live {
+            backfill:
+                Some(Backfill {
+                    source: BackfillSource::Portfolio(portfolio),
+                    ..
+                }),
+            ..
+        } = source
+        {
+            for leaf in portfolio.leaf_tickers() {
+                if let Some(sym) = PriceSource::resolve(&leaf).stored_index_symbol()
+                    && seen.insert(sym)
+                {
+                    out.push(sym);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_valid_price_bar(bar: &DailyBar) -> bool {
@@ -526,25 +585,52 @@ async fn load_backfills_from_store<S: DataStore>(
 /// Simulates a [`Portfolio`] through [`run_portfolio_backtest`] up through `max_end_date`
 /// (typically the live ETF's inception date) to produce pre-inception daily bars.
 ///
+/// Resolves any direct proxy (`GLDM -> GLD`) or store-only index backfill (`DBMF -> IDX-SGCTA`)
+/// on the portfolio's leaf tickers so chained backfills (like `RSBT -> BND + DBMF -> IDX-SGCTA`)
+/// extend through the full index history without recursive portfolio simulation.
+///
 /// Returns `None` if any required underlying ticker is absent from `series_by_source` or the
 /// simulation has insufficient overlapping history.
 #[must_use]
 pub fn synthesize_portfolio_bars(
     spec: Portfolio,
     series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
+    stored_backfills: &HashMap<&'static str, Vec<DailyBar>>,
     max_end_date: Option<&str>,
 ) -> Option<Vec<DailyBar>> {
     let leaf_tickers = spec.leaf_tickers();
 
     let mut sub_bars = HashMap::with_capacity(leaf_tickers.len());
     for ticker in &leaf_tickers {
-        let (series, _) = series_by_source.get(ticker)?;
+        let leaf_source = PriceSource::resolve(ticker);
+        let (series, _) = series_by_source.get(leaf_source.primary_symbol())?;
+
+        // Materialize any store-only index backfill on this leaf (e.g., DBMF -> IDX-SGCTA)
+        // before slicing through `max_end_date`.
+        let maybe_stitched = match leaf_source {
+            PriceSource::Live {
+                backfill:
+                    Some(Backfill {
+                        source: BackfillSource::StoredIndex(idx_sym),
+                        fee_drag_bps,
+                        boundary,
+                        ..
+                    }),
+                ..
+            } => stored_backfills.get(idx_sym).and_then(|bf_bars| {
+                stitch_pre_inception_bars(&series.bars, bf_bars, fee_drag_bps, boundary)
+                    .map(|(stitched, _)| stitched)
+            }),
+            _ => None,
+        };
+        let full_bars = maybe_stitched.as_deref().unwrap_or(series.bars.as_slice());
+
         let slice = match max_end_date {
             Some(cutoff) => {
-                let end = series.bars.partition_point(|b| b.date.as_str() <= cutoff);
-                &series.bars[..end]
+                let end = full_bars.partition_point(|b| b.date.as_str() <= cutoff);
+                &full_bars[..end]
             }
-            None => series.bars.as_slice(),
+            None => full_bars,
         };
         if slice.len() < 2 {
             return None;
@@ -590,6 +676,9 @@ fn populate_synthetic_backfills(
     series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
     backfills_by_source: &mut HashMap<&'static str, Vec<DailyBar>>,
 ) {
+    let mut synthesized_entries: Vec<(&'static str, Vec<DailyBar>)> = Vec::new();
+    let mut scheduled: HashSet<&'static str> = HashSet::new();
+
     for ticker in logical_tickers {
         let PriceSource::Live {
             symbol,
@@ -603,7 +692,7 @@ fn populate_synthetic_backfills(
         let BackfillSource::Portfolio(portfolio) = backfill.source else {
             continue;
         };
-        if backfills_by_source.contains_key(key) {
+        if backfills_by_source.contains_key(key) || !scheduled.insert(key) {
             continue;
         }
 
@@ -617,11 +706,18 @@ fn populate_synthetic_backfills(
                 .map(|b| b.date.as_str()),
         };
 
-        if let Some(synthesized) =
-            synthesize_portfolio_bars(*portfolio, series_by_source, splice_cutoff)
-        {
-            backfills_by_source.insert(key, synthesized);
+        if let Some(synthesized) = synthesize_portfolio_bars(
+            *portfolio,
+            series_by_source,
+            backfills_by_source,
+            splice_cutoff,
+        ) {
+            synthesized_entries.push((key, synthesized));
         }
+    }
+
+    for (key, bars) in synthesized_entries {
+        backfills_by_source.insert(key, bars);
     }
 }
 
@@ -1560,5 +1656,91 @@ mod tests {
         assert_eq!(loaded.bars_by_ticker["GDE"].len(), 3);
         assert_eq!(loaded.bars_by_ticker["SPY"].len(), 3);
         assert_eq!(loaded.bars_by_ticker["^IRX"].len(), 3);
+    }
+
+    #[test]
+    fn price_source_resolves_rsbt_and_rsst_with_portfolio_backfills() {
+        assert_eq!(
+            PriceSource::resolve("RSBT"),
+            PriceSource::live("RSBT").backfill_portfolio(
+                rsbt_backfill_portfolio(),
+                "100% BND + 100% DBMF",
+                0.0,
+            )
+        );
+        assert_eq!(
+            PriceSource::resolve("RSST"),
+            PriceSource::live("RSST").backfill_portfolio(
+                rsst_backfill_portfolio(),
+                "100% SPY + 100% DBMF",
+                0.0,
+            )
+        );
+    }
+
+    #[test]
+    fn stitches_rsbt_pre_inception_back_through_dbmfs_stored_sg_cta_index() {
+        let store = InMemoryDataStore::with_entry(
+            "RSBT",
+            make_bars(&[("2023-02-08", 20.0), ("2023-02-09", 20.5)]),
+            1_700_000_000,
+        );
+        store.insert(
+            "BND",
+            make_bars(&[
+                ("2008-01-02", 75.0),
+                ("2019-05-08", 80.0),
+                ("2023-02-08", 74.0),
+                ("2023-02-09", 74.2),
+            ]),
+            1_700_000_000,
+        );
+        store.insert(
+            "DBMF",
+            make_bars(&[
+                ("2019-05-08", 25.0),
+                ("2023-02-08", 28.0),
+                ("2023-02-09", 28.1),
+            ]),
+            1_700_000_000,
+        );
+        store.insert(
+            "IDX-SGCTA",
+            make_bars(&[("2008-01-02", 100.0), ("2019-05-08", 140.0)]),
+            1_700_000_000,
+        );
+        store.insert(
+            "^IRX",
+            make_bars(&[
+                ("2008-01-02", 3.0),
+                ("2019-05-08", 2.4),
+                ("2023-02-08", 4.6),
+                ("2023-02-09", 4.6),
+            ]),
+            1_700_000_000,
+        );
+
+        let api = FakePriceApi::with_series(&[]);
+        let loaded = block_on(MarketData::load(
+            &["RSBT".to_string()],
+            &api,
+            &store,
+            1_700_000_000,
+        ))
+        .expect("RSBT load with chained DBMF index backfill");
+
+        assert!(api.calls().is_empty());
+        let bars = &loaded.bars_by_ticker["RSBT"];
+        let dates: Vec<&str> = bars.iter().map(|b| b.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            vec!["2008-01-02", "2019-05-08", "2023-02-08", "2023-02-09"]
+        );
+        assert!((bars[2].adj_close - 20.0).abs() < 1e-12);
+        assert!((bars[3].adj_close - 20.5).abs() < 1e-12);
+        assert_eq!(
+            loaded.coverage_by_ticker["RSBT"].proxy_ticker.as_deref(),
+            Some("100% BND + 100% DBMF pre-2023-02-08")
+        );
     }
 }
