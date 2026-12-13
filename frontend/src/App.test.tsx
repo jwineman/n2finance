@@ -542,7 +542,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     await waitFor(() => {
       const parsed = parseChartUrlState(window.location.search);
       expect(parsed.startDate).toBe('2023-01-04');
-      expect(screen.getByLabelText(/chart start date/i)).toHaveValue('2023-01-04');
+      expect(screen.getByLabelText(/chart start date/i)).toHaveTextContent('2023-01-04');
     });
     await user.click(screen.getByRole('tab', { name: /^data$/i }));
     expect(screen.getByText(/2023-01-04 to 2024-01-04/)).toBeInTheDocument();

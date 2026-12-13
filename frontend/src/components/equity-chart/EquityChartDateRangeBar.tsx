@@ -1,5 +1,6 @@
 import { Calendar, RotateCcw } from 'lucide-react';
 import { ISO_DATE_PATTERN } from '../../utils';
+import { DatePicker } from '../DatePicker';
 import { useEquityChart } from './EquityChartContext';
 
 type DateRangePreset = 'YTD' | '1Y' | '3Y' | '5Y' | '10Y' | 'MAX';
@@ -74,40 +75,37 @@ export function EquityChartDateRangeBar() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+        <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
           <span>From</span>
-          <input
-            type="date"
+          <DatePicker
             aria-label="Chart start date"
             min={availableDateBounds?.minDate ?? data.start_date}
             max={dateRange?.endDate || availableDateBounds?.maxDate || data.end_date}
             value={dateRange?.startDate || data.start_date}
-            onChange={(e) =>
+            onChange={(startDate) =>
               onChangeDateRange({
-                startDate: e.target.value,
+                startDate,
                 endDate: dateRange?.endDate ?? '',
               })
             }
-            className="rounded-lg border border-slate-700/80 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
           />
-        </label>
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+        </div>
+        <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
           <span>To</span>
-          <input
-            type="date"
+          <DatePicker
             aria-label="Chart end date"
+            align="right"
             min={dateRange?.startDate || availableDateBounds?.minDate || data.start_date}
             max={availableDateBounds?.maxDate ?? data.end_date}
             value={dateRange?.endDate || data.end_date}
-            onChange={(e) =>
+            onChange={(endDate) =>
               onChangeDateRange({
                 startDate: dateRange?.startDate ?? '',
-                endDate: e.target.value,
+                endDate,
               })
             }
-            className="rounded-lg border border-slate-700/80 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
           />
-        </label>
+        </div>
         {(dateRange?.startDate || dateRange?.endDate) && (
           <button
             type="button"
