@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildChartSearchParams } from '../lib/chartUrlState';
 import {
   backtestKey,
   savePortfolioByAllocationKey,
@@ -275,5 +276,92 @@ describe('backtestCacheReducer', () => {
     expect(Object.keys(bounded.bySpecKey)).toHaveLength(MAX_BACKTEST_CACHE_ENTRIES);
     expect(bounded.bySpecKey['spec-0']).toBeUndefined();
     expect(bounded.bySpecKey[`spec-${MAX_BACKTEST_CACHE_ENTRIES + 4}`]).toBeDefined();
+  });
+});
+
+describe('portfolioStoreReducer HYDRATE_FROM_URL', () => {
+  it('replaces ephemeral URL portfolios and backtests on popstate while preserving user-saved portfolios and strategies', () => {
+    const savedPortfolio = makePortfolio('My Saved Core', [
+      ['VTI', 70],
+      ['BND', 30],
+    ]);
+    const urlAPortfolio = makePortfolio('Shared Link A', [
+      ['SPY', 60],
+      ['GLDM', 40],
+    ]);
+    const urlBPortfolio = makePortfolio('Shared Link B', [
+      ['QQQ', 50],
+      ['SGOV', 50],
+    ]);
+    const urlABacktest = makeBacktest({
+      portfolio: urlAPortfolio,
+      overlay_strategies: [STRAT_DRIFT_3],
+      benchmark_ticker: 'VT',
+    });
+    const urlBBacktest = makeBacktest({
+      portfolio: urlBPortfolio,
+      overlay_strategies: [STRAT_TREND_21_126_WEEKLY],
+      benchmark_ticker: 'SPY',
+    });
+
+    const stateOnUrlA: PortfolioStoreState = {
+      portfolios: [savedPortfolio, urlAPortfolio],
+      backtests: [urlABacktest],
+      strategies: [STRAT_DCA_WEEKLY_100],
+      ephemeralPortfolioKeys: [portfolioKey(urlAPortfolio)],
+      fallbackBenchmarkTickers: ['VT'],
+    };
+
+    const searchB = `?${buildChartSearchParams(
+      ['SPY'],
+      { SPY: false, [backtestKey(urlBBacktest)]: false },
+      'log',
+      false,
+      { startDate: '2021-01-01', endDate: '2024-12-31' },
+      [urlBBacktest],
+      backtestKey(urlBBacktest),
+      null
+    ).toString()}`;
+
+    const stateOnUrlB = portfolioStoreReducer(stateOnUrlA, {
+      type: 'HYDRATE_FROM_URL',
+      search: searchB,
+    });
+
+    // User-saved portfolio and strategies are strictly preserved
+    expect(stateOnUrlB.portfolios.map((p) => p.name)).toEqual([
+      'My Saved Core',
+      'Shared Link B',
+    ]);
+    expect(stateOnUrlB.strategies).toEqual([STRAT_DCA_WEEKLY_100]);
+    // Ephemeral portfolio from URL A was evicted and replaced by URL B's ephemeral portfolio
+    expect(stateOnUrlB.ephemeralPortfolioKeys).toEqual([portfolioKey(urlBPortfolio)]);
+    expect(stateOnUrlB.backtests.map((bt) => bt.portfolio.name)).toEqual(['Shared Link B']);
+    expect(stateOnUrlB.fallbackBenchmarkTickers).toEqual(['SPY']);
+
+    // Navigating back to URL A restores Shared Link A cleanly
+    const searchA = `?${buildChartSearchParams(
+      ['VT'],
+      { VT: false, [backtestKey(urlABacktest)]: false },
+      'linear',
+      true,
+      { startDate: '', endDate: '' },
+      [urlABacktest],
+      backtestKey(urlABacktest),
+      null
+    ).toString()}`;
+
+    const backOnUrlA = portfolioStoreReducer(stateOnUrlB, {
+      type: 'HYDRATE_FROM_URL',
+      search: searchA,
+    });
+
+    expect(backOnUrlA.portfolios.map((p) => p.name)).toEqual([
+      'My Saved Core',
+      'Shared Link A',
+    ]);
+    expect(backOnUrlA.ephemeralPortfolioKeys).toEqual([portfolioKey(urlAPortfolio)]);
+    expect(backOnUrlA.backtests.map((bt) => bt.portfolio.name)).toEqual(['Shared Link A']);
+    expect(backOnUrlA.fallbackBenchmarkTickers).toEqual(['VT']);
   });
 });

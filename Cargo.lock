@@ -163,6 +163,7 @@ version = "0.1.0"
 dependencies = [
  "backtester-core",
  "base64 0.22.1",
+ "chrono",
  "crc32fast",
  "futures-util",
  "miniz_oxide",

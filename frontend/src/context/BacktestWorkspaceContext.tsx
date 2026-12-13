@@ -33,7 +33,6 @@ import {
   buildChartSearchParams,
   DEFAULT_BENCHMARK_TICKER,
   parseBacktestTabFromPathname,
-  parseChartUrlState,
   parsePageFromPathname,
   pathForBacktestTab,
   pathForPage,
@@ -77,7 +76,11 @@ import type {
 import { downsampleSeries, resolveEntryColors } from '../utils';
 
 export type RebalanceFilterState =
-  | { readonly kind: 'initial_url'; readonly strategy: string }
+  | {
+      readonly kind: 'initial_url';
+      readonly strategy: string;
+      readonly selectedStrategyKey: string | null;
+    }
   | { readonly kind: 'scoped'; readonly portfolioKey: string; readonly filter: RebalanceEventFilter }
   | null;
 
@@ -110,6 +113,11 @@ export type WorkspaceUiAction =
       type: 'SYNC_POPSTATE';
       activePage: AppPage;
       backtestTab: BacktestTab;
+      hiddenSeries: Record<string, boolean>;
+      selectedStrategyKey: string | null;
+      selectedPortfolioKey: string;
+      hydratedPortfolioKeys: ReadonlySet<string>;
+      benchmarkTicker: string;
       scale: ChartScale;
       chartDateRange: { startDate: string; endDate: string };
       showRebalances: boolean;
@@ -188,7 +196,11 @@ function createInitialWorkspaceUiState(initialStore: InitialStoreData): Workspac
     selectedStrategyKey: initialStore.initialSelectedStrategyKey,
     taxInputs: DEFAULT_TAX_INPUTS,
     rebalanceFilterState: initialStore.urlState.strategyFilter
-      ? { kind: 'initial_url', strategy: initialStore.urlState.strategyFilter }
+      ? {
+          kind: 'initial_url',
+          strategy: initialStore.urlState.strategyFilter,
+          selectedStrategyKey: initialStore.initialSelectedStrategyKey,
+        }
       : null,
     pinnedRebalancesState: null,
     builderExpanded: false,
@@ -213,20 +225,37 @@ export function workspaceUiReducer(
         ...(action.backtestTab !== undefined ? { backtestTab: action.backtestTab } : {}),
       };
 
-    case 'SYNC_POPSTATE':
+    case 'SYNC_POPSTATE': {
+      const keepSelectedPortfolio = action.hydratedPortfolioKeys.has(
+        state.config.selectedPortfolioKey
+      );
       return {
         ...state,
         activePage: action.activePage,
         backtestTab: action.backtestTab,
+        activeBacktestKey: null,
+        hiddenSeries: action.hiddenSeries,
+        selectedStrategyKey: action.selectedStrategyKey,
         scale: action.scale,
         chartDateRange: action.chartDateRange,
         showRebalances: action.showRebalances,
         rebalanceFilterState: action.strategyFilter
-          ? { kind: 'initial_url', strategy: action.strategyFilter }
-          : state.rebalanceFilterState?.kind === 'initial_url'
-            ? null
-            : state.rebalanceFilterState,
+          ? {
+              kind: 'initial_url',
+              strategy: action.strategyFilter,
+              selectedStrategyKey: action.selectedStrategyKey,
+            }
+          : null,
+        pinnedRebalancesState: null,
+        config: {
+          ...state.config,
+          selectedPortfolioKey: keepSelectedPortfolio
+            ? state.config.selectedPortfolioKey
+            : action.selectedPortfolioKey,
+          benchmarkTicker: action.benchmarkTicker,
+        },
       };
+    }
 
     case 'SET_CONFIG': {
       const next = typeof action.updater === 'function' ? action.updater(state.config) : action.updater;
@@ -615,30 +644,36 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     removeActiveBacktest,
     saveStrategy,
     deleteStrategy,
+    hydrateFromUrlSearch,
   } = usePortfolioStore();
 
   const [ui, dispatchUi] = useReducer(workspaceUiReducer, initialStore, createInitialWorkspaceUiState);
 
-  // Sync browser Back/Forward navigation for both pathname and URL chart parameters
+  // Sync browser Back/Forward navigation across pathname, ?d= portfolios/backtests, and chart UI state
   useEffect(() => {
     const onPopState = () => {
-      const parsed = parseChartUrlState(window.location.search);
+      const hydrated = hydrateFromUrlSearch(window.location.search);
       dispatchUi({
         type: 'SYNC_POPSTATE',
         activePage: parsePageFromPathname(window.location.pathname),
         backtestTab: parseBacktestTabFromPathname(window.location.pathname),
-        scale: parsed.scale,
+        hiddenSeries: hydrated.hidden,
+        selectedStrategyKey: hydrated.initialSelectedStrategyKey,
+        selectedPortfolioKey: hydrated.selectedPortfolioKey,
+        hydratedPortfolioKeys: new Set(hydrated.portfolios.map(portfolioKey)),
+        benchmarkTicker: hydrated.urlState.benchmarkTicker ?? DEFAULT_BENCHMARK_TICKER,
+        scale: hydrated.urlState.scale,
         chartDateRange: {
-          startDate: parsed.startDate ?? '',
-          endDate: parsed.endDate ?? '',
+          startDate: hydrated.urlState.startDate ?? '',
+          endDate: hydrated.urlState.endDate ?? '',
         },
-        showRebalances: parsed.showRebalances,
-        strategyFilter: parsed.strategyFilter,
+        showRebalances: hydrated.urlState.showRebalances,
+        strategyFilter: hydrated.urlState.strategyFilter,
       });
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [hydrateFromUrlSearch]);
 
   const enabledBacktests = useMemo(
     () => backtests.filter((bt) => !ui.hiddenSeries[backtestKey(bt)]),
@@ -884,7 +919,7 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
       selectedRebalancePortfolio.strategy_metadata
     );
     if (ui.rebalanceFilterState.kind === 'initial_url') {
-      if (ui.selectedStrategyKey !== initialStore.initialSelectedStrategyKey) {
+      if (ui.selectedStrategyKey !== ui.rebalanceFilterState.selectedStrategyKey) {
         return EMPTY_REBALANCE_FILTER;
       }
       const initialStrategy = ui.rebalanceFilterState.strategy;
@@ -909,13 +944,12 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     ui.rebalanceFilterState,
     activeRebalancePortfolioKey,
     ui.selectedStrategyKey,
-    initialStore.initialSelectedStrategyKey,
   ]);
 
   const urlStrategyFilter: string | null = selectedRebalancePortfolio
     ? activeRebalanceFilter.strategy
     : ui.rebalanceFilterState?.kind === 'initial_url' &&
-        ui.selectedStrategyKey === initialStore.initialSelectedStrategyKey
+        ui.selectedStrategyKey === ui.rebalanceFilterState.selectedStrategyKey
       ? ui.rebalanceFilterState.strategy
       : null;
 
