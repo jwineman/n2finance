@@ -141,4 +141,24 @@ describe('PriceFeedsPage', () => {
     ).not.toBeInTheDocument();
     expect(screen.getByText('Modified')).toBeInTheDocument();
   });
+
+  it('uses Backfill Cutoff with At Ticker Launch (Auto) and Custom Date toggle labels for pre-inception stitches', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(screen.getByRole('button', { name: 'Edit price feed GDE' }));
+
+    expect(screen.getByText('Backfill Cutoff')).toBeInTheDocument();
+    const autoBtn = screen.getByRole('button', { name: /at ticker launch \(auto\)/i });
+    const customBtn = screen.getByRole('button', { name: /custom date/i });
+    expect(autoBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(customBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      screen.getByText(/uses backfill strictly before this date, then switches to live ticker prices/i)
+    ).toBeInTheDocument();
+
+    await user.click(customBtn);
+    expect(customBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText(/splice cutoff date/i)).toBeInTheDocument();
+  });
 });
