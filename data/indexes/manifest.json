@@ -34,19 +34,6 @@
       "sourceUrl": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/10_Portfolios_Prior_12_2_Daily_CSV.zip"
     },
     {
-      "symbol": "IDX-SGCTA",
-      "name": "Societe Generale CTA Index (Daily)",
-      "file": "sg-cta.csv",
-      "format": "generic_csv",
-      "dateColumn": "Date",
-      "valueColumn": "Close",
-      "valueKind": "level",
-      "minDate": "1970-01-01",
-      "optional": true,
-      "linkedEtfs": ["DBMF"],
-      "notes": "Download daily SG CTA Index CSV (e.g. from BarclayHedge / SG Prime Services) and save as data/indexes/sg-cta.csv with Date,Close (or set valueKind to 'return_pct' for daily % returns)."
-    },
-    {
       "symbol": "IDX-MARNX",
       "name": "Convergence Long/Short Equity Fund (Predecessor Mutual Fund NAV)",
       "file": "marnx.csv",

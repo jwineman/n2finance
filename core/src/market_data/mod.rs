@@ -14,8 +14,9 @@ pub use freshness::{
     merge_tail_bars, tail_refresh_start_ts,
 };
 pub use source::{
-    Backfill, BackfillSource, PriceFeedRule, PriceSource, SpliceBoundary, gde_backfill_portfolio,
-    rsbt_backfill_portfolio, rsst_backfill_portfolio,
+    Backfill, BackfillSource, InceptionMode, PriceFeedRule, PriceSource, SpliceBoundary,
+    dbmf_backfill_portfolio, gde_backfill_portfolio, rsbt_backfill_portfolio,
+    rsst_backfill_portfolio,
 };
 pub use stitch::{
     stitch_pre_inception_bars, synthesize_portfolio_bars, synthesize_portfolio_bars_with_catalog,

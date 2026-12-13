@@ -45,7 +45,9 @@ export type RiskFreeRate = { "kind": "historical" } | { "kind": "fixed", rate_pc
 
 export type SpliceBoundary = { "kind": "live_inception" } | { "kind": "before_date", date: string, };
 
-export type BackfillSource = { "kind": "ticker", symbol: string, } | { "kind": "stored_index", symbol: string, } | { "kind": "portfolio", portfolio: Portfolio, };
+export type InceptionMode = "common_start" | "available_slices";
+
+export type BackfillSource = { "kind": "ticker", symbol: string, } | { "kind": "stored_index", symbol: string, } | { "kind": "portfolio", portfolio: Portfolio, inception_mode?: InceptionMode, };
 
 export type PriceFeedRule = { "kind": "direct" } | { "kind": "proxy", source_symbol: string, label?: string, } | { "kind": "stitch", source: BackfillSource, label: string, fee_drag_bps: number, boundary: SpliceBoundary, };
 

@@ -4,7 +4,9 @@ import { isValidTickerSymbol, normalizeTickerSymbol } from '../tickerSymbol';
 import { computeBacktestSpecKey } from './backtest';
 import {
   applyPriceFeedOverride,
+  BUILT_IN_STORED_INDEXES,
   DEFAULT_PRICE_FEEDS,
+  formatPriceFeedSummary,
   loadPriceFeedOverrides,
   persistPriceFeedOverrides,
   removeOrDisablePriceFeed,
@@ -129,5 +131,81 @@ describe('priceFeed domain & DefiLlama ticker normalization', () => {
     );
     const decoded = parseChartUrlState(`?${params.toString()}`);
     expect(decoded.priceFeedOverrides).toEqual(overrides);
+  });
+
+  it('defines DBMF as a staggered synthetic portfolio with negative fee addback and drops IDX-SGCTA', () => {
+    expect(BUILT_IN_STORED_INDEXES.some((idx) => idx.symbol === 'IDX-SGCTA')).toBe(false);
+
+    const dbmf = DEFAULT_PRICE_FEEDS.DBMF;
+    expect(dbmf).toMatchObject({
+      kind: 'stitch',
+      fee_drag_bps: -75,
+      source: {
+        kind: 'portfolio',
+        inception_mode: 'available_slices',
+      },
+    });
+    expect(formatPriceFeedSummary(dbmf)).toMatch(
+      /CTA Mutual Fund Basket \(1\.35x\) · staggered inception.*before live inception · \+75 bps\/yr fee addback/i
+    );
+
+    const validNegative = validatePriceFeedOverride({}, 'CTA', {
+      kind: 'stitch',
+      source: {
+        kind: 'portfolio',
+        portfolio: {
+          name: 'Mini CTA',
+          slices: [
+            { kind: 'ticker', symbol: 'RYMFX', weight: 50 },
+            { kind: 'ticker', symbol: 'AQMIX', weight: 50 },
+          ],
+        },
+        inception_mode: 'available_slices',
+      },
+      label: 'Mini CTA',
+      fee_drag_bps: -75,
+      boundary: { kind: 'live_inception' },
+    });
+    expect(validNegative.ok).toBe(true);
+    if (validNegative.ok && validNegative.normalizedRule.kind === 'stitch') {
+      expect(validNegative.normalizedRule.fee_drag_bps).toBe(-75);
+      expect(validNegative.normalizedRule.source).toMatchObject({
+        kind: 'portfolio',
+        inception_mode: 'available_slices',
+      });
+    }
+
+    const tooNegative = validatePriceFeedOverride({}, 'CTA', {
+      kind: 'stitch',
+      source: { kind: 'ticker', symbol: 'RYMFX' },
+      label: 'RYMFX',
+      fee_drag_bps: -3000,
+      boundary: { kind: 'live_inception' },
+    });
+    expect(tooNegative.ok).toBe(false);
+
+    // common_start is omitted on normalization so it matches wire defaults
+    const commonStart = validatePriceFeedOverride({}, 'CTA', {
+      kind: 'stitch',
+      source: {
+        kind: 'portfolio',
+        portfolio: {
+          name: 'Mini CTA',
+          slices: [{ kind: 'ticker', symbol: 'RYMFX', weight: 100 }],
+        },
+        inception_mode: 'common_start',
+      },
+      label: 'Mini CTA',
+      fee_drag_bps: 0,
+      boundary: { kind: 'live_inception' },
+    });
+    expect(commonStart.ok).toBe(true);
+    if (
+      commonStart.ok &&
+      commonStart.normalizedRule.kind === 'stitch' &&
+      commonStart.normalizedRule.source.kind === 'portfolio'
+    ) {
+      expect(commonStart.normalizedRule.source.inception_mode).toBeUndefined();
+    }
   });
 });

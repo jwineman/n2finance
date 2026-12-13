@@ -1,4 +1,10 @@
-import type { BackfillSource, Portfolio, PriceFeedRule, SpliceBoundary } from '../../types';
+import type {
+  BackfillSource,
+  InceptionMode,
+  Portfolio,
+  PriceFeedRule,
+  SpliceBoundary,
+} from '../../types';
 import { getStorage, ISO_DATE_PATTERN } from '../../utils';
 import {
   isValidTickerSymbol,
@@ -21,12 +27,6 @@ export interface BuiltInStoredIndex {
 }
 
 export const BUILT_IN_STORED_INDEXES: readonly BuiltInStoredIndex[] = [
-  {
-    symbol: 'IDX-SGCTA',
-    label: 'SG CTA',
-    description: 'Societe Generale CTA Index (Daily managed futures benchmark)',
-    linkedEtfs: ['DBMF'],
-  },
   {
     symbol: 'IDX-MARNX',
     label: 'MARNX',
@@ -89,6 +89,41 @@ function makeStackedBackfillPortfolio(
   };
 }
 
+function makeDbmfBackfillPortfolio(): Portfolio {
+  return {
+    name: 'CTA Mutual Fund Basket (1.35x)',
+    slices: [
+      { kind: 'ticker', symbol: 'RYMFX', weight: 25 },
+      { kind: 'ticker', symbol: 'AQMIX', weight: 25 },
+      { kind: 'ticker', symbol: 'PQTIX', weight: 25 },
+      { kind: 'ticker', symbol: 'ABYIX', weight: 25 },
+    ],
+    strategies: [
+      {
+        kind: 'leverage',
+        name: 'Fixed Leverage 1.35x Daily (^IRX + 0%)',
+        mode: {
+          mode: 'fixed_ratio',
+          target_leverage: 1.35,
+          check_frequency: 'daily',
+        },
+        borrow_rate: {
+          kind: 'risk_free_plus_spread',
+          spread_pct: 0,
+        },
+      },
+      {
+        kind: 'time_based_rebalance',
+        name: 'Rebalance Daily',
+        schedule: {
+          mode: 'calendar',
+          cadence: 'daily',
+        },
+      },
+    ],
+  };
+}
+
 /**
  * Built-in catalog defaults mirroring `core/src/catalog.rs` (`AssetCatalog::default()`).
  */
@@ -96,13 +131,6 @@ export const DEFAULT_PRICE_FEEDS: Readonly<Record<string, PriceFeedRule>> = {
   GLDM: { kind: 'proxy', source_symbol: 'GLD' },
   IBIT: { kind: 'proxy', source_symbol: 'BTC-USD' },
   ETHB: { kind: 'proxy', source_symbol: 'ETH-USD' },
-  DBMF: {
-    kind: 'stitch',
-    source: { kind: 'stored_index', symbol: 'IDX-SGCTA' },
-    label: 'SG CTA',
-    fee_drag_bps: 0,
-    boundary: { kind: 'live_inception' },
-  },
   CLSE: {
     kind: 'stitch',
     source: { kind: 'stored_index', symbol: 'IDX-MARNX' },
@@ -129,6 +157,17 @@ export const DEFAULT_PRICE_FEEDS: Readonly<Record<string, PriceFeedRule>> = {
     source: { kind: 'stored_index', symbol: 'IDX-KF-USMOM' },
     label: 'Ken French US Momentum',
     fee_drag_bps: 13,
+    boundary: { kind: 'live_inception' },
+  },
+  DBMF: {
+    kind: 'stitch',
+    source: {
+      kind: 'portfolio',
+      portfolio: makeDbmfBackfillPortfolio(),
+      inception_mode: 'available_slices',
+    },
+    label: 'CTA Mutual Fund Basket (1.35x)',
+    fee_drag_bps: -75,
     boundary: { kind: 'live_inception' },
   },
   GDE: {
@@ -188,7 +227,11 @@ function isValidBackfillSource(raw: unknown): raw is BackfillSource {
     return typeof c.symbol === 'string' && isValidStoredIndexSymbol(c.symbol);
   }
   if (c.kind === 'portfolio') {
-    return isValidPortfolio(c.portfolio);
+    const validMode =
+      c.inception_mode === undefined ||
+      c.inception_mode === 'common_start' ||
+      c.inception_mode === 'available_slices';
+    return isValidPortfolio(c.portfolio) && validMode;
   }
   return false;
 }
@@ -211,7 +254,7 @@ export function isValidPriceFeedRule(raw: unknown): raw is PriceFeedRule {
       typeof c.label === 'string' &&
       typeof bps === 'number' &&
       Number.isFinite(bps) &&
-      bps >= 0 &&
+      bps >= -MAX_PRICE_FEED_FEE_DRAG_BPS &&
       bps <= MAX_PRICE_FEED_FEE_DRAG_BPS &&
       (c.boundary === undefined || isValidSpliceBoundary(c.boundary))
     );
@@ -237,13 +280,22 @@ export function normalizePriceFeedRule(rule: PriceFeedRule): PriceFeedRule {
       ? { kind: 'ticker', symbol: normalizeTickerSymbol(rule.source.symbol) }
       : rule.source.kind === 'stored_index'
         ? { kind: 'stored_index', symbol: rule.source.symbol.trim().toUpperCase() }
-        : { kind: 'portfolio', portfolio: normalizePortfolio(rule.source.portfolio) };
+        : {
+            kind: 'portfolio',
+            portfolio: normalizePortfolio(rule.source.portfolio),
+            ...(rule.source.inception_mode === 'available_slices'
+              ? { inception_mode: 'available_slices' as InceptionMode }
+              : {}),
+          };
 
   const fallbackLabel =
     source.kind === 'portfolio' ? source.portfolio.name : source.symbol;
   const cleanLabel = (rule.label.trim() || fallbackLabel).slice(0, 80);
   const cleanBps = Number(
-    Math.min(MAX_PRICE_FEED_FEE_DRAG_BPS, Math.max(0, rule.fee_drag_bps || 0)).toFixed(4)
+    Math.min(
+      MAX_PRICE_FEED_FEE_DRAG_BPS,
+      Math.max(-MAX_PRICE_FEED_FEE_DRAG_BPS, rule.fee_drag_bps || 0)
+    ).toFixed(4)
   );
   const boundary: SpliceBoundary =
     rule.boundary?.kind === 'before_date'
@@ -487,12 +539,19 @@ export function formatPriceFeedSummary(rule: PriceFeedRule): string {
       ? rule.source.symbol
       : rule.source.kind === 'stored_index'
         ? `${rule.label} (${rule.source.symbol})`
-        : `Synthetic portfolio (${rule.source.portfolio.name})`;
+        : `Synthetic portfolio (${rule.source.portfolio.name}${
+            rule.source.inception_mode === 'available_slices' ? ' · staggered inception' : ''
+          })`;
   const boundaryPart =
     rule.boundary.kind === 'before_date'
       ? `before ${rule.boundary.date}`
       : 'before live inception';
-  const feePart = rule.fee_drag_bps > 0 ? ` · ${rule.fee_drag_bps} bps/yr drag` : '';
+  const feePart =
+    rule.fee_drag_bps > 0
+      ? ` · ${rule.fee_drag_bps} bps/yr drag`
+      : rule.fee_drag_bps < 0
+        ? ` · +${Math.abs(rule.fee_drag_bps)} bps/yr fee addback`
+        : '';
   return `Stitch ${sourcePart} ${boundaryPart}${feePart}`;
 }
 

@@ -9,8 +9,9 @@ use crate::benchmarks::{BENCHMARKS, BenchmarkDef};
 use crate::error::BacktestError;
 use crate::fees::resolve_expense_ratio_with_map;
 use crate::market_data::{
-    Backfill, BackfillSource, PriceFeedRule, PriceSource, SpliceBoundary, gde_backfill_portfolio,
-    rsbt_backfill_portfolio, rsst_backfill_portfolio,
+    Backfill, BackfillSource, InceptionMode, PriceFeedRule, PriceSource, SpliceBoundary,
+    dbmf_backfill_portfolio, gde_backfill_portfolio, rsbt_backfill_portfolio,
+    rsst_backfill_portfolio,
 };
 use crate::portfolio::Portfolio;
 use crate::yahoo_parse::normalize_ticker;
@@ -168,14 +169,33 @@ impl AssetCatalog {
         self
     }
 
-    /// Registers a synthetic [`Portfolio`] pre-inception backfill for `logical_symbol`.
+    /// Registers a synthetic [`Portfolio`] pre-inception backfill using [`InceptionMode::CommonStart`].
     #[must_use]
     pub fn with_portfolio_backfill(
+        self,
+        logical_symbol: impl Into<String>,
+        portfolio: Portfolio,
+        label: impl Into<String>,
+        fee_drag_bps: f64,
+    ) -> Self {
+        self.with_portfolio_backfill_mode(
+            logical_symbol,
+            portfolio,
+            label,
+            fee_drag_bps,
+            InceptionMode::CommonStart,
+        )
+    }
+
+    /// Registers a synthetic [`Portfolio`] pre-inception backfill with an explicit [`InceptionMode`].
+    #[must_use]
+    pub fn with_portfolio_backfill_mode(
         mut self,
         logical_symbol: impl Into<String>,
         portfolio: Portfolio,
         label: impl Into<String>,
         fee_drag_bps: f64,
+        inception_mode: InceptionMode,
     ) -> Self {
         let sym = logical_symbol.into();
         self.proxies.remove(&sym);
@@ -185,6 +205,7 @@ impl AssetCatalog {
             Backfill {
                 source: BackfillSource::Portfolio {
                     portfolio: Box::new(portfolio),
+                    inception_mode,
                 },
                 label: label.into(),
                 fee_drag_bps,
@@ -285,11 +306,11 @@ impl AssetCatalog {
                     boundary,
                 } => {
                     if !fee_drag_bps.is_finite()
-                        || *fee_drag_bps < 0.0
+                        || *fee_drag_bps < -MAX_PRICE_FEED_FEE_DRAG_BPS
                         || *fee_drag_bps > MAX_PRICE_FEED_FEE_DRAG_BPS
                     {
                         return Err(BacktestError::Validation(format!(
-                            "Price feed fee_drag_bps for '{target}' must be between 0 and {MAX_PRICE_FEED_FEE_DRAG_BPS}."
+                            "Price feed fee_drag_bps for '{target}' must be between -{MAX_PRICE_FEED_FEE_DRAG_BPS} and {MAX_PRICE_FEED_FEE_DRAG_BPS}."
                         )));
                     }
                     let clean_boundary = match boundary {
@@ -339,7 +360,10 @@ impl AssetCatalog {
                                 norm_idx,
                             )
                         }
-                        BackfillSource::Portfolio { portfolio } => {
+                        BackfillSource::Portfolio {
+                            portfolio,
+                            inception_mode,
+                        } => {
                             let validated = portfolio.validate()?;
                             if validated.leaf_tickers().iter().any(|leaf| leaf == &target) {
                                 return Err(BacktestError::Validation(format!(
@@ -350,6 +374,7 @@ impl AssetCatalog {
                             (
                                 BackfillSource::Portfolio {
                                     portfolio: Box::new(validated),
+                                    inception_mode: *inception_mode,
                                 },
                                 fallback,
                             )
@@ -384,7 +409,7 @@ impl AssetCatalog {
             return match &backfill.source {
                 BackfillSource::Ticker { symbol } => vec![symbol.clone()],
                 BackfillSource::StoredIndex { .. } => Vec::new(),
-                BackfillSource::Portfolio { portfolio } => portfolio.leaf_tickers(),
+                BackfillSource::Portfolio { portfolio, .. } => portfolio.leaf_tickers(),
             };
         }
         Vec::new()
@@ -487,12 +512,18 @@ impl Default for AssetCatalog {
             .with_proxy("IBIT", "BTC-USD", "BTC-USD")
             .with_proxy("ETHB", "ETH-USD", "ETH-USD")
             // Pre-inception store-only index stitches
-            .with_index_backfill("DBMF", "IDX-SGCTA", "SG CTA", 0.0)
             .with_index_backfill("CLSE", "IDX-MARNX", "MARNX", 0.0)
             .with_index_backfill("AVUV", "IDX-KF-USSV", "Ken French US Small Value", 25.0)
             .with_index_backfill("AVDV", "IDX-KF-INTLSV", "Ken French Intl Small Value", 36.0)
             .with_index_backfill("SPMO", "IDX-KF-USMOM", "Ken French US Momentum", 13.0)
             // Pre-inception synthetic portfolio stitches
+            .with_portfolio_backfill_mode(
+                "DBMF",
+                dbmf_backfill_portfolio(),
+                "CTA Mutual Fund Basket (1.35x)",
+                -75.0,
+                InceptionMode::AvailableSlices,
+            )
             .with_portfolio_backfill("GDE", gde_backfill_portfolio(), "90% SPY + 90% GLD", 0.0)
             .with_portfolio_backfill(
                 "RSBT",

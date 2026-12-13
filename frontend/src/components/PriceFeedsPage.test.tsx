@@ -107,4 +107,38 @@ describe('PriceFeedsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Delete price feed HYPE' }));
     expect(screen.queryByText(/full history → dl:coingecko:hyperliquid/i)).not.toBeInTheDocument();
   });
+
+  it('displays DBMF as a staggered synthetic portfolio with fee addback and supports editing its inception mode and negative bps', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    expect(screen.getByText('DBMF')).toBeInTheDocument();
+    expect(
+      screen.getByText(/CTA Mutual Fund Basket \(1\.35x\) · staggered inception/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/\+75 bps\/yr fee addback/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Edit price feed DBMF' }));
+
+    const inceptionGroup = screen.getByRole('group', { name: /holding inception mode/i });
+    const staggeredBtn = within(inceptionGroup).getByRole('button', {
+      name: /available slices \(staggered\)/i,
+    });
+    const commonBtn = within(inceptionGroup).getByRole('button', { name: /common start/i });
+    expect(staggeredBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const feeInput = screen.getByLabelText(/annual fee drag/i);
+    expect(feeInput).toHaveValue(-75);
+
+    await user.click(commonBtn);
+    await user.clear(feeInput);
+    await user.type(feeInput, '-50');
+    await user.click(screen.getByRole('button', { name: /update price feed/i }));
+
+    expect(screen.getByText(/\+50 bps\/yr fee addback/i)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/CTA Mutual Fund Basket \(1\.35x\) · staggered inception/i)
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Modified')).toBeInTheDocument();
+  });
 });
