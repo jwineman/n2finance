@@ -76,6 +76,10 @@ pub struct ChartQuery {
     pub scale: ChartScale,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    /// Strategy filter label enabled on the chart (`sf`), e.g. `"Trend 21/126d Weekly"`.
+    pub strategy_filter: Option<String>,
+    /// Index into [`Self::custom_backtests`] of the backtest the chart had selected (`sel`).
+    pub selected_custom: Option<usize>,
 }
 
 /// Open Graph & Twitter Card metadata for an HTML page response.
@@ -126,6 +130,27 @@ struct CompressedShareEnvelope {
     s: Option<String>,
     #[serde(default)]
     e: Option<String>,
+    /// Selected series: built-in ticker (string) or 0-based index into `c` (number).
+    #[serde(default)]
+    sel: Option<serde_json::Value>,
+    /// Active chart strategy filter label.
+    #[serde(default)]
+    sf: Option<String>,
+}
+
+/// Maximum characters kept from a shared strategy filter label (mirrors the frontend).
+const MAX_STRATEGY_FILTER_CHARS: usize = 120;
+
+/// Trims, strips control characters, and caps a shared strategy filter label; `None` if blank.
+fn sanitize_strategy_filter(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_STRATEGY_FILTER_CHARS)
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 fn percent_decode(raw: &str) -> String {
@@ -484,14 +509,23 @@ fn decode_compressed_share(encoded: &str) -> Option<ChartQuery> {
     }
 
     let mut custom_backtests = Vec::new();
-    for item in envelope.c {
+    // Original `c` index of each decoded backtest, so `sel` still points at the right one when
+    // invalid entries were skipped.
+    let mut original_indices = Vec::new();
+    for (original_idx, item) in envelope.c.into_iter().enumerate() {
         if custom_backtests.len() >= MAX_OG_CUSTOM_PORTFOLIOS {
             break;
         }
         if let Some(bt) = decode_compact_payload(item, SharePayloadFormat::CompactV1) {
             custom_backtests.push(bt);
+            original_indices.push(original_idx);
         }
     }
+    let selected_custom = envelope
+        .sel
+        .as_ref()
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|sel| original_indices.iter().position(|&orig| orig as u64 == sel));
 
     if built_in_benchmarks.is_empty() && custom_backtests.is_empty() {
         return None;
@@ -507,6 +541,8 @@ fn decode_compressed_share(encoded: &str) -> Option<ChartQuery> {
         },
         start_date: envelope.s.filter(|s| is_iso_date(s.trim())),
         end_date: envelope.e.filter(|e| is_iso_date(e.trim())),
+        strategy_filter: envelope.sf.as_deref().and_then(sanitize_strategy_filter),
+        selected_custom,
     })
 }
 
@@ -637,6 +673,8 @@ impl ChartQuery {
             log_scale: bool,
             start: Option<&'a str>,
             end: Option<&'a str>,
+            strategy_filter: Option<&'a str>,
+            selected_custom: Option<usize>,
         }
 
         let canonical = CanonicalQuery {
@@ -654,6 +692,8 @@ impl ChartQuery {
             log_scale: self.scale == ChartScale::Log,
             start: self.start_date.as_deref(),
             end: self.end_date.as_deref(),
+            strategy_filter: self.strategy_filter.as_deref(),
+            selected_custom: self.selected_custom,
         };
         let json = serde_json::to_vec(&canonical).unwrap_or_default();
         let compressed = miniz_oxide::deflate::compress_to_vec(&json, 6);
@@ -674,6 +714,8 @@ impl ChartQuery {
                 scale: ChartScale::Linear,
                 start_date: None,
                 end_date: None,
+                strategy_filter: None,
+                selected_custom: None,
             };
         }
 
@@ -753,6 +795,8 @@ impl ChartQuery {
             scale,
             start_date,
             end_date,
+            strategy_filter: None,
+            selected_custom: None,
         }
     }
 
@@ -1125,5 +1169,66 @@ mod tests {
 
         let parsed = ChartQuery::parse(&format!("?d={encoded}"));
         assert_eq!(parsed.built_in_benchmarks, vec!["VTI"]);
+    }
+
+    fn d_param(json: &str) -> String {
+        let deflated = miniz_oxide::deflate::compress_to_vec(json.as_bytes(), 9);
+        URL_SAFE_NO_PAD.encode(&deflated)
+    }
+
+    const TWO_BACKTESTS: &str = r#""c":[{"n":"A","a":[["SPY",100]]},{"n":"B","a":[["QQQ",100]]}]"#;
+
+    #[test]
+    fn decodes_strategy_filter_and_selected_backtest_from_d_param() {
+        let json = format!(r#"{{"v":1,{TWO_BACKTESTS},"sel":1,"sf":"Trend 21/126d Weekly"}}"#);
+
+        let parsed = ChartQuery::parse(&format!("?d={}", d_param(&json)));
+
+        assert_eq!(
+            parsed.strategy_filter.as_deref(),
+            Some("Trend 21/126d Weekly")
+        );
+        assert_eq!(parsed.selected_custom, Some(1));
+    }
+
+    #[test]
+    fn strategy_filter_is_sanitized_and_blank_filters_are_dropped() {
+        let long = "x".repeat(300);
+        let json = format!(r#"{{"v":1,{TWO_BACKTESTS},"sf":"  Trend\u0007 A  "}}"#);
+        let parsed = ChartQuery::parse(&format!("?d={}", d_param(&json)));
+        assert_eq!(parsed.strategy_filter.as_deref(), Some("Trend A"));
+
+        let json = format!(r#"{{"v":1,{TWO_BACKTESTS},"sf":"{long}"}}"#);
+        let parsed = ChartQuery::parse(&format!("?d={}", d_param(&json)));
+        assert_eq!(parsed.strategy_filter.map(|f| f.chars().count()), Some(120));
+
+        let json = format!(r#"{{"v":1,{TWO_BACKTESTS},"sf":"   "}}"#);
+        assert_eq!(
+            ChartQuery::parse(&format!("?d={}", d_param(&json))).strategy_filter,
+            None
+        );
+    }
+
+    #[test]
+    fn selection_that_is_a_benchmark_or_out_of_range_selects_no_custom_backtest() {
+        for sel in [r#""SPY""#, "7", "-1"] {
+            let json = format!(r#"{{"v":1,"b":["SPY"],{TWO_BACKTESTS},"sel":{sel}}}"#);
+            let parsed = ChartQuery::parse(&format!("?d={}", d_param(&json)));
+            assert_eq!(parsed.selected_custom, None, "sel={sel}");
+        }
+    }
+
+    #[test]
+    fn strategy_filter_changes_the_canonical_cache_key_so_previews_do_not_collide() {
+        let base = format!(r#"{{"v":1,{TWO_BACKTESTS}}}"#);
+        let filtered = format!(r#"{{"v":1,{TWO_BACKTESTS},"sf":"Trend"}}"#);
+        let other_selection = format!(r#"{{"v":1,{TWO_BACKTESTS},"sf":"Trend","sel":1}}"#);
+
+        let key = |json: &str| {
+            ChartQuery::parse(&format!("?d={}", d_param(json))).canonical_cache_query()
+        };
+
+        assert_ne!(key(&base), key(&filtered));
+        assert_ne!(key(&filtered), key(&other_selection));
     }
 }

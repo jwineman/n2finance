@@ -4,12 +4,13 @@
 //! `wasm32-unknown-unknown`) using anti-aliased thick line segments, a crisp 5x7 bitmap font,
 //! and standard zlib-compressed RGB PNG encoding.
 
+use crate::og_overlay::{OgOverlay, OverlaySource, TrendRegime, build_overlay};
 use crate::share::{ChartQuery, ChartScale};
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
 use backtester_core::benchmarks::{benchmark_color_hex, benchmark_label};
 use backtester_core::error::BacktestError;
 use backtester_core::market_data::MarketData;
-use backtester_core::models::RiskFreeRate;
+use backtester_core::models::{PortfolioResult, RiskFreeRate};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use std::collections::BTreeMap;
 
@@ -60,6 +61,8 @@ pub struct OgSeries {
     pub cagr: f64,
     pub sharpe: f64,
     pub is_primary: bool,
+    /// Strategy-filter overlay (trend shading or rebalance pins) drawn for this series.
+    pub overlay: OgOverlay,
 }
 
 /// Complete input specification for rendering an 800x420 Open Graph PNG.
@@ -69,6 +72,8 @@ pub struct OgChartInput {
     pub dates: Vec<String>,
     pub series: Vec<OgSeries>,
     pub scale: ChartScale,
+    /// Name of the strategy filter shown in the subtitle when an overlay is active.
+    pub strategy_label: Option<String>,
 }
 
 const BG_OUTER: Rgb = Rgb::from_hex(0x060a12);
@@ -108,6 +113,12 @@ impl Canvas {
             height,
             pixels,
         }
+    }
+
+    #[cfg(test)]
+    fn pixel(&self, x: usize, y: usize) -> Rgb {
+        let idx = (y * self.width + x) * 3;
+        Rgb(self.pixels[idx], self.pixels[idx + 1], self.pixels[idx + 2])
     }
 
     #[inline]
@@ -448,6 +459,27 @@ fn compute_nice_ticks(min_v: f64, max_v: f64, scale: ChartScale) -> (f64, f64, V
 /// Renders an 800x420 Open Graph PNG chart card for the supplied aligned equity series.
 #[must_use]
 pub fn render_og_chart_png(input: &OgChartInput) -> Vec<u8> {
+    render_canvas(input).encode_png()
+}
+
+const TREND_FULL: Rgb = Rgb::from_hex(0x10b981);
+const TREND_HALF: Rgb = Rgb::from_hex(0xeab308);
+const TREND_CASH: Rgb = Rgb::from_hex(0xf43f5e);
+const PIN_COLOR: Rgb = Rgb::from_hex(0x38bdf8);
+/// Matches the interactive chart's `ReferenceArea` fill opacity for trend regimes.
+const TREND_BAND_ALPHA: f32 = 0.15;
+/// Upper bound on drawn rebalance pins so very active strategies stay legible and cheap.
+const MAX_OVERLAY_PINS: usize = 200;
+
+fn trend_color(regime: TrendRegime) -> Rgb {
+    match regime {
+        TrendRegime::Full => TREND_FULL,
+        TrendRegime::Half => TREND_HALF,
+        TrendRegime::Cash => TREND_CASH,
+    }
+}
+
+fn render_canvas(input: &OgChartInput) -> Canvas {
     let mut canvas = Canvas::new(OG_WIDTH as usize, OG_HEIGHT as usize, BG_OUTER);
 
     // Outer dark fintech card
@@ -473,7 +505,11 @@ pub fn render_og_chart_png(input: &OgChartInput) -> Vec<u8> {
         ChartScale::Linear => "Linear",
         ChartScale::Log => "Log",
     };
-    let subtitle = format!("{start_label} to {end_label}  |  {scale_label}");
+    let mut subtitle = format!("{start_label} to {end_label}  |  {scale_label}");
+    if let Some(label) = &input.strategy_label {
+        let short: String = label.chars().take(40).collect();
+        subtitle.push_str(&format!("  |  {short}"));
+    }
     canvas.draw_text(34, 50, &subtitle, 1, SUBTITLE_COLOR);
 
     let brand = "PORTFOLIO BACKTESTER";
@@ -567,6 +603,26 @@ pub fn render_og_chart_png(input: &OgChartInput) -> Vec<u8> {
         (plot_bottom as f64 - norm * plot_h) as f32
     };
 
+    let n_points = input.dates.len();
+    let x_at = |idx: usize| -> i32 {
+        plot_left + ((idx as f64 / (n_points.max(2) - 1) as f64) * plot_w).round() as i32
+    };
+    let overlay_series = input.series.iter().find(|s| s.overlay != OgOverlay::None);
+
+    // Trend allocation shading sits behind gridlines and curves.
+    if let Some(series) = overlay_series
+        && let OgOverlay::TrendBands(bands) = &series.overlay
+    {
+        for band in bands {
+            let color = trend_color(band.regime);
+            for px in x_at(band.start_idx)..=x_at(band.end_idx) {
+                for py in plot_top..=plot_bottom {
+                    canvas.blend_pixel(px, py, color, TREND_BAND_ALPHA);
+                }
+            }
+        }
+    }
+
     // Gridlines + Y-axis labels
     for &tick in &y_ticks {
         let y = map_y(tick).round() as i32;
@@ -650,7 +706,26 @@ pub fn render_og_chart_png(input: &OgChartInput) -> Vec<u8> {
         }
     }
 
-    canvas.encode_png()
+    // Rebalance pins for the active discrete-strategy filter: dashed line + dot on the curve.
+    if let Some(series) = overlay_series
+        && let OgOverlay::EventPins(pins) = &series.overlay
+    {
+        let step = pins.len().div_ceil(MAX_OVERLAY_PINS).max(1);
+        for &idx in pins.iter().step_by(step) {
+            let Some(&value) = series.values.get(idx) else {
+                continue;
+            };
+            let x = x_at(idx);
+            for y in plot_top..=plot_bottom {
+                if (y - plot_top) % 7 < 4 {
+                    canvas.blend_pixel(x, y, PIN_COLOR, 0.78);
+                }
+            }
+            canvas.fill_circle(x as f32, map_y(value), 3.4, PIN_COLOR);
+        }
+    }
+
+    canvas
 }
 
 /// Runs all custom backtests + built-in benchmarks in `query` against `market_data`, aligns them
@@ -668,6 +743,8 @@ pub fn build_og_chart(
         color: Rgb,
         is_primary: bool,
         points: BTreeMap<String, f64>,
+        /// Backtest details used to derive the strategy-filter overlay (selected custom only).
+        overlay_source: Option<PortfolioResult>,
     }
 
     let mut curves: Vec<PlottedCurve> = Vec::new();
@@ -683,6 +760,8 @@ pub fn build_og_chart(
             rf_schedule,
             market_data,
         ) {
+            let is_overlay_target =
+                query.strategy_filter.is_some() && idx == query.selected_custom.unwrap_or(0);
             let mut points = BTreeMap::new();
             for pt in &resp.series {
                 if pt.value.is_finite() && pt.value > 0.0 {
@@ -695,6 +774,7 @@ pub fn build_og_chart(
                     color: CUSTOM_SERIES_PALETTE[idx % CUSTOM_SERIES_PALETTE.len()],
                     is_primary: true,
                     points,
+                    overlay_source: is_overlay_target.then_some(resp.portfolio),
                 });
             }
         }
@@ -714,6 +794,7 @@ pub fn build_og_chart(
                     color: benchmark_color(ticker),
                     is_primary: false,
                     points,
+                    overlay_source: None,
                 });
             }
         }
@@ -785,6 +866,20 @@ pub fn build_og_chart(
                 (out.metrics.cagr, out.metrics.sharpe_ratio)
             });
 
+        let overlay = match (&query.strategy_filter, &curve.overlay_source) {
+            (Some(filter), Some(portfolio)) => build_overlay(
+                filter,
+                OverlaySource {
+                    strategies: &portfolio.strategies,
+                    metadata: &portfolio.strategy_metadata,
+                    events: &portfolio.rebalance_events,
+                    telemetry: &portfolio.strategy_telemetry,
+                },
+                &dates,
+            ),
+            _ => OgOverlay::None,
+        };
+
         og_series.push(OgSeries {
             label: curve.label,
             color: curve.color,
@@ -792,6 +887,7 @@ pub fn build_og_chart(
             cagr,
             sharpe,
             is_primary: curve.is_primary,
+            overlay,
         });
     }
 
@@ -801,11 +897,17 @@ pub fn build_og_chart(
         ));
     }
 
+    let strategy_label = query
+        .strategy_filter
+        .clone()
+        .filter(|_| og_series.iter().any(|s| s.overlay != OgOverlay::None));
+
     Ok(render_og_chart_png(&OgChartInput {
         title: "Growth of $10,000".to_string(),
         dates,
         series: og_series,
         scale: query.scale,
+        strategy_label,
     }))
 }
 
@@ -1080,6 +1182,7 @@ mod tests {
                     cagr: 0.241,
                     sharpe: 1.62,
                     is_primary: true,
+                    overlay: OgOverlay::None,
                 },
                 OgSeries {
                     label: "Kai Wealth ±3% rebalance".to_string(),
@@ -1088,6 +1191,7 @@ mod tests {
                     cagr: 0.104,
                     sharpe: 1.98,
                     is_primary: true,
+                    overlay: OgOverlay::None,
                 },
                 OgSeries {
                     label: "S&P 500".to_string(),
@@ -1096,9 +1200,11 @@ mod tests {
                     cagr: 0.152,
                     sharpe: 0.94,
                     is_primary: false,
+                    overlay: OgOverlay::None,
                 },
             ],
             scale: ChartScale::Linear,
+            strategy_label: None,
         });
 
         // PNG signature
@@ -1124,5 +1230,149 @@ mod tests {
         assert!(lo.is_finite() && hi.is_finite() && hi > lo);
         assert!(!ticks.is_empty());
         assert!(ticks.iter().all(|t| t.is_finite()));
+    }
+
+    fn flat_input(overlay: OgOverlay) -> OgChartInput {
+        let n = 61;
+        let dates: Vec<String> = (0..n)
+            .map(|i| format!("2024-{:02}-{:02}", i / 28 + 1, i % 28 + 1))
+            .collect();
+        // Gently rising so the curve stays low-left/high-right, away from the sampled top strip.
+        let values: Vec<f64> = (0..n).map(|i| 10_000.0 + 20.0 * i as f64).collect();
+        OgChartInput {
+            title: "Growth".to_string(),
+            dates,
+            series: vec![OgSeries {
+                label: "Portfolio".to_string(),
+                color: CUSTOM_SERIES_PALETTE[0],
+                values,
+                cagr: 0.1,
+                sharpe: 1.0,
+                is_primary: true,
+                overlay,
+            }],
+            scale: ChartScale::Linear,
+            strategy_label: None,
+        }
+    }
+
+    // Plot region: x 86..760 (60 intervals), top strip y=108 is inside the plot, above any curve.
+    const PROBE_Y: usize = 108;
+    const PLOT_LEFT: usize = 86;
+
+    #[test]
+    fn trend_bands_tint_the_plot_with_the_regime_color() {
+        use crate::og_overlay::TrendBand;
+        let plain = render_canvas(&flat_input(OgOverlay::None)).pixel(PLOT_LEFT + 100, PROBE_Y);
+        let shaded = |regime| {
+            render_canvas(&flat_input(OgOverlay::TrendBands(vec![TrendBand {
+                start_idx: 0,
+                end_idx: 60,
+                regime,
+            }])))
+            .pixel(PLOT_LEFT + 100, PROBE_Y)
+        };
+
+        let (full, half, cash) = (
+            shaded(TrendRegime::Full),
+            shaded(TrendRegime::Half),
+            shaded(TrendRegime::Cash),
+        );
+
+        let delta = |c: Rgb| {
+            (
+                i32::from(c.0) - i32::from(plain.0),
+                i32::from(c.1) - i32::from(plain.1),
+                i32::from(c.2) - i32::from(plain.2),
+            )
+        };
+        let (fr, fg, _) = delta(full);
+        let (hr, hg, _) = delta(half);
+        let (cr, cg, _) = delta(cash);
+
+        assert!(
+            fg > 0 && fg > fr * 2,
+            "full should add mostly green: {plain:?} -> {full:?}"
+        );
+        assert!(
+            hr > 0 && hg > 0 && (hr - hg).abs() < hr,
+            "half should add yellow (red+green): {plain:?} -> {half:?}"
+        );
+        assert!(
+            cr > 0 && cr > cg * 2,
+            "cash should add mostly red: {plain:?} -> {cash:?}"
+        );
+    }
+
+    #[test]
+    fn trend_bands_only_cover_their_own_date_range() {
+        use crate::og_overlay::TrendBand;
+        let canvas = render_canvas(&flat_input(OgOverlay::TrendBands(vec![TrendBand {
+            start_idx: 0,
+            end_idx: 20,
+            regime: TrendRegime::Cash,
+        }])));
+        let plain = render_canvas(&flat_input(OgOverlay::None));
+
+        // idx 10 is inside the band, idx 50 is outside it.
+        assert_ne!(
+            canvas.pixel(PLOT_LEFT + 224, PROBE_Y),
+            plain.pixel(PLOT_LEFT + 224, PROBE_Y)
+        );
+        assert_eq!(
+            canvas.pixel(PLOT_LEFT + 561, PROBE_Y),
+            plain.pixel(PLOT_LEFT + 561, PROBE_Y)
+        );
+    }
+
+    #[test]
+    fn event_pins_draw_a_vertical_marker_only_at_the_event_date() {
+        let pin_x = PLOT_LEFT + 337; // idx 30 of 60 intervals across 674px
+        let with_pin = render_canvas(&flat_input(OgOverlay::EventPins(vec![30])));
+        let plain = render_canvas(&flat_input(OgOverlay::None));
+
+        // Dash pattern: rows with (y - plot_top) % 7 < 4 are painted; plot_top = 102.
+        assert_ne!(with_pin.pixel(pin_x, 103), plain.pixel(pin_x, 103));
+        assert_eq!(
+            with_pin.pixel(pin_x + 40, 103),
+            plain.pixel(pin_x + 40, 103)
+        );
+    }
+
+    #[test]
+    fn strategy_label_appears_in_the_subtitle_row_only_when_provided() {
+        let mut input = flat_input(OgOverlay::None);
+        let without = render_canvas(&input).pixels;
+        input.strategy_label = Some("Trend 21/126d".to_string());
+
+        assert_ne!(render_canvas(&input).pixels, without);
+    }
+
+    #[test]
+    fn overlay_png_stays_compact() {
+        use crate::og_overlay::TrendBand;
+        let png = render_og_chart_png(&flat_input(OgOverlay::TrendBands(vec![
+            TrendBand {
+                start_idx: 0,
+                end_idx: 20,
+                regime: TrendRegime::Full,
+            },
+            TrendBand {
+                start_idx: 20,
+                end_idx: 40,
+                regime: TrendRegime::Half,
+            },
+            TrendBand {
+                start_idx: 40,
+                end_idx: 60,
+                regime: TrendRegime::Cash,
+            },
+        ])));
+
+        assert!(
+            png.len() < 150_000,
+            "unexpectedly large PNG: {} bytes",
+            png.len()
+        );
     }
 }
