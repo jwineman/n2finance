@@ -25,7 +25,7 @@ pub use stitch::{
 use crate::catalog::AssetCatalog;
 use crate::error::MarketDataError;
 use crate::models::{DailyBar, PriceSeries, TickerCoverage, TickerMetadata};
-use crate::onchain::parse_canonical_onchain;
+use crate::onchain::{parse_canonical_onchain, parse_defillama_coingecko_id};
 use crate::yahoo_parse::normalize_ticker;
 use futures_util::future::join_all;
 use std::collections::HashMap;
@@ -33,12 +33,37 @@ use std::future::Future;
 
 /// Maximum number of concurrent upstream [`PriceApi`] fetches per [`MarketData::load`] batch.
 pub const MAX_CONCURRENT_UPSTREAM_FETCHES: usize = 4;
+/// Maximum number of total deduplicated source symbols resolved (even from cache) in a single
+/// request, preventing KV/disk read storms from large transitive `price_feeds` graphs before
+/// fetch-budget checks run.
+pub const MAX_TOTAL_SOURCE_SYMBOLS: usize = 48;
 /// Maximum number of cold (uncached) ticker fetches allowed in a single request.
-/// Sized above the largest starter portfolio (11 unique feeds including `^IRX`) and custom
+/// Sized above the largest starter portfolio (15 unique feeds including `DBMF` + `^IRX`) and custom
 /// stitched pairs while staying safely under Cloudflare Workers' 50-subrequest free-tier cap.
 pub const MAX_UNCACHED_FETCHES_PER_REQUEST: usize = 16;
-/// Stricter cold-fetch cap for on-chain DEX assets (each up to 11 subrequests).
+/// Stricter cold-fetch cap for on-chain DEX assets (each up to 8 HTTP subrequests).
 pub const MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST: usize = 3;
+/// Maximum weighted upstream subrequest cost for cold fetches (including Phase 2.5 auto-DefiLlama):
+/// Yahoo = 1, DefiLlama = 3, GeckoTerminal on-chain = 8. Leaves headroom for KV reads/writes
+/// under Cloudflare Workers' 50-subrequest free-tier limit.
+pub const MAX_UPSTREAM_SUBREQUEST_WEIGHT_PER_REQUEST: usize = 36;
+/// Maximum number of stale cached series incrementally tail-refreshed in a single request
+/// (excess stale entries are served from cache until a subsequent request).
+pub const MAX_STALE_REFRESHES_PER_REQUEST: usize = 16;
+
+const WEIGHT_YAHOO_FETCH: usize = 1;
+const WEIGHT_DEFILLAMA_FETCH: usize = 3;
+const WEIGHT_ONCHAIN_FETCH: usize = 8;
+
+fn upstream_fetch_weight(normalized_symbol: &str) -> usize {
+    if parse_canonical_onchain(normalized_symbol).is_some() {
+        WEIGHT_ONCHAIN_FETCH
+    } else if parse_defillama_coingecko_id(normalized_symbol).is_some() {
+        WEIGHT_DEFILLAMA_FETCH
+    } else {
+        WEIGHT_YAHOO_FETCH
+    }
+}
 
 /// Immutable historical market data keyed by logical portfolio/benchmark ticker.
 #[derive(Debug, Clone, Default)]
@@ -173,6 +198,12 @@ impl MarketData {
         catalog: &AssetCatalog,
     ) -> Result<Self, MarketDataError> {
         let source_symbols = stitch::deduplicated_source_symbols(logical_tickers, catalog);
+        if source_symbols.len() > MAX_TOTAL_SOURCE_SYMBOLS {
+            return Err(MarketDataError::FetchBudgetExceeded {
+                requested: source_symbols.len(),
+                limit: MAX_TOTAL_SOURCE_SYMBOLS,
+            });
+        }
         let mut normalized_sources = Vec::with_capacity(source_symbols.len());
         for raw_sym in source_symbols {
             let normalized = normalize_ticker(&raw_sym)?;
@@ -232,8 +263,20 @@ impl MarketData {
                 limit: MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST,
             });
         }
+        let phase2_subrequest_weight: usize = misses
+            .iter()
+            .map(|(_, norm)| upstream_fetch_weight(norm))
+            .sum();
+        if phase2_subrequest_weight > MAX_UPSTREAM_SUBREQUEST_WEIGHT_PER_REQUEST {
+            return Err(MarketDataError::FetchBudgetExceeded {
+                requested: misses.len(),
+                limit: MAX_UPSTREAM_SUBREQUEST_WEIGHT_PER_REQUEST / WEIGHT_DEFILLAMA_FETCH,
+            });
+        }
 
-        // Phase 1.5: incrementally tail-refresh stale cached entries.
+        // Phase 1.5: incrementally tail-refresh up to MAX_STALE_REFRESHES_PER_REQUEST stale
+        // cached entries (any excess stale entries continue to be served from cache).
+        stale_hits.truncate(MAX_STALE_REFRESHES_PER_REQUEST);
         for chunk in stale_hits.chunks(MAX_CONCURRENT_UPSTREAM_FETCHES) {
             let tail_tasks = chunk.iter().map(|(raw_sym, norm, overlap_ts)| async move {
                 let res = api.fetch_range(norm, *overlap_ts, now_unix_secs).await;
@@ -363,6 +406,13 @@ impl MarketData {
                 } else {
                     dl_misses.push(dl_sym);
                 }
+            }
+
+            let remaining_weight =
+                MAX_UPSTREAM_SUBREQUEST_WEIGHT_PER_REQUEST.saturating_sub(phase2_subrequest_weight);
+            let max_auto_dl_fetches = remaining_weight / WEIGHT_DEFILLAMA_FETCH;
+            if dl_misses.len() > max_auto_dl_fetches {
+                dl_misses.truncate(max_auto_dl_fetches);
             }
 
             if !dl_misses.is_empty() {

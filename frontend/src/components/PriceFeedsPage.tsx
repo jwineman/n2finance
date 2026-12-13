@@ -31,6 +31,7 @@ import { TickerAutocomplete } from './TickerAutocomplete';
 
 interface PriceFeedsPageProps {
   priceFeedOverrides: Readonly<Record<string, PriceFeedRule>>;
+  isViewingSharedFeeds?: boolean;
   portfolios: readonly Portfolio[];
   onSavePriceFeed: (
     targetSymbol: string,
@@ -40,6 +41,8 @@ interface PriceFeedsPageProps {
   onDisableOrDeletePriceFeed: (targetSymbol: string) => void;
   onResetPriceFeed: (targetSymbol: string) => void;
   onResetAllPriceFeeds: () => void;
+  onRestoreSavedPriceFeeds?: () => void;
+  onSaveSharedPriceFeeds?: () => void;
 }
 
 type FeedMode = 'proxy' | 'stitch';
@@ -110,11 +113,14 @@ function statusBadgeLabel(status: PriceFeedEntry['status']): string {
 
 export function PriceFeedsPage({
   priceFeedOverrides,
+  isViewingSharedFeeds = false,
   portfolios,
   onSavePriceFeed,
   onDisableOrDeletePriceFeed,
   onResetPriceFeed,
   onResetAllPriceFeeds,
+  onRestoreSavedPriceFeeds,
+  onSaveSharedPriceFeeds,
 }: PriceFeedsPageProps) {
   useTickerDisplayLabelsVersion();
 
@@ -375,6 +381,41 @@ export function PriceFeedsPage({
           </button>
         </div>
       </div>
+
+      {isViewingSharedFeeds && (
+        <div
+          role="status"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100"
+        >
+          <p className="min-w-0 flex-1">
+            Viewing price feeds from a shared link — changes stay scoped to this tab and your
+            saved local feeds are unchanged.
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            {onRestoreSavedPriceFeeds && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRestoreSavedPriceFeeds();
+                  resetForm();
+                }}
+                className="cursor-pointer rounded-lg border border-amber-400/50 bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-semibold text-amber-100 transition hover:bg-slate-800"
+              >
+                Restore Saved Feeds
+              </button>
+            )}
+            {onSaveSharedPriceFeeds && (
+              <button
+                type="button"
+                onClick={onSaveSharedPriceFeeds}
+                className="cursor-pointer rounded-lg bg-amber-400 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 transition hover:bg-amber-300"
+              >
+                Save to My Library
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         {/* Left: Configured Price Feeds List */}

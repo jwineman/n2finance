@@ -16,17 +16,43 @@ use chrono::NaiveDate;
 use futures_util::future::join_all;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Hard per-request cap on total synthetic portfolio regime backtest executions across all
+/// `BackfillSource::Portfolio` rules so adversarial DAGs / staggered baskets cannot exhaust CPU.
+pub(crate) const MAX_SYNTHETIC_PORTFOLIO_RUNS_PER_REQUEST: usize = 48;
+
+struct SynthesisContext {
+    resolved_tickers: HashMap<String, Option<Vec<DailyBar>>>,
+    remaining_runs: usize,
+}
+
+impl SynthesisContext {
+    fn new() -> Self {
+        Self {
+            resolved_tickers: HashMap::new(),
+            remaining_runs: MAX_SYNTHETIC_PORTFOLIO_RUNS_PER_REQUEST,
+        }
+    }
+}
+
 fn collect_source_symbols_recursive(
     ticker: &str,
     catalog: &AssetCatalog,
     depth: usize,
     visiting: &mut HashSet<String>,
+    best_depth: &mut HashMap<String, usize>,
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
 ) {
-    if depth > MAX_PRICE_FEED_CHAIN_DEPTH || !visiting.insert(ticker.to_string()) {
+    if depth > MAX_PRICE_FEED_CHAIN_DEPTH {
         return;
     }
+    if best_depth.get(ticker).is_some_and(|&prev| prev <= depth) {
+        return;
+    }
+    if !visiting.insert(ticker.to_string()) {
+        return;
+    }
+    best_depth.insert(ticker.to_string(), depth);
 
     let source = catalog.resolve_price_source(ticker);
     let primary = source.primary_symbol().to_string();
@@ -35,7 +61,15 @@ fn collect_source_symbols_recursive(
     }
 
     if let PriceSource::Proxy { source_symbol, .. } = &source {
-        collect_source_symbols_recursive(source_symbol, catalog, depth + 1, visiting, seen, out);
+        collect_source_symbols_recursive(
+            source_symbol,
+            catalog,
+            depth + 1,
+            visiting,
+            best_depth,
+            seen,
+            out,
+        );
     } else if let PriceSource::Live {
         backfill: Some(backfill),
         ..
@@ -43,7 +77,15 @@ fn collect_source_symbols_recursive(
     {
         match &backfill.source {
             BackfillSource::Ticker { symbol } => {
-                collect_source_symbols_recursive(symbol, catalog, depth + 1, visiting, seen, out);
+                collect_source_symbols_recursive(
+                    symbol,
+                    catalog,
+                    depth + 1,
+                    visiting,
+                    best_depth,
+                    seen,
+                    out,
+                );
             }
             BackfillSource::StoredIndex { .. } => {}
             BackfillSource::Portfolio { portfolio, .. } => {
@@ -53,6 +95,7 @@ fn collect_source_symbols_recursive(
                         catalog,
                         depth + 1,
                         visiting,
+                        best_depth,
                         seen,
                         out,
                     );
@@ -73,9 +116,18 @@ pub(super) fn deduplicated_source_symbols(
 ) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut visiting: HashSet<String> = HashSet::new();
+    let mut best_depth: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::with_capacity(logical_tickers.len());
     for ticker in logical_tickers {
-        collect_source_symbols_recursive(ticker, catalog, 0, &mut visiting, &mut seen, &mut out);
+        collect_source_symbols_recursive(
+            ticker,
+            catalog,
+            0,
+            &mut visiting,
+            &mut best_depth,
+            &mut seen,
+            &mut out,
+        );
     }
     out
 }
@@ -85,12 +137,20 @@ fn collect_backfill_index_symbols_recursive(
     catalog: &AssetCatalog,
     depth: usize,
     visiting: &mut HashSet<String>,
+    best_depth: &mut HashMap<String, usize>,
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
 ) {
-    if depth > MAX_PRICE_FEED_CHAIN_DEPTH || !visiting.insert(ticker.to_string()) {
+    if depth > MAX_PRICE_FEED_CHAIN_DEPTH {
         return;
     }
+    if best_depth.get(ticker).is_some_and(|&prev| prev <= depth) {
+        return;
+    }
+    if !visiting.insert(ticker.to_string()) {
+        return;
+    }
+    best_depth.insert(ticker.to_string(), depth);
 
     let source = catalog.resolve_price_source(ticker);
     if let PriceSource::Proxy { source_symbol, .. } = &source {
@@ -99,6 +159,7 @@ fn collect_backfill_index_symbols_recursive(
             catalog,
             depth + 1,
             visiting,
+            best_depth,
             seen,
             out,
         );
@@ -119,6 +180,7 @@ fn collect_backfill_index_symbols_recursive(
                     catalog,
                     depth + 1,
                     visiting,
+                    best_depth,
                     seen,
                     out,
                 );
@@ -130,6 +192,7 @@ fn collect_backfill_index_symbols_recursive(
                         catalog,
                         depth + 1,
                         visiting,
+                        best_depth,
                         seen,
                         out,
                     );
@@ -147,6 +210,7 @@ pub(super) fn deduplicated_backfill_symbols(
 ) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut visiting = HashSet::new();
+    let mut best_depth: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::new();
     for ticker in logical_tickers {
         collect_backfill_index_symbols_recursive(
@@ -154,6 +218,7 @@ pub(super) fn deduplicated_backfill_symbols(
             catalog,
             0,
             &mut visiting,
+            &mut best_depth,
             &mut seen,
             &mut out,
         );
@@ -297,16 +362,23 @@ fn resolve_ticker_bars_recursive(
     backfills_by_source: &HashMap<String, Vec<DailyBar>>,
     catalog: &AssetCatalog,
     depth: usize,
+    ctx: &mut SynthesisContext,
 ) -> Option<Vec<DailyBar>> {
     if depth > MAX_PRICE_FEED_CHAIN_DEPTH {
         return None;
     }
+    if let Some(cached) = ctx.resolved_tickers.get(ticker) {
+        return cached.clone();
+    }
 
     let source = catalog.resolve_price_source(ticker);
     let primary_sym = source.primary_symbol();
-    let (series, _) = series_by_source.get(primary_sym)?;
+    let Some((series, _)) = series_by_source.get(primary_sym) else {
+        ctx.resolved_tickers.insert(ticker.to_string(), None);
+        return None;
+    };
 
-    match source {
+    let resolved = match source {
         PriceSource::Proxy { source_symbol, .. } => {
             if let Some(chained) = resolve_ticker_bars_recursive(
                 &source_symbol,
@@ -314,31 +386,34 @@ fn resolve_ticker_bars_recursive(
                 backfills_by_source,
                 catalog,
                 depth + 1,
+                ctx,
             ) {
-                return Some(chained);
+                Some(chained)
+            } else {
+                Some(series.bars.clone())
             }
-            Some(series.bars.clone())
         }
         PriceSource::Live {
             backfill: Some(backfill),
             ..
         } => {
             let bf_bars = match &backfill.source {
-                BackfillSource::StoredIndex { .. } => {
-                    backfills_by_source.get(&backfill.lookup_key()).cloned()
-                }
+                BackfillSource::StoredIndex { .. } => backfills_by_source
+                    .get(&backfill.lookup_key(ticker))
+                    .cloned(),
                 BackfillSource::Ticker { symbol } => resolve_ticker_bars_recursive(
                     symbol,
                     series_by_source,
                     backfills_by_source,
                     catalog,
                     depth + 1,
+                    ctx,
                 ),
                 BackfillSource::Portfolio {
                     portfolio,
                     inception_mode,
                 } => backfills_by_source
-                    .get(&backfill.lookup_key())
+                    .get(&backfill.lookup_key(ticker))
                     .cloned()
                     .or_else(|| {
                         let splice_cutoff = match &backfill.boundary {
@@ -355,6 +430,7 @@ fn resolve_ticker_bars_recursive(
                             splice_cutoff,
                             catalog,
                             depth + 1,
+                            ctx,
                         )
                     }),
             };
@@ -366,12 +442,17 @@ fn resolve_ticker_bars_recursive(
                     &backfill.boundary,
                 )
             {
-                return Some(stitched);
+                Some(stitched)
+            } else {
+                Some(series.bars.clone())
             }
-            Some(series.bars.clone())
         }
         PriceSource::Live { backfill: None, .. } => Some(series.bars.clone()),
-    }
+    };
+
+    ctx.resolved_tickers
+        .insert(ticker.to_string(), resolved.clone());
+    resolved
 }
 
 fn slice_leaf_tickers(slice: &PortfolioSlice) -> Vec<String> {
@@ -388,7 +469,13 @@ fn run_single_portfolio_regime(
     start_date: Option<&str>,
     end_date: Option<&str>,
     catalog: &AssetCatalog,
+    ctx: &mut SynthesisContext,
 ) -> Option<Vec<DailyBar>> {
+    if ctx.remaining_runs == 0 {
+        return None;
+    }
+    ctx.remaining_runs -= 1;
+
     let rf_schedule = RiskFreeSchedule::from_rate(RiskFreeRate::Historical, irx_bars);
     let sub_market_data = MarketData::from_bars(sub_bars);
 
@@ -422,6 +509,7 @@ fn run_single_portfolio_regime(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn synthesize_portfolio_bars_inner(
     spec: Portfolio,
     inception_mode: InceptionMode,
@@ -430,8 +518,9 @@ fn synthesize_portfolio_bars_inner(
     max_end_date: Option<&str>,
     catalog: &AssetCatalog,
     depth: usize,
+    ctx: &mut SynthesisContext,
 ) -> Option<Vec<DailyBar>> {
-    if depth > MAX_PRICE_FEED_CHAIN_DEPTH {
+    if depth > MAX_PRICE_FEED_CHAIN_DEPTH || ctx.remaining_runs == 0 {
         return None;
     }
 
@@ -450,6 +539,7 @@ fn synthesize_portfolio_bars_inner(
                     stored_backfills,
                     catalog,
                     depth + 1,
+                    ctx,
                 )?;
                 let slice = match max_end_date {
                     Some(cutoff) => {
@@ -463,7 +553,7 @@ fn synthesize_portfolio_bars_inner(
                 }
                 sub_bars.insert(ticker.clone(), slice.to_vec());
             }
-            run_single_portfolio_regime(spec, sub_bars, irx_bars, None, max_end_date, catalog)
+            run_single_portfolio_regime(spec, sub_bars, irx_bars, None, max_end_date, catalog, ctx)
         }
         InceptionMode::AvailableSlices => {
             // Resolve available bars for each leaf ticker up through `max_end_date`.
@@ -478,6 +568,7 @@ fn synthesize_portfolio_bars_inner(
                     stored_backfills,
                     catalog,
                     depth + 1,
+                    ctx,
                 ) {
                     let slice = match max_end_date {
                         Some(cutoff) => {
@@ -532,6 +623,9 @@ fn synthesize_portfolio_bars_inner(
 
             let mut accumulated: Option<Vec<DailyBar>> = None;
             for (idx, regime_start) in milestones.iter().enumerate() {
+                if ctx.remaining_runs == 0 {
+                    break;
+                }
                 let active: Vec<&PortfolioSlice> = available_slices
                     .iter()
                     .filter(|(_, start)| start.as_str() <= regime_start.as_str())
@@ -570,6 +664,7 @@ fn synthesize_portfolio_bars_inner(
                     Some(regime_start.as_str()),
                     regime_end,
                     catalog,
+                    ctx,
                 ) else {
                     continue;
                 };
@@ -623,6 +718,7 @@ pub fn synthesize_portfolio_bars_with_catalog(
     max_end_date: Option<&str>,
     catalog: &AssetCatalog,
 ) -> Option<Vec<DailyBar>> {
+    let mut ctx = SynthesisContext::new();
     synthesize_portfolio_bars_inner(
         spec,
         InceptionMode::CommonStart,
@@ -631,6 +727,7 @@ pub fn synthesize_portfolio_bars_with_catalog(
         max_end_date,
         catalog,
         0,
+        &mut ctx,
     )
 }
 
@@ -639,6 +736,7 @@ fn populate_ticker_backfills(
     series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
     backfills_by_source: &mut HashMap<String, Vec<DailyBar>>,
     catalog: &AssetCatalog,
+    ctx: &mut SynthesisContext,
 ) {
     let mut resolved_entries: Vec<(String, Vec<DailyBar>)> = Vec::new();
     let mut scheduled: HashSet<String> = HashSet::new();
@@ -655,14 +753,19 @@ fn populate_ticker_backfills(
         let BackfillSource::Ticker { symbol } = &backfill.source else {
             continue;
         };
-        let key = backfill.lookup_key();
+        let key = backfill.lookup_key(ticker);
         if backfills_by_source.contains_key(&key) || !scheduled.insert(key.clone()) {
             continue;
         }
 
-        if let Some(bars) =
-            resolve_ticker_bars_recursive(symbol, series_by_source, backfills_by_source, catalog, 0)
-        {
+        if let Some(bars) = resolve_ticker_bars_recursive(
+            symbol,
+            series_by_source,
+            backfills_by_source,
+            catalog,
+            0,
+            ctx,
+        ) {
             resolved_entries.push((key, bars));
         }
     }
@@ -677,6 +780,7 @@ fn populate_synthetic_backfills(
     series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
     backfills_by_source: &mut HashMap<String, Vec<DailyBar>>,
     catalog: &AssetCatalog,
+    ctx: &mut SynthesisContext,
 ) {
     let mut synthesized_entries: Vec<(String, Vec<DailyBar>)> = Vec::new();
     let mut scheduled: HashSet<String> = HashSet::new();
@@ -691,7 +795,7 @@ fn populate_synthetic_backfills(
             continue;
         };
 
-        let key = backfill.lookup_key();
+        let key = backfill.lookup_key(ticker);
         let BackfillSource::Portfolio {
             portfolio,
             inception_mode,
@@ -719,6 +823,7 @@ fn populate_synthetic_backfills(
             splice_cutoff,
             catalog,
             0,
+            ctx,
         ) {
             synthesized_entries.push((key, synthesized));
         }
@@ -735,17 +840,20 @@ pub(super) fn assemble_market_data(
     mut backfills_by_source: HashMap<String, Vec<DailyBar>>,
     catalog: &AssetCatalog,
 ) -> MarketData {
+    let mut ctx = SynthesisContext::new();
     populate_ticker_backfills(
         logical_tickers,
         &series_by_source,
         &mut backfills_by_source,
         catalog,
+        &mut ctx,
     );
     populate_synthetic_backfills(
         logical_tickers,
         &series_by_source,
         &mut backfills_by_source,
         catalog,
+        &mut ctx,
     );
 
     let mut bars_by_ticker = HashMap::with_capacity(logical_tickers.len());

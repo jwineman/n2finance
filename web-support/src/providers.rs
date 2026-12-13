@@ -456,6 +456,11 @@ impl<H: HttpClient> PriceApi for DefiLlamaPriceClient<H> {
         }
 
         let deduped = merge_onchain_bars(Vec::new(), all_bars);
+        if deduped.is_empty() {
+            return Err(MarketDataError::NotFound {
+                symbol: symbol.to_string(),
+            });
+        }
         Ok(build_defillama_price_series(symbol, cg_id, deduped)?)
     }
 
@@ -491,6 +496,11 @@ impl<H: HttpClient> PriceApi for DefiLlamaPriceClient<H> {
         };
         let page = parse_defillama_chart(symbol, cg_id, &body)?;
         let deduped = merge_onchain_bars(Vec::new(), page.bars);
+        if deduped.is_empty() {
+            return Err(MarketDataError::NotFound {
+                symbol: symbol.to_string(),
+            });
+        }
         Ok(build_defillama_price_series(symbol, cg_id, deduped)?)
     }
 }
@@ -1190,5 +1200,41 @@ mod tests {
             .expect_err("repeat lookup must still return NotFound from negative cache");
         assert!(matches!(second_err, MarketDataError::NotFound { .. }));
         assert_eq!(stub_http.count_matching("api.geckoterminal.com"), 2);
+    }
+
+    #[test]
+    fn defillama_empty_coins_returns_not_found_and_negatively_caches() {
+        use backtester_core::market_data::MarketData;
+
+        let symbol = "dl:coingecko:nonexistent-coin-xyz".to_string();
+        let log = SharedEventLog::new();
+        let stub_http = MapHttp::new(
+            &log,
+            &[(
+                "coins.llama.fi/chart/coingecko:nonexistent-coin-xyz",
+                r#"{"coins":{}}"#,
+            )],
+        );
+        let store = RecordingDataStore::new(&log);
+        let api = CompositePriceApi {
+            yahoo: RecordingPriceApi::new(),
+            onchain: GeckoTerminalPriceClient::new(&stub_http),
+            defillama: DefiLlamaPriceClient::new(&stub_http),
+        };
+
+        let tickers = vec![symbol.clone()];
+        let first_err = block_on(MarketData::load(&tickers, &api, &store, 1_797_000_000))
+            .expect_err("empty DefiLlama coins response must return NotFound");
+        assert!(matches!(first_err, MarketDataError::NotFound { .. }));
+        assert_eq!(stub_http.count_matching("coins.llama.fi"), 1);
+        assert!(
+            log.snapshot()
+                .contains(&format!("store:mark_missing:{symbol}"))
+        );
+
+        let second_err = block_on(MarketData::load(&tickers, &api, &store, 1_797_000_060))
+            .expect_err("repeat lookup must hit negative cache");
+        assert!(matches!(second_err, MarketDataError::NotFound { .. }));
+        assert_eq!(stub_http.count_matching("coins.llama.fi"), 1);
     }
 }

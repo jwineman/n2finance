@@ -2181,6 +2181,55 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     });
   });
 
+  it('isolates shared ?d= pf price feeds from saved localStorage even when edited, and restores saved feeds on demand', async () => {
+    const user = userEvent.setup();
+    const savedLocal = {
+      MYLOCAL: { kind: 'proxy' as const, source_symbol: 'SPY' },
+    };
+    window.localStorage.setItem(
+      'portfolio-backtester:price-feeds:v1',
+      JSON.stringify(savedLocal)
+    );
+
+    const sharedParams = buildChartSearchParams(
+      ['VT'],
+      {},
+      'linear',
+      true,
+      undefined,
+      [],
+      null,
+      null,
+      {
+        HYPE: { kind: 'proxy', source_symbol: 'dl:coingecko:hyperliquid', label: 'Hyperliquid' },
+      }
+    );
+    window.history.replaceState(null, '', `/price-feeds?${sharedParams.toString()}`);
+
+    render(<App />);
+
+    expect(
+      await screen.findByText(/viewing price feeds from a shared link/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText('HYPE')).toBeInTheDocument();
+
+    // Mutating a feed while viewing a shared link must NOT overwrite saved localStorage feeds
+    await user.click(screen.getByRole('button', { name: 'Disable default price feed GLDM' }));
+    expect(
+      JSON.parse(window.localStorage.getItem('portfolio-backtester:price-feeds:v1') ?? '{}')
+    ).toEqual(savedLocal);
+
+    // Explicitly restoring saved feeds reloads MYLOCAL and clears the shared-link banner
+    await user.click(screen.getByRole('button', { name: /restore saved feeds/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/viewing price feeds from a shared link/i)
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('MYLOCAL')).toBeInTheDocument();
+    expect(screen.queryByText('HYPE')).not.toBeInTheDocument();
+  });
+
   it('hydrates full ?d= portfolios, benchmarks, and chart UI on browser popstate without mutating localStorage', async () => {
     window.localStorage.clear();
 

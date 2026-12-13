@@ -16,8 +16,13 @@ import { isValidPortfolio, normalizePortfolio } from './portfolio';
 
 export const PRICE_FEEDS_STORAGE_KEY = 'portfolio-backtester:price-feeds:v1';
 export const MAX_PRICE_FEED_OVERRIDES = 32;
+export const MAX_USER_PORTFOLIO_BACKFILLS = 8;
 export const MAX_PRICE_FEED_FEE_DRAG_BPS = 2500;
 export const MAX_PRICE_FEED_CHAIN_DEPTH = 4;
+const RESERVED_RISK_FREE_TICKER = '^IRX';
+const MAX_BACKFILL_PORTFOLIO_DEPTH = 8;
+const MAX_BACKFILL_PORTFOLIO_SLICES = 20;
+const MAX_BACKFILL_PORTFOLIO_NODES = 40;
 
 export interface BuiltInStoredIndex {
   readonly symbol: string;
@@ -207,14 +212,73 @@ export function isValidStoredIndexSymbol(raw: string): boolean {
   return /^IDX-[A-Z0-9_-]{1,28}$/.test(trimmed);
 }
 
+function isValidCalendarIsoDate(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!ISO_DATE_PATTERN.test(trimmed)) return false;
+  const [yStr, mStr, dStr] = trimmed.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 function isValidSpliceBoundary(raw: unknown): raw is SpliceBoundary {
   if (!raw || typeof raw !== 'object') return false;
   const c = raw as Record<string, unknown>;
   if (c.kind === 'live_inception') return true;
   if (c.kind === 'before_date') {
-    return typeof c.date === 'string' && ISO_DATE_PATTERN.test(c.date.trim());
+    return typeof c.date === 'string' && isValidCalendarIsoDate(c.date);
   }
   return false;
+}
+
+function validateBackfillPortfolioTree(
+  portfolio: Portfolio,
+  depth: number,
+  nodeCounter: { count: number }
+): boolean {
+  if (depth > MAX_BACKFILL_PORTFOLIO_DEPTH) return false;
+  nodeCounter.count += 1;
+  if (nodeCounter.count > MAX_BACKFILL_PORTFOLIO_NODES) return false;
+  if (portfolio.slices.length === 0 || portfolio.slices.length > MAX_BACKFILL_PORTFOLIO_SLICES) {
+    return false;
+  }
+
+  let weightSum = 0;
+  const siblingTickers = new Set<string>();
+  for (const slice of portfolio.slices) {
+    if (!Number.isFinite(slice.weight) || slice.weight <= 0) return false;
+    weightSum += slice.weight;
+    if (slice.kind === 'ticker') {
+      if (!isValidTickerSymbol(slice.symbol)) return false;
+      const norm = normalizeTickerSymbol(slice.symbol);
+      if (siblingTickers.has(norm)) return false;
+      siblingTickers.add(norm);
+    } else {
+      if (!validateBackfillPortfolioTree(slice.portfolio, depth + 1, nodeCounter)) return false;
+    }
+  }
+  if (Math.abs(weightSum - 100) > 0.05) return false;
+
+  if (portfolio.strategies) {
+    for (const strategy of portfolio.strategies) {
+      if (
+        strategy.kind === 'trend_following' &&
+        strategy.cash_ticker !== undefined &&
+        strategy.cash_ticker !== null &&
+        strategy.cash_ticker.trim().length > 0 &&
+        !isValidTickerSymbol(strategy.cash_ticker)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function isValidBackfillSource(raw: unknown): raw is BackfillSource {
@@ -231,7 +295,11 @@ function isValidBackfillSource(raw: unknown): raw is BackfillSource {
       c.inception_mode === undefined ||
       c.inception_mode === 'common_start' ||
       c.inception_mode === 'available_slices';
-    return isValidPortfolio(c.portfolio) && validMode;
+    return (
+      validMode &&
+      isValidPortfolio(c.portfolio) &&
+      validateBackfillPortfolioTree(c.portfolio, 0, { count: 0 })
+    );
   }
   return false;
 }
@@ -315,16 +383,31 @@ export function priceFeedRulesEqual(a: PriceFeedRule, b: PriceFeedRule): boolean
   return JSON.stringify(normalizePriceFeedRule(a)) === JSON.stringify(normalizePriceFeedRule(b));
 }
 
-function collectLeafTickers(portfolio: Portfolio): string[] {
-  const out: string[] = [];
+function collectLeafTickersInto(portfolio: Portfolio, out: Set<string>): void {
   for (const slice of portfolio.slices) {
     if (slice.kind === 'ticker') {
-      out.push(normalizeTickerSymbol(slice.symbol));
+      out.add(normalizeTickerSymbol(slice.symbol));
     } else {
-      out.push(...collectLeafTickers(slice.portfolio));
+      collectLeafTickersInto(slice.portfolio, out);
     }
   }
-  return out;
+  if (portfolio.strategies) {
+    for (const strategy of portfolio.strategies) {
+      if (
+        strategy.kind === 'trend_following' &&
+        strategy.cash_ticker &&
+        strategy.cash_ticker.trim().length > 0
+      ) {
+        out.add(normalizeTickerSymbol(strategy.cash_ticker));
+      }
+    }
+  }
+}
+
+function collectLeafTickers(portfolio: Portfolio): string[] {
+  const seen = new Set<string>();
+  collectLeafTickersInto(portfolio, seen);
+  return [...seen];
 }
 
 function ruleDependencies(rule: PriceFeedRule): string[] {
@@ -337,41 +420,82 @@ function ruleDependencies(rule: PriceFeedRule): string[] {
 }
 
 function detectPriceFeedCycle(effective: Readonly<Record<string, PriceFeedRule>>): string | null {
-  function dfs(node: string, depth: number, visiting: string[]): string | null {
-    if (depth > MAX_PRICE_FEED_CHAIN_DEPTH) {
-      return `Price feed chain for "${node}" exceeds maximum depth of ${MAX_PRICE_FEED_CHAIN_DEPTH}.`;
+  // 3-color memoized DFS computing exact longest chain height in O(V + E), preventing
+  // exponential blowup on diamond/fan-out synthetic portfolio DAGs.
+  const visiting = new Set<string>();
+  const memoHeight = new Map<string, number>();
+
+  function dfs(node: string): { ok: true; height: number } | { ok: false; error: string } {
+    const cached = memoHeight.get(node);
+    if (cached !== undefined) {
+      return { ok: true, height: cached };
     }
-    if (visiting.includes(node)) {
-      return `Cyclic price feed detected involving "${node}".`;
+    if (visiting.has(node)) {
+      return { ok: false, error: `Cyclic price feed detected involving "${node}".` };
+    }
+    if (!Object.hasOwn(effective, node)) {
+      memoHeight.set(node, 0);
+      return { ok: true, height: 0 };
     }
     const rule = effective[node];
-    if (!rule) return null;
-    const nextVisiting = [...visiting, node];
+    visiting.add(node);
+    let maxChildHeight = -1;
     for (const dep of ruleDependencies(rule)) {
-      const err = dfs(dep, depth + 1, nextVisiting);
-      if (err) return err;
+      const res = dfs(dep);
+      if (!res.ok) return res;
+      if (res.height > maxChildHeight) {
+        maxChildHeight = res.height;
+      }
     }
-    return null;
+    visiting.delete(node);
+
+    const height = maxChildHeight < 0 ? 0 : maxChildHeight + 1;
+    if (height > MAX_PRICE_FEED_CHAIN_DEPTH) {
+      return {
+        ok: false,
+        error: `Price feed chain for "${node}" exceeds maximum depth of ${MAX_PRICE_FEED_CHAIN_DEPTH}.`,
+      };
+    }
+    memoHeight.set(node, height);
+    return { ok: true, height };
   }
 
   for (const ticker of Object.keys(effective)) {
-    const err = dfs(ticker, 0, []);
-    if (err) return err;
+    const res = dfs(ticker);
+    if (!res.ok) return res.error;
   }
   return null;
+}
+
+function countUserPortfolioBackfills(overrides: Readonly<Record<string, PriceFeedRule>>): number {
+  let count = 0;
+  for (const rule of Object.values(overrides)) {
+    if (rule.kind === 'stitch' && rule.source.kind === 'portfolio') {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function sanitizePriceFeedOverrides(raw: unknown): Record<string, PriceFeedRule> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, PriceFeedRule> = {};
   let count = 0;
+  let portfolioBackfillCount = 0;
   for (const [rawKey, rawRule] of Object.entries(raw as Record<string, unknown>)) {
     if (count >= MAX_PRICE_FEED_OVERRIDES) break;
     if (!isValidTickerSymbol(rawKey) || !isValidPriceFeedRule(rawRule)) continue;
     const key = normalizeTickerSymbol(rawKey);
+    if (key === RESERVED_RISK_FREE_TICKER) continue;
     const cleanRule = normalizePriceFeedRule(rawRule);
-    const defaultRule = DEFAULT_PRICE_FEEDS[key];
+    const defaultRule = Object.hasOwn(DEFAULT_PRICE_FEEDS, key)
+      ? DEFAULT_PRICE_FEEDS[key]
+      : undefined;
     if (defaultRule && priceFeedRulesEqual(cleanRule, defaultRule)) continue;
+    if (cleanRule.kind === 'stitch' && cleanRule.source.kind === 'portfolio') {
+      if (portfolioBackfillCount >= MAX_USER_PORTFOLIO_BACKFILLS) continue;
+      portfolioBackfillCount += 1;
+    }
     out[key] = cleanRule;
     count += 1;
   }
@@ -396,6 +520,12 @@ export function validatePriceFeedOverride(
     };
   }
   const target = normalizeTickerSymbol(rawTarget);
+  if (target === RESERVED_RISK_FREE_TICKER) {
+    return {
+      ok: false,
+      error: `"${RESERVED_RISK_FREE_TICKER}" is reserved for the risk-free rate benchmark and cannot be overridden.`,
+    };
+  }
   if (!isValidPriceFeedRule(rawRule)) {
     return { ok: false, error: 'Price feed rule contains invalid source, fee drag, or cutoff date.' };
   }
@@ -426,6 +556,12 @@ export function validatePriceFeedOverride(
       error: `At most ${MAX_PRICE_FEED_OVERRIDES} custom price feed rules can be saved at once.`,
     };
   }
+  if (countUserPortfolioBackfills(nextOverrides) > MAX_USER_PORTFOLIO_BACKFILLS) {
+    return {
+      ok: false,
+      error: `At most ${MAX_USER_PORTFOLIO_BACKFILLS} custom synthetic portfolio backfills can be saved at once.`,
+    };
+  }
 
   const effective: Record<string, PriceFeedRule> = { ...DEFAULT_PRICE_FEEDS, ...nextOverrides };
   const cycleErr = detectPriceFeedCycle(effective);
@@ -444,7 +580,9 @@ export function applyPriceFeedOverride(
   const key = normalizeTickerSymbol(targetSymbol);
   const clean = normalizePriceFeedRule(rule);
   const next = { ...overrides };
-  const defaultRule = DEFAULT_PRICE_FEEDS[key];
+  const defaultRule = Object.hasOwn(DEFAULT_PRICE_FEEDS, key)
+    ? DEFAULT_PRICE_FEEDS[key]
+    : undefined;
   if (defaultRule && priceFeedRulesEqual(clean, defaultRule)) {
     delete next[key];
   } else {
@@ -459,7 +597,7 @@ export function removeOrDisablePriceFeed(
 ): Record<string, PriceFeedRule> {
   const key = normalizeTickerSymbol(targetSymbol);
   const next = { ...overrides };
-  if (DEFAULT_PRICE_FEEDS[key]) {
+  if (Object.hasOwn(DEFAULT_PRICE_FEEDS, key)) {
     next[key] = { kind: 'direct' };
   } else {
     delete next[key];
@@ -472,7 +610,7 @@ export function resetPriceFeedToDefault(
   targetSymbol: string
 ): Record<string, PriceFeedRule> {
   const key = normalizeTickerSymbol(targetSymbol);
-  if (!(key in overrides)) return { ...overrides };
+  if (!Object.hasOwn(overrides, key)) return { ...overrides };
   const next = { ...overrides };
   delete next[key];
   return next;

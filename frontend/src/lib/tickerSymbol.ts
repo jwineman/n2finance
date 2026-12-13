@@ -16,23 +16,23 @@ export type OnChainNetworkSlug =
   | 'bsc'
   | 'robinhood';
 
-const ONCHAIN_NETWORK_ALIASES: Record<string, OnChainNetworkSlug> = {
-  base: 'base',
-  eth: 'eth',
-  ethereum: 'eth',
-  solana: 'solana',
-  sol: 'solana',
-  arbitrum: 'arbitrum',
-  arb: 'arbitrum',
-  polygon: 'polygon',
-  poly: 'polygon',
-  polygon_pos: 'polygon',
-  matic: 'polygon',
-  bsc: 'bsc',
-  bnb: 'bsc',
-  robinhood: 'robinhood',
-  rh: 'robinhood',
-};
+const ONCHAIN_NETWORK_ALIASES: ReadonlyMap<string, OnChainNetworkSlug> = new Map([
+  ['base', 'base'],
+  ['eth', 'eth'],
+  ['ethereum', 'eth'],
+  ['solana', 'solana'],
+  ['sol', 'solana'],
+  ['arbitrum', 'arbitrum'],
+  ['arb', 'arbitrum'],
+  ['polygon', 'polygon'],
+  ['poly', 'polygon'],
+  ['polygon_pos', 'polygon'],
+  ['matic', 'polygon'],
+  ['bsc', 'bsc'],
+  ['bnb', 'bsc'],
+  ['robinhood', 'robinhood'],
+  ['rh', 'robinhood'],
+]);
 
 const TRADITIONAL_TICKER_PATTERN = /^(?:\^[A-Z0-9]|[A-Z0-9])[A-Z0-9.\-^]{0,15}$/;
 const EVM_ADDRESS_PATTERN = /^0[xX]([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
@@ -102,7 +102,7 @@ function parseExplorerUrl(trimmed: string): ParsedOnChainAsset | null {
   }
 
   if (!rawChain || !rawAddr) return null;
-  const network = ONCHAIN_NETWORK_ALIASES[rawChain.toLowerCase()];
+  const network = ONCHAIN_NETWORK_ALIASES.get(rawChain.toLowerCase());
   if (!network) return null;
   const address = normalizeChainAddress(network, rawAddr);
   if (!address) return null;
@@ -125,7 +125,7 @@ export function parseOnChainTickerInput(raw: string): ParsedOnChainAsset | null 
   if (colonIdx <= 0) return null;
   const rawChain = trimmed.slice(0, colonIdx).trim().toLowerCase();
   const rawAddr = trimmed.slice(colonIdx + 1);
-  const network = ONCHAIN_NETWORK_ALIASES[rawChain];
+  const network = ONCHAIN_NETWORK_ALIASES.get(rawChain);
   if (!network) return null;
   const address = normalizeChainAddress(network, rawAddr);
   if (!address) return null;

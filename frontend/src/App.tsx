@@ -38,6 +38,7 @@ function AppShell() {
     portfolios,
     strategies,
     priceFeedOverrides,
+    priceFeedsFromUrl,
     portfolioFormState,
   } = state;
   const activePriceFeedCount = resolveEffectivePriceFeeds(priceFeedOverrides).filter(
@@ -223,11 +224,14 @@ function AppShell() {
             <Suspense fallback={<PageLoadingFallback />}>
               <PriceFeedsPage
                 priceFeedOverrides={priceFeedOverrides}
+                isViewingSharedFeeds={priceFeedsFromUrl}
                 portfolios={portfolios}
                 onSavePriceFeed={actions.handleSavePriceFeed}
                 onDisableOrDeletePriceFeed={actions.handleDisableOrDeletePriceFeed}
                 onResetPriceFeed={actions.handleResetPriceFeed}
                 onResetAllPriceFeeds={actions.handleResetAllPriceFeeds}
+                onRestoreSavedPriceFeeds={actions.handleRestoreSavedPriceFeeds}
+                onSaveSharedPriceFeeds={actions.handleSaveSharedPriceFeeds}
               />
             </Suspense>
           )}

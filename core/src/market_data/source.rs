@@ -196,12 +196,15 @@ pub struct Backfill {
 
 impl Backfill {
     /// Collision-free lookup key for this backfill's bar series in the materialized backfill map.
+    ///
+    /// Synthetic portfolio backfills are keyed by `logical_ticker` rather than display `label` so
+    /// two distinct rules sharing a label cannot overwrite or shadow each other within a request.
     #[must_use]
-    pub fn lookup_key(&self) -> String {
+    pub fn lookup_key(&self, logical_ticker: &str) -> String {
         match &self.source {
             BackfillSource::Ticker { symbol } => format!("ticker:{symbol}"),
             BackfillSource::StoredIndex { symbol } => format!("index:{symbol}"),
-            BackfillSource::Portfolio { .. } => format!("portfolio:{}", self.label),
+            BackfillSource::Portfolio { .. } => format!("portfolio:{logical_ticker}"),
         }
     }
 }
@@ -440,14 +443,16 @@ impl PriceSource {
             Self::Live {
                 backfill: Some(backfill),
                 ..
-            } => match backfills.get(&backfill.lookup_key()).and_then(|bf_bars| {
-                stitch_pre_inception_bars(
-                    &primary.bars,
-                    bf_bars,
-                    backfill.fee_drag_bps,
-                    &backfill.boundary,
-                )
-            }) {
+            } => match backfills
+                .get(&backfill.lookup_key(logical_ticker))
+                .and_then(|bf_bars| {
+                    stitch_pre_inception_bars(
+                        &primary.bars,
+                        bf_bars,
+                        backfill.fee_drag_bps,
+                        &backfill.boundary,
+                    )
+                }) {
                 Some((stitched, splice_date)) => (
                     stitched,
                     Some(format!("{} pre-{splice_date}", backfill.label)),

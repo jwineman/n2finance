@@ -8,10 +8,12 @@ import {
   DEFAULT_PRICE_FEEDS,
   formatPriceFeedSummary,
   loadPriceFeedOverrides,
+  MAX_USER_PORTFOLIO_BACKFILLS,
   persistPriceFeedOverrides,
   removeOrDisablePriceFeed,
   resetPriceFeedToDefault,
   resolveEffectivePriceFeeds,
+  sanitizePriceFeedOverrides,
   validatePriceFeedOverride,
 } from './priceFeed';
 
@@ -207,5 +209,99 @@ describe('priceFeed domain & DefiLlama ticker normalization', () => {
     ) {
       expect(commonStart.normalizedRule.source.inception_mode).toBeUndefined();
     }
+  });
+
+  it('rejects prototype network aliases, ^IRX overrides, impossible dates, cash_ticker cycles, and diamond DFS blowup', () => {
+    // Prototype-chain keys must never pass isValidTickerSymbol
+    expect(isValidTickerSymbol('constructor:0x0000000000000000000000000000000000000000')).toBe(
+      false
+    );
+    expect(isValidTickerSymbol('__proto__:0x0000000000000000000000000000000000000000')).toBe(false);
+    expect(
+      isValidTickerSymbol(
+        'https://dexscreener.com/constructor/0x0000000000000000000000000000000000000000'
+      )
+    ).toBe(false);
+
+    // ^IRX cannot be overridden
+    const irxRes = validatePriceFeedOverride({}, '^IRX', {
+      kind: 'proxy',
+      source_symbol: 'BTC-USD',
+    });
+    expect(irxRes.ok).toBe(false);
+
+    // Impossible calendar date must be rejected
+    const badDate = validatePriceFeedOverride({}, 'IBIT', {
+      kind: 'stitch',
+      source: { kind: 'ticker', symbol: 'BTC-USD' },
+      label: 'BTC-USD',
+      fee_drag_bps: 0,
+      boundary: { kind: 'before_date', date: '2024-02-31' },
+    });
+    expect(badDate.ok).toBe(false);
+
+    // TrendFollowing cash_ticker self-reference must be rejected
+    const cashCycle = validatePriceFeedOverride({}, 'MYETF', {
+      kind: 'stitch',
+      source: {
+        kind: 'portfolio',
+        portfolio: {
+          name: 'Trend Cash Self',
+          slices: [{ kind: 'ticker', symbol: 'SPY', weight: 100 }],
+          strategies: [
+            {
+              kind: 'trend_following',
+              name: 'SMA 200',
+              fast_lookback_days: 1,
+              slow_lookback_days: 200,
+              check_frequency: 'monthly',
+              cash_ticker: 'MYETF',
+            },
+          ],
+        },
+      },
+      label: 'Trend Cash Self',
+      fee_drag_bps: 0,
+      boundary: { kind: 'live_inception' },
+    });
+    expect(cashCycle.ok).toBe(false);
+
+    // Duplicate/oversized slices in untrusted ?d= payload must be dropped cleanly & fast
+    const repeatedSlices = Array.from({ length: 180 }, () => ({
+      kind: 'ticker' as const,
+      symbol: 'T2',
+      weight: 100 / 180,
+    }));
+    const sanitized = sanitizePriceFeedOverrides({
+      T1: {
+        kind: 'stitch',
+        source: { kind: 'portfolio', portfolio: { name: 'Dupes', slices: repeatedSlices } },
+        label: 'Dupes',
+        fee_drag_bps: 0,
+        boundary: { kind: 'live_inception' },
+      },
+      '^IRX': { kind: 'proxy', source_symbol: 'SPY' },
+    });
+    expect(sanitized).toEqual({});
+
+    // Cap on custom synthetic portfolio backfills matches backend
+    const manyPortfolios: Record<string, unknown> = {};
+    for (let i = 0; i <= MAX_USER_PORTFOLIO_BACKFILLS + 2; i += 1) {
+      manyPortfolios[`SYN${i}`] = {
+        kind: 'stitch',
+        source: {
+          kind: 'portfolio',
+          portfolio: {
+            name: `Basket ${i}`,
+            slices: [{ kind: 'ticker', symbol: 'SPY', weight: 100 }],
+          },
+        },
+        label: `Basket ${i}`,
+        fee_drag_bps: 0,
+        boundary: { kind: 'live_inception' },
+      };
+    }
+    const capped = sanitizePriceFeedOverrides(manyPortfolios);
+    expect(Object.keys(capped).length).toBe(MAX_USER_PORTFOLIO_BACKFILLS);
   });
 });
