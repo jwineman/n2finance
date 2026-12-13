@@ -76,7 +76,6 @@ export function BacktestWorkspace() {
         loading={loadingBacktest}
         portfolios={pickerPortfolios}
         strategies={strategies}
-        onDeleteStrategy={actions.handleDeleteStrategy}
         onManagePortfolios={() => actions.navigateToPage('portfolios')}
         onManageStrategies={() => actions.navigateToPage('strategies')}
         expanded={builderExpanded}

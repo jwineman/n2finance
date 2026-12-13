@@ -5,7 +5,6 @@ import {
   Layers,
   Play,
   Plus,
-  X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTickerDisplayLabelsVersion } from '../hooks/useTickerDisplayLabel';
@@ -22,7 +21,6 @@ import {
   formatBacktestDisplayName,
   formatStrategySummary,
   portfolioKey,
-  portfoliosUsingStrategy,
   strategyKey,
 } from '../lib/strategyStore';
 import type { RiskFreeRate, Strategy } from '../types';
@@ -61,7 +59,6 @@ interface PortfolioBuilderProps {
   loading: boolean;
   portfolios: readonly Portfolio[];
   strategies?: readonly Strategy[];
-  onDeleteStrategy?: (targetKey: string) => void;
   onManagePortfolios?: () => void;
   onManageStrategies?: () => void;
   expanded?: boolean;
@@ -75,7 +72,6 @@ export function PortfolioBuilder({
   loading,
   portfolios,
   strategies = [],
-  onDeleteStrategy,
   onManagePortfolios,
   onManageStrategies,
   expanded,
@@ -391,61 +387,26 @@ export function PortfolioBuilder({
                           .map((strategy) => {
                             const key = strategyKey(strategy);
                             const attached = selectedStrategyKeySet.has(key);
-                            const usedBy = portfoliosUsingStrategy(portfolios, key);
-                            const isInUse = usedBy.length > 0;
                             return (
-                              <div
+                              <button
                                 key={key}
-                                className={`inline-flex items-center rounded-full border font-mono text-[11px] transition ${
+                                type="button"
+                                aria-pressed={attached}
+                                onClick={() => toggleStrategyAttachment(strategy)}
+                                title={`${attached ? 'Added overlay — click to remove' : 'Click to add overlay strategy'}: ${formatStrategySummary(strategy)}`}
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] transition ${
                                   attached
                                     ? 'border-emerald-500/70 bg-emerald-500/20 text-emerald-100 shadow-sm shadow-emerald-500/15'
                                     : 'border-dashed border-slate-700 bg-slate-900/50 text-slate-400 hover:border-emerald-500/50 hover:bg-emerald-500/5 hover:text-slate-200'
                                 }`}
                               >
-                                <button
-                                  type="button"
-                                  aria-pressed={attached}
-                                  onClick={() => toggleStrategyAttachment(strategy)}
-                                  title={`${attached ? 'Added overlay — click to remove' : 'Click to add overlay strategy'}: ${formatStrategySummary(strategy)}`}
-                                  className={`inline-flex items-center gap-1.5 py-1 pl-2.5 transition ${
-                                    onDeleteStrategy ? 'pr-1.5' : 'pr-2.5'
-                                  }`}
-                                >
-                                  {attached ? (
-                                    <Check className="h-3 w-3 text-emerald-300" />
-                                  ) : (
-                                    <Plus className="h-3 w-3 text-slate-500" />
-                                  )}
-                                  {strategy.name}
-                                </button>
-                                {onDeleteStrategy && (
-                                  <DisabledTooltip
-                                    reason={
-                                      isInUse
-                                        ? `Cannot delete — used by ${usedBy.map((p) => p.name).join(', ')}`
-                                        : null
-                                    }
-                                    align="right"
-                                  >
-                                    <button
-                                      type="button"
-                                      disabled={isInUse}
-                                      onClick={() => onDeleteStrategy(key)}
-                                      aria-label={`Remove saved strategy ${strategy.name}`}
-                                      title={
-                                        isInUse
-                                          ? `Cannot delete — used by ${usedBy.map((p) => p.name).join(', ')}`
-                                          : `Remove ${strategy.name} from local storage`
-                                      }
-                                      className={`mr-1 flex h-4 w-4 items-center justify-center rounded-full transition hover:bg-rose-500/20 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-500 ${
-                                        attached ? 'text-emerald-200/70' : 'text-slate-500'
-                                      }`}
-                                    >
-                                      <X className="h-2.5 w-2.5" />
-                                    </button>
-                                  </DisabledTooltip>
+                                {attached ? (
+                                  <Check className="h-3 w-3 text-emerald-300" />
+                                ) : (
+                                  <Plus className="h-3 w-3 text-slate-500" />
                                 )}
-                              </div>
+                                {strategy.name}
+                              </button>
                             );
                           })}
                       </div>

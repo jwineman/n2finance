@@ -248,15 +248,14 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
       within(savedPortfoliosGroup).getAllByRole('button', { name: /^kai wealth 60%/i })
     ).toHaveLength(1);
 
-    // Clicking X on a strategy pill deletes it from localStorage
-    await user.click(
-      screen.getByRole('button', { name: /remove saved strategy dca \+\$100 weekly/i })
-    );
+    // Strategy pills in Create Backtest only attach/detach overlays — never render a delete X
+    expect(
+      screen.queryByRole('button', { name: /remove saved strategy dca \+\$100 weekly/i })
+    ).not.toBeInTheDocument();
     const remainingStrats = JSON.parse(
       window.localStorage.getItem(STRATEGIES_STORAGE_KEY) ?? '[]'
     );
-    expect(remainingStrats).toHaveLength(1);
-    expect(remainingStrats[0].kind).toBe('drift_band_rebalance');
+    expect(remainingStrats).toHaveLength(2);
   });
 
   it('loads only benchmarks on empty URL even when localStorage has saved portfolios, and only loads URL portfolios when present', async () => {
