@@ -215,11 +215,11 @@ describe('EquityChart screenshot camera button', () => {
     expect(rangeGroup).toHaveTextContent(/1 trading day \(1\.00 yrs\)/i);
     expect(screen.getByRole('button', { name: 'MAX' })).toHaveAttribute('aria-pressed', 'true');
 
-    // Defaults From/To date inputs to the maximum allowed start and end dates instead of empty
-    const startInput = screen.getByLabelText(/chart start date/i);
-    const endInput = screen.getByLabelText(/chart end date/i);
-    expect(startInput).toHaveValue('2024-01-02');
-    expect(endInput).toHaveValue('2024-01-04');
+    // Defaults From/To date pickers to the maximum allowed start and end dates instead of empty
+    const startPicker = screen.getByRole('button', { name: /chart start date/i });
+    const endPicker = screen.getByRole('button', { name: /chart end date/i });
+    expect(startPicker).toHaveTextContent('2024-01-02');
+    expect(endPicker).toHaveTextContent('2024-01-04');
 
     await user.click(screen.getByRole('button', { name: '1Y' }));
     expect(onChangeDateRange).toHaveBeenLastCalledWith({
@@ -233,9 +233,15 @@ describe('EquityChart screenshot camera button', () => {
       endDate: '',
     });
 
-    await user.clear(startInput);
-    await user.type(startInput, '2020-03-01');
-    expect(onChangeDateRange).toHaveBeenCalled();
+    await user.click(startPicker);
+    const calendar = screen.getByRole('dialog', { name: /chart start date calendar/i });
+    await user.selectOptions(within(calendar).getByLabelText('Year'), '2020');
+    await user.selectOptions(within(calendar).getByLabelText('Month'), '2');
+    await user.click(within(calendar).getByRole('button', { name: '2020-03-01' }));
+    expect(onChangeDateRange).toHaveBeenLastCalledWith({
+      startDate: '2020-03-01',
+      endDate: '',
+    });
   });
 
   it('shows multi-select pinned events and green/yellow/red Trend background shading summary', async () => {
