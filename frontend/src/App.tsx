@@ -71,11 +71,11 @@ function AppShell() {
       <div className="pointer-events-none fixed inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.09),_transparent_65%)]" />
 
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#060a12]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <AppLink
             href={`/${currentSearch}`}
             onNavigate={() => actions.navigateToPage('backtest', '/')}
-            className="flex items-center gap-3 text-left transition hover:opacity-90"
+            className="flex min-w-0 items-center gap-3 text-left transition hover:opacity-90"
           >
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 shadow-inner shadow-emerald-500/10">
               <TrendingUp className="h-5 w-5" />
@@ -84,14 +84,14 @@ function AppShell() {
               <h1 className="text-base font-bold tracking-tight text-white">
                 Portfolio Backtester
               </h1>
-              <p className="text-[11px] text-slate-400">
+              <p className="hidden text-[11px] text-slate-400 md:block">
                 Free Daily Portfolio Backtester · Full History · Rebalancing, Trend, Risk Parity
                 &amp; Tax Drag
               </p>
             </div>
           </AppLink>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={actions.handleOpenCreateBacktest}
@@ -119,7 +119,8 @@ function AppShell() {
               ) : (
                 <>
                   <Link2 className="h-3.5 w-3.5" />
-                  Share Backtest Link
+                  <span className="hidden sm:inline">Share Backtest Link</span>
+                  <span className="sm:hidden">Share</span>
                 </>
               )}
             </button>
@@ -131,13 +132,13 @@ function AppShell() {
         <aside className="w-full shrink-0 lg:sticky lg:top-20 lg:w-52">
           <nav
             aria-label="Main navigation"
-            className="flex flex-row gap-1.5 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-2 shadow-xl shadow-black/30 backdrop-blur lg:flex-col"
+            className="flex flex-row gap-1.5 overflow-x-auto rounded-2xl border border-slate-800/90 bg-slate-900/75 p-2 shadow-xl shadow-black/30 backdrop-blur lg:flex-col"
           >
             <AppLink
               href={`${pathForPage('backtest')}${currentSearch}`}
               aria-current={activePage === 'backtest' ? 'page' : undefined}
               onNavigate={() => actions.navigateToPage('backtest')}
-              className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
+              className={`flex flex-1 shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'backtest'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
@@ -152,7 +153,7 @@ function AppShell() {
               href={`${pathForPage('portfolios')}${currentSearch}`}
               aria-current={activePage === 'portfolios' ? 'page' : undefined}
               onNavigate={() => actions.navigateToPage('portfolios')}
-              className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
+              className={`flex flex-1 shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'portfolios'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
@@ -170,7 +171,7 @@ function AppShell() {
               href={`${pathForPage('strategies')}${currentSearch}`}
               aria-current={activePage === 'strategies' ? 'page' : undefined}
               onNavigate={() => actions.navigateToPage('strategies')}
-              className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
+              className={`flex flex-1 shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'strategies'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
@@ -188,7 +189,7 @@ function AppShell() {
               href={`${pathForPage('price_feeds')}${currentSearch}`}
               aria-current={activePage === 'price_feeds' ? 'page' : undefined}
               onNavigate={() => actions.navigateToPage('price_feeds')}
-              className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
+              className={`flex flex-1 shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
                 activePage === 'price_feeds'
                   ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
@@ -207,7 +208,7 @@ function AppShell() {
               href="https://github.com/jwineman/portfolio-backtester/issues"
               target="_blank"
               rel="noopener noreferrer"
-              className="flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-400 transition hover:bg-slate-800/60 hover:text-slate-100 lg:flex-none"
+              className="flex flex-1 shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold text-slate-400 transition hover:bg-slate-800/60 hover:text-slate-100 lg:flex-none"
             >
               <span className="inline-flex items-center gap-2">
                 <MessageSquare className="h-4 w-4" />
