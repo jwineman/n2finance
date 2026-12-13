@@ -14,11 +14,23 @@ export { DEFAULT_TAX_INPUTS, parseTaxSettings, type TaxEstimateInputs, type TaxS
 
 interface TaxEstimateCardProps {
   portfolio: PortfolioResult;
+  /** Elapsed years in the active chart window, used to annualize total tax estimates. */
+  years?: number;
   inputs?: TaxEstimateInputs;
   onChangeInputs?: (next: TaxEstimateInputs) => void;
 }
 
-export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstimateCardProps) {
+function formatAnnualizedTaxSuffix(totalTax: number, years: number | undefined): string | null {
+  if (years === undefined || !Number.isFinite(years) || years <= 0) return null;
+  return `${formatCurrency(totalTax / years, 0)}/yr`;
+}
+
+export function TaxEstimateCard({
+  portfolio,
+  years,
+  inputs,
+  onChangeInputs,
+}: TaxEstimateCardProps) {
   const [localInputs, setLocalInputs] = useState<TaxEstimateInputs>(DEFAULT_TAX_INPUTS);
 
   const activeInputs = inputs ?? localInputs;
@@ -57,6 +69,11 @@ export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstima
     [portfolio.realized_gains, events, lotMethod, shortTermRatePct, longTermRatePct]
   );
 
+  const annualizedEstTax = formatAnnualizedTaxSuffix(taxSummary.estimatedTax, years);
+  const annualizedPaidTax = taxDrag
+    ? formatAnnualizedTaxSuffix(taxDrag.total_tax_paid, years)
+    : null;
+
   return (
     <section
       aria-label="Tax Estimate"
@@ -87,6 +104,7 @@ export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstima
           >
             <Receipt className="h-3 w-3 text-emerald-400" />
             Paid: {formatCurrency(taxDrag.total_tax_paid, 0)}
+            {annualizedPaidTax ? ` (${annualizedPaidTax})` : ''}
           </span>
         ) : (
           hasTaxData && (
@@ -96,6 +114,7 @@ export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstima
             >
               <Receipt className="h-3 w-3 text-amber-400" />
               Est. Tax: {formatCurrency(taxSummary.estimatedTax, 0)}
+              {annualizedEstTax ? ` (${annualizedEstTax})` : ''}
             </span>
           )
         )}
@@ -292,9 +311,18 @@ export function TaxEstimateCard({ portfolio, inputs, onChangeInputs }: TaxEstima
               </div>
               <div className="tabular-nums mt-0.5 flex items-baseline gap-1.5 font-mono text-sm font-bold text-amber-200">
                 <span>{formatCurrency(taxSummary.estimatedTax, 0)}</span>
-                {taxSummary.effectiveRatePct !== null && (
+                {(annualizedEstTax !== null || taxSummary.effectiveRatePct !== null) && (
                   <span className="text-[10px] font-normal text-amber-300/80">
-                    ({taxSummary.effectiveRatePct.toFixed(1)}% eff.)
+                    (
+                    {[
+                      annualizedEstTax,
+                      taxSummary.effectiveRatePct !== null
+                        ? `${taxSummary.effectiveRatePct.toFixed(1)}% eff.`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    )
                   </span>
                 )}
               </div>

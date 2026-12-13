@@ -180,4 +180,23 @@ describe('TaxEstimateCard', () => {
     expect(card).toHaveTextContent('$200');
     expect(card).toHaveTextContent('$350');
   });
+
+  it('shows annualized tax per year in parentheses when years is provided', () => {
+    const portfolio: PortfolioResult = {
+      ...makePortfolio(true),
+      realized_gains: [
+        {
+          date: '2024-06-03',
+          fifo: { short_term: 1000, long_term: 2000 }, // 1000*0.32 + 2000*0.15 = $620 over 4 yrs -> $155/yr
+          hifo: { short_term: 500, long_term: 1000 },
+        },
+      ],
+    };
+
+    render(<TaxEstimateCard portfolio={portfolio} years={4} />);
+
+    const card = screen.getByRole('region', { name: /tax estimate/i });
+    expect(card).toHaveTextContent('Est. Tax: $620 ($155/yr)');
+    expect(card).toHaveTextContent(/\$155\/yr · 20\.7% eff\./i);
+  });
 });
