@@ -360,6 +360,7 @@ export function BacktestWorkspace() {
                 <Suspense fallback={<SectionLoadingFallback />}>
                   <TaxEstimateCard
                     portfolio={selectedRebalancePortfolio}
+                    years={commonView?.years}
                     inputs={taxInputs}
                     onChangeInputs={actions.setTaxInputs}
                   />
