@@ -32,6 +32,8 @@ export function EquityChartDateRangeBar() {
 
   if (!onChangeDateRange) return null;
 
+  const hasCustomRange = Boolean(dateRange?.startDate || dateRange?.endDate);
+
   return (
     <div
       role="group"
@@ -106,17 +108,20 @@ export function EquityChartDateRangeBar() {
             }
           />
         </div>
-        {(dateRange?.startDate || dateRange?.endDate) && (
-          <button
-            type="button"
-            onClick={() => onChangeDateRange({ startDate: '', endDate: '' })}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
-            title="Reset to full available date range"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={!hasCustomRange}
+          onClick={() => onChangeDateRange({ startDate: '', endDate: '' })}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:text-white disabled:cursor-default disabled:opacity-40 disabled:hover:border-slate-700/80 disabled:hover:text-slate-300"
+          title={
+            hasCustomRange
+              ? 'Reset to full available date range'
+              : 'Already showing the full available date range'
+          }
+        >
+          <RotateCcw className="h-3 w-3" />
+          Reset range
+        </button>
         <span className="tabular-nums text-[11px] text-slate-400">
           {data.series.length.toLocaleString()}{' '}
           {data.series.length === 1 ? 'trading day' : 'trading days'} ({data.years.toFixed(2)} yrs)

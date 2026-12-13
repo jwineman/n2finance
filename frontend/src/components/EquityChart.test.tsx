@@ -244,6 +244,36 @@ describe('EquityChart screenshot camera button', () => {
     });
   });
 
+  it('always shows a Reset range button that is disabled on the full range and clears a custom range', async () => {
+    const user = userEvent.setup();
+    const onChangeDateRange = vi.fn();
+    const renderWithRange = (dateRange: { startDate: string; endDate: string }) =>
+      render(
+        <EquityChart
+          data={makeView()}
+          hidden={{}}
+          onToggleSeries={vi.fn()}
+          scale="linear"
+          onChangeScale={vi.fn()}
+          showRebalances
+          onToggleRebalances={vi.fn()}
+          dateRange={dateRange}
+          availableDateBounds={{ minDate: '2015-01-02', maxDate: '2024-01-04' }}
+          onChangeDateRange={onChangeDateRange}
+        />
+      );
+
+    const full = renderWithRange({ startDate: '', endDate: '' });
+    expect(screen.getByRole('button', { name: /reset range/i })).toBeDisabled();
+    full.unmount();
+
+    renderWithRange({ startDate: '2020-03-01', endDate: '' });
+    const reset = screen.getByRole('button', { name: /reset range/i });
+    expect(reset).toBeEnabled();
+    await user.click(reset);
+    expect(onChangeDateRange).toHaveBeenLastCalledWith({ startDate: '', endDate: '' });
+  });
+
   it('shows multi-select pinned events and green/yellow/red Trend background shading summary', async () => {
     const user = userEvent.setup();
     const onRemoveSelectedEvent = vi.fn();
