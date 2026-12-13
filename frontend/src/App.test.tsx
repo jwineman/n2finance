@@ -2153,6 +2153,34 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     });
   });
 
+  it('navigates to Price Feeds, disables a built-in proxy, persists to URL and storage, and forwards price_feeds to /api/backtest', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByRole('group', { name: /chart series toggles/i });
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    await user.click(within(nav).getByRole('link', { name: /price feeds/i }));
+    expect(window.location.pathname).toBe('/price-feeds');
+
+    const disableGldmBtn = await screen.findByRole('button', {
+      name: 'Disable default price feed GLDM',
+    });
+    await user.click(disableGldmBtn);
+
+    await waitFor(() => {
+      expect(parseChartUrlState(window.location.search).priceFeedOverrides).toEqual({
+        GLDM: { kind: 'direct' },
+      });
+    });
+
+    await waitFor(() => {
+      const hasOverrideCall = vi.mocked(runBacktest).mock.calls.some(([req]) => {
+        return req.price_feeds?.GLDM?.kind === 'direct';
+      });
+      expect(hasOverrideCall).toBe(true);
+    });
+  });
+
   it('hydrates full ?d= portfolios, benchmarks, and chart UI on browser popstate without mutating localStorage', async () => {
     window.localStorage.clear();
 

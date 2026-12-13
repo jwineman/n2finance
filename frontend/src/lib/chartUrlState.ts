@@ -1,6 +1,14 @@
 import { deflateSync, Inflate } from 'fflate';
-import type { AllocationInput, Portfolio, PortfolioSlice, RiskFreeRate, Strategy } from '../types';
+import type {
+  AllocationInput,
+  Portfolio,
+  PortfolioSlice,
+  PriceFeedRule,
+  RiskFreeRate,
+  Strategy,
+} from '../types';
 import { ISO_DATE_PATTERN } from '../utils';
+import { sanitizePriceFeedOverrides } from './domain/priceFeed';
 import { backtestKey, type Backtest } from './portfolioStore';
 import { computePortfolioLeafAllocations, isValidStrategy } from './strategyStore';
 import { isValidTickerSymbol, normalizeTickerSymbol } from './tickerSymbol';
@@ -8,13 +16,14 @@ import { isValidTickerSymbol, normalizeTickerSymbol } from './tickerSymbol';
 export { isValidTickerSymbol, normalizeTickerSymbol };
 
 export type ChartScale = 'linear' | 'log';
-export type AppPage = 'backtest' | 'portfolios' | 'strategies';
+export type AppPage = 'backtest' | 'portfolios' | 'strategies' | 'price_feeds';
 export type BacktestTab = 'chart' | 'data';
 
 export function parsePageFromPathname(pathname: string): AppPage {
   const normalized = pathname.replace(/\/+$/, '').toLowerCase();
   if (normalized === '/portfolios') return 'portfolios';
   if (normalized === '/strategies') return 'strategies';
+  if (normalized === '/price-feeds') return 'price_feeds';
   return 'backtest';
 }
 
@@ -24,6 +33,8 @@ export function pathForPage(page: AppPage): string {
       return '/portfolios';
     case 'strategies':
       return '/strategies';
+    case 'price_feeds':
+      return '/price-feeds';
     case 'backtest':
       return '/backtest';
   }
@@ -105,6 +116,8 @@ interface CompressedShareEnvelope {
   sel?: string | number;
   /** Active chart strategy filter label (e.g. `"Trend 21/126d Weekly"`) when explicitly enabled. */
   sf?: string;
+  /** Custom or modified price feed rules overriding built-in defaults. */
+  pf?: Record<string, PriceFeedRule>;
 }
 
 export type SelectedUrlSeries =
@@ -126,6 +139,8 @@ export interface ChartUrlState {
   selectedSeries: SelectedUrlSeries | null;
   /** Chart strategy filter label explicitly enabled in `?d=`, or `null` when absent. */
   strategyFilter: string | null;
+  /** Custom or modified price feed rules present in `?d=`, or `null` when absent. */
+  priceFeedOverrides: Record<string, PriceFeedRule> | null;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -684,6 +699,10 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
   }
 
   const strategyFilter = sanitizeStrategyFilterLabel(obj.sf);
+  const decodedPriceFeeds =
+    obj.pf !== undefined ? sanitizePriceFeedOverrides(obj.pf) : null;
+  const priceFeedOverrides =
+    decodedPriceFeeds && Object.keys(decodedPriceFeeds).length > 0 ? decodedPriceFeeds : null;
 
   const hasSeries = builtInVisible.length > 0 || portfolios.length > 0;
   return {
@@ -700,6 +719,7 @@ function decodeCompressedShareEnvelope(encoded: string): ChartUrlState | null {
     endDate,
     selectedSeries,
     strategyFilter,
+    priceFeedOverrides,
   };
 }
 
@@ -783,6 +803,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
         endDate,
         selectedSeries: null,
         strategyFilter: null,
+        priceFeedOverrides: null,
       };
     }
   }
@@ -799,6 +820,7 @@ export function parseChartUrlState(search: string): ChartUrlState {
     endDate,
     selectedSeries: null,
     strategyFilter: null,
+    priceFeedOverrides: null,
   };
 }
 
@@ -810,7 +832,8 @@ export function buildChartSearchParams(
   dateRange?: { startDate?: string | null; endDate?: string | null },
   backtests?: readonly Backtest[],
   selectedKey?: string | null,
-  strategyFilter?: string | null
+  strategyFilter?: string | null,
+  priceFeedOverrides?: Readonly<Record<string, PriceFeedRule>>
 ): URLSearchParams {
   const params = new URLSearchParams();
   // Persist enabled built-in benchmarks and custom backtests in a single raw-deflated Base64url
@@ -841,6 +864,8 @@ export function buildChartSearchParams(
   const validStart = ISO_DATE_PATTERN.test(cleanStart) ? cleanStart : undefined;
   const validEnd = ISO_DATE_PATTERN.test(cleanEnd) ? cleanEnd : undefined;
   const cleanStrategyFilter = sanitizeStrategyFilterLabel(strategyFilter);
+  const cleanPriceFeeds = priceFeedOverrides ? sanitizePriceFeedOverrides(priceFeedOverrides) : {};
+  const hasPriceFeeds = Object.keys(cleanPriceFeeds).length > 0;
 
   if (
     visibleBuiltIns.length === 0 &&
@@ -849,7 +874,8 @@ export function buildChartSearchParams(
     showRebalances &&
     !validStart &&
     !validEnd &&
-    !cleanStrategyFilter
+    !cleanStrategyFilter &&
+    !hasPriceFeeds
   ) {
     return params;
   }
@@ -864,6 +890,7 @@ export function buildChartSearchParams(
     ...(validEnd ? { e: validEnd } : {}),
     ...(encodedSel !== undefined ? { sel: encodedSel } : {}),
     ...(cleanStrategyFilter ? { sf: cleanStrategyFilter } : {}),
+    ...(hasPriceFeeds ? { pf: cleanPriceFeeds } : {}),
   };
 
   params.set('d', encodeCompressedShareEnvelope(envelope));

@@ -2,33 +2,71 @@
 //! benchmark definitions, and ETF expense ratios from the pure backtesting engine.
 //!
 //! Callers can construct [`AssetCatalog::empty()`] for completely unopinionated market data,
-//! customize rules declaratively via builder methods, or use [`AssetCatalog::default()`] for the
-//! standard open-source ETF/benchmark catalog.
+//! customize rules declaratively via builder methods or [`AssetCatalog::with_overrides`], or use
+//! [`AssetCatalog::default()`] for the standard open-source ETF/benchmark catalog.
 
 use crate::benchmarks::{BENCHMARKS, BenchmarkDef};
+use crate::error::BacktestError;
 use crate::fees::resolve_expense_ratio_with_map;
 use crate::market_data::{
-    Backfill, BackfillSource, PriceSource, SpliceBoundary, gde_backfill_portfolio,
+    Backfill, BackfillSource, PriceFeedRule, PriceSource, SpliceBoundary, gde_backfill_portfolio,
     rsbt_backfill_portfolio, rsst_backfill_portfolio,
 };
 use crate::portfolio::Portfolio;
-use std::collections::BTreeMap;
+use crate::yahoo_parse::normalize_ticker;
+use chrono::NaiveDate;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Maximum number of per-request price feed overrides accepted from user input.
+pub const MAX_PRICE_FEED_OVERRIDES: usize = 32;
+/// Maximum annual fee drag (25% / yr) allowed on a pre-inception stitch.
+pub const MAX_PRICE_FEED_FEE_DRAG_BPS: f64 = 2_500.0;
+/// Maximum allowed transitive resolution depth across chained proxy/stitch rules.
+pub const MAX_PRICE_FEED_CHAIN_DEPTH: usize = 4;
 
 /// Full-history proxy substitution rule (e.g. `GLDM -> GLD`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyRule {
-    pub source_symbol: &'static str,
-    pub label: &'static str,
+    pub source_symbol: String,
+    pub label: String,
+}
+
+/// Validates a store-only index identifier (`IDX-*`, 5..=32 ASCII `[A-Z0-9_-]`).
+#[must_use]
+pub fn is_valid_stored_index_symbol(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    (5..=32).contains(&trimmed.len())
+        && trimmed.starts_with("IDX-")
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn sanitize_rule_label(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// Immutable, injectable registry of ticker proxies, pre-inception backfills, benchmarks, and
 /// known ETF expense ratios.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetCatalog {
-    proxies: BTreeMap<&'static str, ProxyRule>,
-    backfills: BTreeMap<&'static str, Backfill>,
+    proxies: BTreeMap<String, ProxyRule>,
+    backfills: BTreeMap<String, Backfill>,
+    direct_overrides: BTreeSet<String>,
     benchmarks: Vec<BenchmarkDef>,
-    expense_ratios: BTreeMap<&'static str, f64>,
+    expense_ratios: BTreeMap<String, f64>,
 }
 
 impl AssetCatalog {
@@ -38,24 +76,67 @@ impl AssetCatalog {
         Self {
             proxies: BTreeMap::new(),
             backfills: BTreeMap::new(),
+            direct_overrides: BTreeSet::new(),
             benchmarks: Vec::new(),
             expense_ratios: BTreeMap::new(),
         }
+    }
+
+    /// Forces `logical_symbol` to load strictly from its raw live market feed (removing any
+    /// proxy/backfill and suppressing automatic on-chain DefiLlama stitching).
+    #[must_use]
+    pub fn with_direct(mut self, logical_symbol: impl Into<String>) -> Self {
+        let sym = logical_symbol.into();
+        self.proxies.remove(&sym);
+        self.backfills.remove(&sym);
+        self.direct_overrides.insert(sym);
+        self
     }
 
     /// Registers a full-history proxy substitution (`logical_symbol -> source_symbol`).
     #[must_use]
     pub fn with_proxy(
         mut self,
-        logical_symbol: &'static str,
-        source_symbol: &'static str,
-        label: &'static str,
+        logical_symbol: impl Into<String>,
+        source_symbol: impl Into<String>,
+        label: impl Into<String>,
     ) -> Self {
+        let sym = logical_symbol.into();
+        self.backfills.remove(&sym);
+        self.direct_overrides.remove(&sym);
         self.proxies.insert(
-            logical_symbol,
+            sym,
             ProxyRule {
-                source_symbol,
-                label,
+                source_symbol: source_symbol.into(),
+                label: label.into(),
+            },
+        );
+        self
+    }
+
+    /// Registers a live-ticker pre-inception stitch (Yahoo, on-chain, or `dl:coingecko:<id>`) for
+    /// `logical_symbol`.
+    #[must_use]
+    pub fn with_ticker_backfill(
+        mut self,
+        logical_symbol: impl Into<String>,
+        ticker_symbol: impl Into<String>,
+        label: impl Into<String>,
+        fee_drag_bps: f64,
+        boundary: SpliceBoundary,
+    ) -> Self {
+        let sym = logical_symbol.into();
+        self.proxies.remove(&sym);
+        self.direct_overrides.remove(&sym);
+        self.backfills.insert(
+            sym,
+            Backfill {
+                source: BackfillSource::Ticker {
+                    symbol: ticker_symbol.into(),
+                },
+                label: label.into(),
+                fee_drag_bps,
+                boundary,
             },
         );
         self
@@ -65,16 +146,21 @@ impl AssetCatalog {
     #[must_use]
     pub fn with_index_backfill(
         mut self,
-        logical_symbol: &'static str,
-        index_symbol: &'static str,
-        label: &'static str,
+        logical_symbol: impl Into<String>,
+        index_symbol: impl Into<String>,
+        label: impl Into<String>,
         fee_drag_bps: f64,
     ) -> Self {
+        let sym = logical_symbol.into();
+        self.proxies.remove(&sym);
+        self.direct_overrides.remove(&sym);
         self.backfills.insert(
-            logical_symbol,
+            sym,
             Backfill {
-                source: BackfillSource::StoredIndex(index_symbol),
-                label,
+                source: BackfillSource::StoredIndex {
+                    symbol: index_symbol.into(),
+                },
+                label: label.into(),
                 fee_drag_bps,
                 boundary: SpliceBoundary::LiveInception,
             },
@@ -86,16 +172,21 @@ impl AssetCatalog {
     #[must_use]
     pub fn with_portfolio_backfill(
         mut self,
-        logical_symbol: &'static str,
+        logical_symbol: impl Into<String>,
         portfolio: Portfolio,
-        label: &'static str,
+        label: impl Into<String>,
         fee_drag_bps: f64,
     ) -> Self {
+        let sym = logical_symbol.into();
+        self.proxies.remove(&sym);
+        self.direct_overrides.remove(&sym);
         self.backfills.insert(
-            logical_symbol,
+            sym,
             Backfill {
-                source: BackfillSource::Portfolio(Box::new(portfolio)),
-                label,
+                source: BackfillSource::Portfolio {
+                    portfolio: Box::new(portfolio),
+                },
+                label: label.into(),
                 fee_drag_bps,
                 boundary: SpliceBoundary::LiveInception,
             },
@@ -112,9 +203,223 @@ impl AssetCatalog {
 
     /// Registers a known annual net expense ratio (in percentage points, e.g. `0.06` = 0.06%/yr).
     #[must_use]
-    pub fn with_expense_ratio(mut self, symbol: &'static str, er_pct: f64) -> Self {
-        self.expense_ratios.insert(symbol, er_pct);
+    pub fn with_expense_ratio(mut self, symbol: impl Into<String>, er_pct: f64) -> Self {
+        self.expense_ratios.insert(symbol.into(), er_pct);
         self
+    }
+
+    /// Returns all active price feed rules in this catalog as declarative [`PriceFeedRule`] entries.
+    #[must_use]
+    pub fn price_feeds(&self) -> BTreeMap<String, PriceFeedRule> {
+        let mut out = BTreeMap::new();
+        for (sym, proxy) in &self.proxies {
+            out.insert(
+                sym.clone(),
+                PriceFeedRule::Proxy {
+                    source_symbol: proxy.source_symbol.clone(),
+                    label: (proxy.label != proxy.source_symbol).then(|| proxy.label.clone()),
+                },
+            );
+        }
+        for (sym, backfill) in &self.backfills {
+            out.insert(
+                sym.clone(),
+                PriceFeedRule::Stitch {
+                    source: backfill.source.clone(),
+                    label: backfill.label.clone(),
+                    fee_drag_bps: backfill.fee_drag_bps,
+                    boundary: backfill.boundary.clone(),
+                },
+            );
+        }
+        for sym in &self.direct_overrides {
+            out.insert(sym.clone(), PriceFeedRule::Direct);
+        }
+        out
+    }
+
+    /// Applies validated user-supplied [`PriceFeedRule`] overrides on top of this catalog,
+    /// rejecting malformed inputs, invalid dates/fee drags, self-references, and cycles.
+    ///
+    /// # Errors
+    /// Returns [`BacktestError`] when any override rule fails validation or creates a dependency cycle.
+    pub fn with_overrides(
+        mut self,
+        overrides: &BTreeMap<String, PriceFeedRule>,
+    ) -> Result<Self, BacktestError> {
+        if overrides.is_empty() {
+            return Ok(self);
+        }
+        if overrides.len() > MAX_PRICE_FEED_OVERRIDES {
+            return Err(BacktestError::Validation(format!(
+                "At most {MAX_PRICE_FEED_OVERRIDES} custom price feed overrides are allowed per request."
+            )));
+        }
+
+        for (raw_target, rule) in overrides {
+            let target = normalize_ticker(raw_target)?;
+            match rule {
+                PriceFeedRule::Direct => {
+                    self = self.with_direct(target);
+                }
+                PriceFeedRule::Proxy {
+                    source_symbol,
+                    label,
+                } => {
+                    let source = normalize_ticker(source_symbol)?;
+                    if source == target {
+                        return Err(BacktestError::Validation(format!(
+                            "Price feed proxy for '{target}' cannot reference itself."
+                        )));
+                    }
+                    let resolved_label = label
+                        .as_deref()
+                        .map(|l| sanitize_rule_label(l, &source))
+                        .unwrap_or_else(|| source.clone());
+                    self = self.with_proxy(target, source, resolved_label);
+                }
+                PriceFeedRule::Stitch {
+                    source,
+                    label,
+                    fee_drag_bps,
+                    boundary,
+                } => {
+                    if !fee_drag_bps.is_finite()
+                        || *fee_drag_bps < 0.0
+                        || *fee_drag_bps > MAX_PRICE_FEED_FEE_DRAG_BPS
+                    {
+                        return Err(BacktestError::Validation(format!(
+                            "Price feed fee_drag_bps for '{target}' must be between 0 and {MAX_PRICE_FEED_FEE_DRAG_BPS}."
+                        )));
+                    }
+                    let clean_boundary = match boundary {
+                        SpliceBoundary::LiveInception => SpliceBoundary::LiveInception,
+                        SpliceBoundary::BeforeDate { date } => {
+                            let trimmed = date.trim();
+                            if trimmed.len() != 10
+                                || NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_err()
+                            {
+                                return Err(BacktestError::InvalidDate {
+                                    field: "price_feeds.boundary.date",
+                                    value: date.clone(),
+                                });
+                            }
+                            SpliceBoundary::BeforeDate {
+                                date: trimmed.to_string(),
+                            }
+                        }
+                    };
+
+                    let (clean_source, default_label) = match source {
+                        BackfillSource::Ticker { symbol } => {
+                            let norm_sym = normalize_ticker(symbol)?;
+                            if norm_sym == target {
+                                return Err(BacktestError::Validation(format!(
+                                    "Price feed stitch for '{target}' cannot reference itself."
+                                )));
+                            }
+                            (
+                                BackfillSource::Ticker {
+                                    symbol: norm_sym.clone(),
+                                },
+                                norm_sym,
+                            )
+                        }
+                        BackfillSource::StoredIndex { symbol } => {
+                            let norm_idx = symbol.trim().to_ascii_uppercase();
+                            if !is_valid_stored_index_symbol(&norm_idx) {
+                                return Err(BacktestError::Validation(format!(
+                                    "Invalid stored index symbol '{symbol}' for '{target}' (expected IDX-*)."
+                                )));
+                            }
+                            (
+                                BackfillSource::StoredIndex {
+                                    symbol: norm_idx.clone(),
+                                },
+                                norm_idx,
+                            )
+                        }
+                        BackfillSource::Portfolio { portfolio } => {
+                            let validated = portfolio.validate()?;
+                            if validated.leaf_tickers().iter().any(|leaf| leaf == &target) {
+                                return Err(BacktestError::Validation(format!(
+                                    "Synthetic portfolio backfill for '{target}' cannot reference '{target}'."
+                                )));
+                            }
+                            let fallback = validated.name.clone();
+                            (
+                                BackfillSource::Portfolio {
+                                    portfolio: Box::new(validated),
+                                },
+                                fallback,
+                            )
+                        }
+                    };
+
+                    let clean_label = sanitize_rule_label(label, &default_label);
+                    self.proxies.remove(&target);
+                    self.direct_overrides.remove(&target);
+                    self.backfills.insert(
+                        target,
+                        Backfill {
+                            source: clean_source,
+                            label: clean_label,
+                            fee_drag_bps: *fee_drag_bps,
+                            boundary: clean_boundary,
+                        },
+                    );
+                }
+            }
+        }
+
+        self.validate_acyclic()?;
+        Ok(self)
+    }
+
+    fn rule_dependencies(&self, symbol: &str) -> Vec<String> {
+        if let Some(proxy) = self.proxies.get(symbol) {
+            return vec![proxy.source_symbol.clone()];
+        }
+        if let Some(backfill) = self.backfills.get(symbol) {
+            return match &backfill.source {
+                BackfillSource::Ticker { symbol } => vec![symbol.clone()],
+                BackfillSource::StoredIndex { .. } => Vec::new(),
+                BackfillSource::Portfolio { portfolio } => portfolio.leaf_tickers(),
+            };
+        }
+        Vec::new()
+    }
+
+    fn validate_acyclic(&self) -> Result<(), BacktestError> {
+        fn dfs(
+            catalog: &AssetCatalog,
+            node: &str,
+            depth: usize,
+            visiting: &mut Vec<String>,
+        ) -> Result<(), BacktestError> {
+            if depth > MAX_PRICE_FEED_CHAIN_DEPTH {
+                return Err(BacktestError::Validation(format!(
+                    "Price feed resolution chain for '{node}' exceeds maximum depth of {MAX_PRICE_FEED_CHAIN_DEPTH}."
+                )));
+            }
+            if visiting.iter().any(|v| v == node) {
+                return Err(BacktestError::Validation(format!(
+                    "Cyclic price feed rule detected involving '{node}'."
+                )));
+            }
+            visiting.push(node.to_string());
+            for dep in catalog.rule_dependencies(node) {
+                dfs(catalog, &dep, depth + 1, visiting)?;
+            }
+            visiting.pop();
+            Ok(())
+        }
+
+        let mut visiting = Vec::new();
+        for key in self.proxies.keys().chain(self.backfills.keys()) {
+            dfs(self, key, 0, &mut visiting)?;
+        }
+        Ok(())
     }
 
     /// Returns the catalog's configured market benchmarks.
@@ -126,18 +431,22 @@ impl AssetCatalog {
     /// Resolves `symbol` into its declarative [`PriceSource`] using this catalog's proxy and
     /// backfill rules.
     #[must_use]
-    pub fn resolve_price_source<'a>(&self, symbol: &'a str) -> PriceSource<'a> {
+    pub fn resolve_price_source(&self, symbol: &str) -> PriceSource {
         if let Some(proxy) = self.proxies.get(symbol) {
             return PriceSource::Proxy {
-                source_symbol: proxy.source_symbol,
-                label: proxy.label,
+                source_symbol: proxy.source_symbol.clone(),
+                label: proxy.label.clone(),
             };
         }
         if let Some(backfill) = self.backfills.get(symbol) {
             return PriceSource::Live {
-                symbol,
+                symbol: symbol.to_string(),
                 backfill: Some(backfill.clone()),
+                disable_auto_backfill: false,
             };
+        }
+        if self.direct_overrides.contains(symbol) {
+            return PriceSource::direct(symbol);
         }
         PriceSource::live(symbol)
     }
@@ -200,7 +509,7 @@ impl Default for AssetCatalog {
             .with_benchmarks(BENCHMARKS.to_vec());
 
         for &(sym, er) in crate::fees::DEFAULT_ETF_EXPENSE_RATIOS {
-            catalog.expense_ratios.insert(sym, er);
+            catalog.expense_ratios.insert(sym.to_string(), er);
         }
         catalog
     }
@@ -254,5 +563,69 @@ mod tests {
             PriceSource::proxy("GLD")
         );
         assert_eq!(catalog.resolve_expense_ratio("MYGOLD", None), Some(0.12));
+    }
+
+    #[test]
+    fn with_overrides_can_disable_defaults_add_ticker_stitches_and_reject_cycles() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("GLDM".to_string(), PriceFeedRule::Direct);
+        overrides.insert(
+            "IBIT".to_string(),
+            PriceFeedRule::Stitch {
+                source: BackfillSource::Ticker {
+                    symbol: "BTC-USD".to_string(),
+                },
+                label: "BTC-USD".to_string(),
+                fee_drag_bps: 25.0,
+                boundary: SpliceBoundary::LiveInception,
+            },
+        );
+        overrides.insert(
+            "HYPE".to_string(),
+            PriceFeedRule::Proxy {
+                source_symbol: "dl:coingecko:hyperliquid".to_string(),
+                label: Some("Hyperliquid".to_string()),
+            },
+        );
+
+        let catalog = AssetCatalog::default()
+            .with_overrides(&overrides)
+            .expect("valid overrides should apply");
+        assert_eq!(
+            catalog.resolve_price_source("GLDM"),
+            PriceSource::direct("GLDM")
+        );
+        assert_eq!(
+            catalog.resolve_price_source("IBIT"),
+            PriceSource::live("IBIT").backfill_ticker("BTC-USD", "BTC-USD", 25.0)
+        );
+        assert_eq!(
+            catalog.resolve_price_source("HYPE"),
+            PriceSource::Proxy {
+                source_symbol: "dl:coingecko:hyperliquid".to_string(),
+                label: "Hyperliquid".to_string(),
+            }
+        );
+
+        // Cyclic proxy A -> B -> A must be rejected
+        let mut cyclic = BTreeMap::new();
+        cyclic.insert(
+            "AAA".to_string(),
+            PriceFeedRule::Proxy {
+                source_symbol: "BBB".to_string(),
+                label: None,
+            },
+        );
+        cyclic.insert(
+            "BBB".to_string(),
+            PriceFeedRule::Proxy {
+                source_symbol: "AAA".to_string(),
+                label: None,
+            },
+        );
+        let err = AssetCatalog::empty()
+            .with_overrides(&cyclic)
+            .expect_err("cyclic price feed rules must be rejected");
+        assert!(err.to_string().contains("Cyclic"));
     }
 }

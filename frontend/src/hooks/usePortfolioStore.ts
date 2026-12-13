@@ -27,6 +27,15 @@ import {
   type BacktestSnapshot,
   type Portfolio,
 } from '../lib/portfolioStore';
+import {
+  applyPriceFeedOverride,
+  loadPriceFeedOverrides,
+  persistPriceFeedOverrides,
+  priceFeedOverridesSignature,
+  removeOrDisablePriceFeed,
+  resetPriceFeedToDefault,
+  validatePriceFeedOverride,
+} from '../lib/domain/priceFeed';
 import { prepopulateStarterBacktests } from '../lib/starterBacktests';
 import { rememberTickerDisplayLabelsFromCoverage } from '../lib/tickerSymbol';
 import {
@@ -46,12 +55,16 @@ import {
   strategyKey,
   upsertStrategy,
 } from '../lib/strategyStore';
-import type { BacktestResponse, BenchmarksResponse, Strategy } from '../types';
+import type { BacktestResponse, BenchmarksResponse, PriceFeedRule, Strategy } from '../types';
 import { DEFAULT_RISK_FREE_RATE_PCT } from '../utils';
 
 export { DEFAULT_RISK_FREE_RATE_PCT };
 
-function fetchSingleBenchmarkBacktest(ticker: string): Promise<BacktestResponse> {
+function fetchSingleBenchmarkBacktest(
+  ticker: string,
+  priceFeedOverrides?: Readonly<Record<string, PriceFeedRule>>
+): Promise<BacktestResponse> {
+  const hasPriceFeeds = Boolean(priceFeedOverrides && Object.keys(priceFeedOverrides).length > 0);
   return runBacktest({
     portfolio: {
       name: ticker,
@@ -64,6 +77,7 @@ function fetchSingleBenchmarkBacktest(ticker: string): Promise<BacktestResponse>
     include_benchmarks: false,
     start_date: null,
     end_date: null,
+    ...(hasPriceFeeds ? { price_feeds: { ...priceFeedOverrides } } : {}),
   });
 }
 
@@ -80,6 +94,10 @@ export interface PortfolioStoreState {
   portfolios: Portfolio[];
   backtests: Backtest[];
   strategies: Strategy[];
+  /** Custom or modified price feed rules overriding built-in defaults. */
+  priceFeedOverrides?: Record<string, PriceFeedRule>;
+  /** True when `priceFeedOverrides` came from a shared URL and shouldn't overwrite localStorage until edited. */
+  priceFeedsFromUrl?: boolean;
   /** Keys imported ephemerally from a shared URL; excluded from localStorage persistence until explicitly saved. */
   ephemeralPortfolioKeys?: readonly string[];
   /** Benchmark tickers parsed from the current URL snapshot (defaults to `[DEFAULT_BENCHMARK_TICKER]`). */
@@ -113,6 +131,10 @@ export type PortfolioStoreAction =
   | {
       type: 'DELETE_STRATEGY';
       targetKey: string;
+    }
+    | {
+      type: 'SET_PRICE_FEED_OVERRIDES';
+      overrides: Record<string, PriceFeedRule>;
     }
   | {
       type: 'HYDRATE_FROM_URL';
@@ -218,18 +240,34 @@ export function portfolioStoreReducer(
       };
     }
 
+    case 'SET_PRICE_FEED_OVERRIDES': {
+      return {
+        ...state,
+        priceFeedOverrides: action.overrides,
+        priceFeedsFromUrl: false,
+      };
+    }
+
     case 'HYDRATE_FROM_URL': {
       const currentEphemeralSet = new Set(state.ephemeralPortfolioKeys ?? []);
       const savedPortfolios = state.portfolios.filter(
         (p) => !currentEphemeralSet.has(portfolioKey(p))
       );
       const hydrated = hydrateStoreFromUrlSearch(savedPortfolios, state.strategies, action.search);
+      const urlOverrides = hydrated.urlState.priceFeedOverrides;
       return {
         portfolios: hydrated.portfolios,
         backtests: hydrated.backtests,
         strategies: hydrated.strategies,
         ephemeralPortfolioKeys: hydrated.ephemeralPortfolioKeys,
         fallbackBenchmarkTickers: hydrated.fallbackBenchmarkTickers,
+        priceFeedOverrides:
+          urlOverrides !== null
+            ? urlOverrides
+            : state.priceFeedsFromUrl
+              ? loadPriceFeedOverrides()
+              : (state.priceFeedOverrides ?? {}),
+        priceFeedsFromUrl: urlOverrides !== null,
       };
     }
   }
@@ -370,6 +408,8 @@ export interface HydratedUrlStoreData {
   portfolios: Portfolio[];
   backtests: Backtest[];
   strategies: Strategy[];
+  priceFeedOverrides: Record<string, PriceFeedRule>;
+  priceFeedsFromUrl: boolean;
   ephemeralPortfolioKeys: readonly string[];
   fallbackBenchmarkTickers: readonly string[];
   selectedPortfolioKey: string;
@@ -552,6 +592,10 @@ export function hydrateStoreFromUrlSearch(
   const fallbackBenchmarkTickers =
     urlState.benchmarkTickers.length > 0 ? urlState.benchmarkTickers : [DEFAULT_BENCHMARK_TICKER];
 
+  const localPriceFeedOverrides = loadPriceFeedOverrides();
+  const priceFeedsFromUrl = urlState.priceFeedOverrides !== null;
+  const initialPriceFeedOverrides = urlState.priceFeedOverrides ?? localPriceFeedOverrides;
+
   // URL-loaded backtests retain their embedded portfolio & overlay strategies as immutable values,
   // without recreating strategies the user did not create (or previously deleted) in Saved Strategies.
   return {
@@ -559,6 +603,8 @@ export function hydrateStoreFromUrlSearch(
     portfolios: mergedPortfolios,
     backtests: urlImported.state.backtests,
     strategies: seeded.state.strategies,
+    priceFeedOverrides: initialPriceFeedOverrides,
+    priceFeedsFromUrl,
     ephemeralPortfolioKeys: ephemeralPortfolios.map(portfolioKey),
     fallbackBenchmarkTickers,
     selectedPortfolioKey: portfolioKey(mergedPortfolios[0] ?? DEFAULT_BOGLE_PORTFOLIO),
@@ -608,12 +654,23 @@ export function usePortfolioStore() {
     portfolios: boot.portfolios,
     backtests: boot.backtests,
     strategies: boot.strategies,
+    priceFeedOverrides: boot.priceFeedOverrides,
+    priceFeedsFromUrl: boot.priceFeedsFromUrl,
     ephemeralPortfolioKeys: boot.ephemeralPortfolioKeys,
     fallbackBenchmarkTickers: boot.fallbackBenchmarkTickers,
   }));
   const storeStateRef = useRef(storeState);
   storeStateRef.current = storeState;
   const { portfolios, backtests, strategies } = storeState;
+  const priceFeedOverrides = useMemo(
+    () => storeState.priceFeedOverrides ?? {},
+    [storeState.priceFeedOverrides]
+  );
+  const priceFeedsFromUrl = storeState.priceFeedsFromUrl ?? false;
+  const priceFeedsSig = useMemo(
+    () => priceFeedOverridesSignature(priceFeedOverrides),
+    [priceFeedOverrides]
+  );
   const ephemeralPortfolioKeys = useMemo(
     () => storeState.ephemeralPortfolioKeys ?? [],
     [storeState.ephemeralPortfolioKeys]
@@ -622,6 +679,16 @@ export function usePortfolioStore() {
     () => storeState.fallbackBenchmarkTickers ?? [DEFAULT_BENCHMARK_TICKER],
     [storeState.fallbackBenchmarkTickers]
   );
+
+  // Invalidate cached benchmark responses whenever custom price feed overrides change.
+  const prevPriceFeedsSigRef = useRef(priceFeedsSig);
+  useEffect(() => {
+    if (prevPriceFeedsSigRef.current === priceFeedsSig) return;
+    prevPriceFeedsSigRef.current = priceFeedsSig;
+    benchmarkCacheRef.current = {};
+    inFlightBenchmarksRef.current.clear();
+    setBenchmarkCacheByTicker({});
+  }, [priceFeedsSig]);
 
   const requiredBenchmarkTickers = useMemo(
     () => collectUniqueBenchmarkTickers(backtests, fallbackBenchmarkTickers),
@@ -651,20 +718,37 @@ export function usePortfolioStore() {
     const persistablePortfolios = portfolios.filter(
       (p) => !ephemeralPortfolioSet.has(portfolioKey(p))
     );
-    const signature = JSON.stringify({ portfolios: persistablePortfolios, strategies });
+    const signature = JSON.stringify({
+      portfolios: persistablePortfolios,
+      strategies,
+      ...(priceFeedsFromUrl ? {} : { priceFeedOverrides }),
+    });
 
     if (lastPersistedSignatureRef.current === null) {
       lastPersistedSignatureRef.current = signature;
       if (!initialStore.shouldPersist) return;
       persistPortfolios(persistablePortfolios);
       persistStrategies(strategies);
+      if (!priceFeedsFromUrl) {
+        persistPriceFeedOverrides(priceFeedOverrides);
+      }
       return;
     }
     if (signature === lastPersistedSignatureRef.current) return;
     lastPersistedSignatureRef.current = signature;
     persistPortfolios(persistablePortfolios);
     persistStrategies(strategies);
-  }, [portfolios, strategies, ephemeralPortfolioKeys, initialStore]);
+    if (!priceFeedsFromUrl) {
+      persistPriceFeedOverrides(priceFeedOverrides);
+    }
+  }, [
+    portfolios,
+    strategies,
+    priceFeedOverrides,
+    priceFeedsFromUrl,
+    ephemeralPortfolioKeys,
+    initialStore,
+  ]);
 
   // Load any uncached required benchmark tickers via POST /api/backtest (bounded concurrency 2).
   useEffect(() => {
@@ -692,7 +776,7 @@ export function usePortfolioStore() {
           const batch = missing.slice(i, i + MAX_CONCURRENCY);
           const settled = await Promise.allSettled(
             batch.map(async (ticker) => {
-              const resp = await fetchSingleBenchmarkBacktest(ticker);
+              const resp = await fetchSingleBenchmarkBacktest(ticker, priceFeedOverrides);
               rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
               return { ticker, built: buildBenchmarksResponseFromSingleBacktest(ticker, resp) };
             })
@@ -746,7 +830,7 @@ export function usePortfolioStore() {
         }
       }
     })();
-  }, [requiredBenchmarkTickers]);
+  }, [requiredBenchmarkTickers, priceFeedOverrides, priceFeedsSig]);
 
   // Home picker always offers at least the default Bogle 3-Fund preset when no portfolios are saved yet
   const pickerPortfolios = useMemo(
@@ -755,7 +839,7 @@ export function usePortfolioStore() {
   );
 
   // Derive each active backtest's compiled Portfolio spec and canonical cache key during render.
-  // Any edit to a portfolio, nested child sleeve, or attached strategy changes `specKey`
+  // Any edit to a portfolio, nested child sleeve, attached strategy, or price feed changes `specKey`
   // automatically, triggering the reactive cache effect below with zero manual invalidation.
   const compiledBacktestTargets = useMemo(
     () =>
@@ -765,11 +849,12 @@ export function usePortfolioStore() {
         const specKey = computeBacktestSpecKey(portfolioSpec, {
           initial_capital: bt.initial_capital,
           risk_free_rate: bt.risk_free_rate,
+          price_feeds: priceFeedOverrides,
         });
         const displayName = formatBacktestLabel(bt);
         return { bt, btKey, portfolioSpec, specKey, displayName };
       }),
-    [backtests]
+    [backtests, priceFeedOverrides]
   );
 
   // Project spec-keyed cache entries onto backtest content keys (falling back to the last snapshot
@@ -836,6 +921,7 @@ export function usePortfolioStore() {
         const batch = toFetch.slice(i, i + MAX_CONCURRENCY);
         const settled = await Promise.allSettled(
           batch.map(async (item) => {
+            const hasPriceFeeds = Object.keys(priceFeedOverrides).length > 0;
             const resp = await runBacktest({
               portfolio: item.portfolioSpec,
               initial_capital: item.bt.initial_capital,
@@ -844,6 +930,7 @@ export function usePortfolioStore() {
               include_benchmarks: false,
               start_date: null,
               end_date: null,
+              ...(hasPriceFeeds ? { price_feeds: { ...priceFeedOverrides } } : {}),
             });
             rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
             return {
@@ -884,7 +971,7 @@ export function usePortfolioStore() {
         }
       }
     })();
-  }, [compiledBacktestTargets, backtestCache.bySpecKey]);
+  }, [compiledBacktestTargets, backtestCache.bySpecKey, priceFeedOverrides]);
 
   const runUserBacktest = useCallback(
     async (
@@ -944,6 +1031,7 @@ export function usePortfolioStore() {
         const specKey = computeBacktestSpecKey(portfolioSpec, {
           initial_capital: initialCapital,
           risk_free_rate: riskFreeRate,
+          price_feeds: priceFeedOverrides,
         });
 
         const needsBenchmarkFetch =
@@ -957,6 +1045,7 @@ export function usePortfolioStore() {
           inFlightBenchmarksRef.current.add(cleanBenchmark);
         }
 
+        const hasPriceFeeds = Object.keys(priceFeedOverrides).length > 0;
         let resp;
         let benchResp = null;
         try {
@@ -969,9 +1058,10 @@ export function usePortfolioStore() {
               include_benchmarks: false,
               start_date: null,
               end_date: null,
+              ...(hasPriceFeeds ? { price_feeds: { ...priceFeedOverrides } } : {}),
             }),
             needsBenchmarkFetch
-              ? fetchSingleBenchmarkBacktest(cleanBenchmark)
+              ? fetchSingleBenchmarkBacktest(cleanBenchmark, priceFeedOverrides)
               : Promise.resolve(null),
           ]);
           resp = btOut;
@@ -1032,7 +1122,7 @@ export function usePortfolioStore() {
         setLoadingBacktest(false);
       }
     },
-    [portfolios]
+    [portfolios, priceFeedOverrides]
   );
 
   const saveBasePortfolio = useCallback(
@@ -1147,6 +1237,51 @@ export function usePortfolioStore() {
     [portfolios]
   );
 
+  const savePriceFeed = useCallback(
+    (
+      targetSymbol: string,
+      rule: PriceFeedRule,
+      editingTarget?: string | null
+    ): { ok: true } | { ok: false; error: string } => {
+      const baseOverrides =
+        editingTarget && normalizeTickerSymbol(editingTarget) !== normalizeTickerSymbol(targetSymbol)
+          ? removeOrDisablePriceFeed(priceFeedOverrides, editingTarget)
+          : priceFeedOverrides;
+      const validation = validatePriceFeedOverride(baseOverrides, targetSymbol, rule);
+      if (!validation.ok) {
+        return { ok: false, error: validation.error };
+      }
+      const next = applyPriceFeedOverride(
+        baseOverrides,
+        validation.normalizedTarget,
+        validation.normalizedRule
+      );
+      dispatch({ type: 'SET_PRICE_FEED_OVERRIDES', overrides: next });
+      return { ok: true };
+    },
+    [priceFeedOverrides]
+  );
+
+  const disableOrDeletePriceFeed = useCallback(
+    (targetSymbol: string) => {
+      const next = removeOrDisablePriceFeed(priceFeedOverrides, targetSymbol);
+      dispatch({ type: 'SET_PRICE_FEED_OVERRIDES', overrides: next });
+    },
+    [priceFeedOverrides]
+  );
+
+  const resetPriceFeed = useCallback(
+    (targetSymbol: string) => {
+      const next = resetPriceFeedToDefault(priceFeedOverrides, targetSymbol);
+      dispatch({ type: 'SET_PRICE_FEED_OVERRIDES', overrides: next });
+    },
+    [priceFeedOverrides]
+  );
+
+  const resetAllPriceFeeds = useCallback(() => {
+    dispatch({ type: 'SET_PRICE_FEED_OVERRIDES', overrides: {} });
+  }, []);
+
   const hydrateFromUrlSearch = useCallback((search: string): HydratedUrlStoreData => {
     const current = storeStateRef.current;
     const currentEphemeralSet = new Set(current.ephemeralPortfolioKeys ?? []);
@@ -1167,6 +1302,7 @@ export function usePortfolioStore() {
     pickerPortfolios,
     backtests,
     strategies,
+    priceFeedOverrides,
     snapshots,
     loading: loadingBenchmarks || loadingBacktest,
     loadingBacktest,
@@ -1179,6 +1315,10 @@ export function usePortfolioStore() {
     removeActiveBacktest,
     saveStrategy,
     deleteStrategy,
+    savePriceFeed,
+    disableOrDeletePriceFeed,
+    resetPriceFeed,
+    resetAllPriceFeeds,
     hydrateFromUrlSearch,
   };
 }

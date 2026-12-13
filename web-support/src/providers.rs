@@ -12,9 +12,10 @@ use backtester_core::error::MarketDataError;
 use backtester_core::market_data::PriceApi;
 use backtester_core::models::{DailyBar, PriceSeries};
 use backtester_core::onchain::{
-    GeckoPoolTarget, GeckoTokenMeta, OnChainAsset, build_onchain_price_series,
-    is_valid_coingecko_id, merge_onchain_bars, parse_canonical_onchain, parse_defillama_chart,
-    parse_geckoterminal_ohlcv, parse_geckoterminal_single_pool, parse_geckoterminal_token_pools,
+    GeckoPoolTarget, GeckoTokenMeta, OnChainAsset, build_defillama_price_series,
+    build_onchain_price_series, is_valid_coingecko_id, merge_onchain_bars, parse_canonical_onchain,
+    parse_defillama_chart, parse_defillama_coingecko_id, parse_geckoterminal_ohlcv,
+    parse_geckoterminal_single_pool, parse_geckoterminal_token_pools,
 };
 use backtester_core::yahoo_parse::{
     YAHOO_HOSTS, YAHOO_USER_AGENT, build_full_history_query, build_range_history_query,
@@ -272,7 +273,11 @@ async fn resolve_geckoterminal_pool<H: HttpClient>(
     }
 }
 
-/// Transport-agnostic GeckoTerminal + DefiLlama [`PriceApi`] client for on-chain crypto tokens.
+/// Transport-agnostic GeckoTerminal [`PriceApi`] client for raw on-chain DEX token history.
+///
+/// Pre-inception DefiLlama backfilling is deliberately separated into [`DefiLlamaPriceClient`] so
+/// raw DEX bars (`bars:{network}:{address}`) and raw DefiLlama bars (`bars:dl:coingecko:{id}`)
+/// persist independently and can be toggled or re-spliced via [`backtester_core::catalog::AssetCatalog`].
 #[derive(Debug, Clone)]
 pub struct GeckoTerminalPriceClient<H> {
     pub http: H,
@@ -289,7 +294,7 @@ impl<H: HttpClient> PriceApi for GeckoTerminalPriceClient<H> {
     async fn fetch_full_history(
         &self,
         symbol: &str,
-        now_unix_secs: i64,
+        _now_unix_secs: i64,
     ) -> Result<PriceSeries, MarketDataError> {
         let Some(asset) = parse_canonical_onchain(symbol) else {
             return Err(MarketDataError::NotFound {
@@ -301,7 +306,6 @@ impl<H: HttpClient> PriceApi for GeckoTerminalPriceClient<H> {
         let mut all_primary_bars: Vec<DailyBar> = Vec::new();
         let mut token_meta = GeckoTokenMeta::default();
         let mut before_ts: Option<i64> = None;
-        let mut earliest_primary_ts: Option<i64> = None;
 
         for page_idx in 0..MAX_OHLCV_PAGES {
             let req = build_ohlcv_request(&asset, &target, before_ts);
@@ -329,12 +333,6 @@ impl<H: HttpClient> PriceApi for GeckoTerminalPriceClient<H> {
                 token_meta = page.token_meta;
             }
             let page_earliest = page.earliest_timestamp;
-            if let Some(ts) = page_earliest {
-                earliest_primary_ts = Some(match earliest_primary_ts {
-                    Some(prev) => prev.min(ts),
-                    None => ts,
-                });
-            }
             all_primary_bars.extend(page.bars);
 
             if page.raw_candle_count < OHLCV_PAGE_CONTINUE_MIN_CANDLES {
@@ -349,36 +347,7 @@ impl<H: HttpClient> PriceApi for GeckoTerminalPriceClient<H> {
             before_ts = Some(next_before);
         }
 
-        let mut backfill_bars: Vec<DailyBar> = Vec::new();
-        if let Some(cg_id) = token_meta.coingecko_coin_id.as_deref() {
-            let mut end_ts = earliest_primary_ts.unwrap_or(now_unix_secs);
-            for _ in 0..MAX_DEFILLAMA_PAGES {
-                let Some(req) = build_defillama_backfill_request(cg_id, end_ts) else {
-                    break;
-                };
-                let OnChainOutcome::Ok(body) = get_onchain_json(&self.http, "DefiLlama", req).await
-                else {
-                    break;
-                };
-                let Ok(page) = parse_defillama_chart(symbol, cg_id, &body) else {
-                    break;
-                };
-                let count = page.bars.len();
-                backfill_bars.extend(page.bars);
-                if count < DEFILLAMA_PAGE_CONTINUE_MIN_BARS {
-                    break;
-                }
-                let Some(next_end) = page.earliest_timestamp else {
-                    break;
-                };
-                if next_end >= end_ts {
-                    break;
-                }
-                end_ts = next_end;
-            }
-        }
-
-        let merged = merge_onchain_bars(all_primary_bars, backfill_bars);
+        let merged = merge_onchain_bars(all_primary_bars, Vec::new());
         Ok(build_onchain_price_series(&asset, &token_meta, merged)?)
     }
 
@@ -419,32 +388,147 @@ impl<H: HttpClient> PriceApi for GeckoTerminalPriceClient<H> {
     }
 }
 
-/// Composite [`PriceApi`] that routes canonical `{network}:{address}` on-chain symbols to
-/// `onchain` and traditional Yahoo symbols (stocks, ETFs, `BTC-USD`, `^IRX`) to `yahoo`.
+/// Transport-agnostic DefiLlama [`PriceApi`] client for direct `dl:coingecko:<id>` price feeds.
 #[derive(Debug, Clone)]
-pub struct CompositePriceApi<Y, O> {
-    pub yahoo: Y,
-    pub onchain: O,
+pub struct DefiLlamaPriceClient<H> {
+    pub http: H,
 }
 
-impl<H: HttpClient + Clone> CompositePriceApi<YahooPriceClient<H>, GeckoTerminalPriceClient<H>> {
-    /// Builds a standard Yahoo + GeckoTerminal composite client backed by a shared [`HttpClient`].
+impl<H: HttpClient> DefiLlamaPriceClient<H> {
     #[must_use]
-    pub fn from_http(http: H) -> Self {
-        Self {
-            yahoo: YahooPriceClient::new(http.clone()),
-            onchain: GeckoTerminalPriceClient::new(http),
-        }
+    pub const fn new(http: H) -> Self {
+        Self { http }
     }
 }
 
-impl<Y: PriceApi, O: PriceApi> PriceApi for CompositePriceApi<Y, O> {
+impl<H: HttpClient> PriceApi for DefiLlamaPriceClient<H> {
     async fn fetch_full_history(
         &self,
         symbol: &str,
         now_unix_secs: i64,
     ) -> Result<PriceSeries, MarketDataError> {
-        if parse_canonical_onchain(symbol).is_some() {
+        let Some(cg_id) = parse_defillama_coingecko_id(symbol) else {
+            return Err(MarketDataError::NotFound {
+                symbol: symbol.to_string(),
+            });
+        };
+
+        let mut all_bars: Vec<DailyBar> = Vec::new();
+        let mut end_ts = now_unix_secs;
+        for page_idx in 0..MAX_DEFILLAMA_PAGES {
+            let Some(req) = build_defillama_backfill_request(cg_id, end_ts) else {
+                return Err(MarketDataError::NotFound {
+                    symbol: symbol.to_string(),
+                });
+            };
+            let body = match get_onchain_json(&self.http, "DefiLlama", req).await {
+                OnChainOutcome::Ok(body) => body,
+                OnChainOutcome::NotFound if page_idx == 0 => {
+                    return Err(MarketDataError::NotFound {
+                        symbol: symbol.to_string(),
+                    });
+                }
+                OnChainOutcome::NotFound => break,
+                OnChainOutcome::RateLimited(detail) | OnChainOutcome::Error(detail) => {
+                    if !all_bars.is_empty() {
+                        break;
+                    }
+                    return Err(MarketDataError::Upstream {
+                        symbol: symbol.to_string(),
+                        detail,
+                    });
+                }
+            };
+
+            let page = parse_defillama_chart(symbol, cg_id, &body)?;
+            let count = page.bars.len();
+            all_bars.extend(page.bars);
+            if count < DEFILLAMA_PAGE_CONTINUE_MIN_BARS {
+                break;
+            }
+            let Some(next_end) = page.earliest_timestamp else {
+                break;
+            };
+            if next_end >= end_ts {
+                break;
+            }
+            end_ts = next_end;
+        }
+
+        let deduped = merge_onchain_bars(Vec::new(), all_bars);
+        Ok(build_defillama_price_series(symbol, cg_id, deduped)?)
+    }
+
+    async fn fetch_range(
+        &self,
+        symbol: &str,
+        _period1_unix_secs: i64,
+        now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        let Some(cg_id) = parse_defillama_coingecko_id(symbol) else {
+            return Err(MarketDataError::NotFound {
+                symbol: symbol.to_string(),
+            });
+        };
+        let Some(req) = build_defillama_backfill_request(cg_id, now_unix_secs) else {
+            return Err(MarketDataError::NotFound {
+                symbol: symbol.to_string(),
+            });
+        };
+        let body = match get_onchain_json(&self.http, "DefiLlama", req).await {
+            OnChainOutcome::Ok(body) => body,
+            OnChainOutcome::NotFound => {
+                return Err(MarketDataError::NotFound {
+                    symbol: symbol.to_string(),
+                });
+            }
+            OnChainOutcome::RateLimited(detail) | OnChainOutcome::Error(detail) => {
+                return Err(MarketDataError::Upstream {
+                    symbol: symbol.to_string(),
+                    detail,
+                });
+            }
+        };
+        let page = parse_defillama_chart(symbol, cg_id, &body)?;
+        let deduped = merge_onchain_bars(Vec::new(), page.bars);
+        Ok(build_defillama_price_series(symbol, cg_id, deduped)?)
+    }
+}
+
+/// Composite [`PriceApi`] routing `dl:coingecko:<id>` to `defillama`, canonical
+/// `{network}:{address}` on-chain symbols to `onchain`, and traditional symbols to `yahoo`.
+#[derive(Debug, Clone)]
+pub struct CompositePriceApi<Y, O, D> {
+    pub yahoo: Y,
+    pub onchain: O,
+    pub defillama: D,
+}
+
+impl<H: HttpClient + Clone>
+    CompositePriceApi<YahooPriceClient<H>, GeckoTerminalPriceClient<H>, DefiLlamaPriceClient<H>>
+{
+    /// Builds a standard Yahoo + GeckoTerminal + DefiLlama composite client backed by a shared [`HttpClient`].
+    #[must_use]
+    pub fn from_http(http: H) -> Self {
+        Self {
+            yahoo: YahooPriceClient::new(http.clone()),
+            onchain: GeckoTerminalPriceClient::new(http.clone()),
+            defillama: DefiLlamaPriceClient::new(http),
+        }
+    }
+}
+
+impl<Y: PriceApi, O: PriceApi, D: PriceApi> PriceApi for CompositePriceApi<Y, O, D> {
+    async fn fetch_full_history(
+        &self,
+        symbol: &str,
+        now_unix_secs: i64,
+    ) -> Result<PriceSeries, MarketDataError> {
+        if parse_defillama_coingecko_id(symbol).is_some() {
+            self.defillama
+                .fetch_full_history(symbol, now_unix_secs)
+                .await
+        } else if parse_canonical_onchain(symbol).is_some() {
             self.onchain.fetch_full_history(symbol, now_unix_secs).await
         } else {
             self.yahoo.fetch_full_history(symbol, now_unix_secs).await
@@ -457,7 +541,11 @@ impl<Y: PriceApi, O: PriceApi> PriceApi for CompositePriceApi<Y, O> {
         period1_unix_secs: i64,
         now_unix_secs: i64,
     ) -> Result<PriceSeries, MarketDataError> {
-        if parse_canonical_onchain(symbol).is_some() {
+        if parse_defillama_coingecko_id(symbol).is_some() {
+            self.defillama
+                .fetch_range(symbol, period1_unix_secs, now_unix_secs)
+                .await
+        } else if parse_canonical_onchain(symbol).is_some() {
             self.onchain
                 .fetch_range(symbol, period1_unix_secs, now_unix_secs)
                 .await
@@ -713,6 +801,7 @@ mod tests {
         let composite = CompositePriceApi {
             yahoo: RecordingPriceApi::new(),
             onchain: RecordingPriceApi::new(),
+            defillama: RecordingPriceApi::new(),
         };
 
         block_on(async {
@@ -745,7 +834,16 @@ mod tests {
                 )
                 .await
                 .expect("onchain robinhood token");
+            composite
+                .fetch_full_history("dl:coingecko:bitcoin", 1_797_000_000)
+                .await
+                .expect("defillama bitcoin");
         });
+
+        assert_eq!(
+            *composite.defillama.calls.borrow(),
+            vec!["dl:coingecko:bitcoin".to_string()]
+        );
 
         assert_eq!(*composite.yahoo.calls.borrow(), vec!["SPY", "BTC-USD"]);
         assert_eq!(
@@ -857,7 +955,8 @@ mod tests {
                 series.metadata.currency.clone(),
                 &series.bars,
                 synced_at,
-            );
+            )
+            .with_coingecko_id(series.metadata.coingecko_id.clone());
             let stored = PriceSeries {
                 metadata: meta.clone(),
                 bars: series.bars.clone(),
@@ -897,7 +996,7 @@ mod tests {
             "https://api.geckoterminal.com/api/v2/networks/base/pools/{pool_addr}/ohlcv/day?aggregate=1&limit=1000&currency=usd&token=base"
         );
         let llama_url =
-            "https://coins.llama.fi/chart/coingecko:derive?end=1791763200&span=500&period=1d";
+            "https://coins.llama.fi/chart/coingecko:derive?end=1797000000&span=500&period=1d";
 
         let pools_json = format!(
             r#"{{
@@ -954,6 +1053,7 @@ mod tests {
         let api = CompositePriceApi {
             yahoo: RecordingPriceApi::new(),
             onchain: GeckoTerminalPriceClient::new(&stub_http),
+            defillama: DefiLlamaPriceClient::new(&stub_http),
         };
 
         let tickers = vec![drv_symbol.clone()];
@@ -966,10 +1066,8 @@ mod tests {
         assert_eq!(stub_http.count_matching("api.geckoterminal.com"), 2);
         assert_eq!(stub_http.count_matching("coins.llama.fi"), 1);
         assert!(api.yahoo.calls.borrow().is_empty());
-        assert_eq!(
-            first_events.last().map(String::as_str),
-            Some(format!("store:put:{drv_symbol}").as_str())
-        );
+        assert!(first_events.contains(&format!("store:put:{drv_symbol}")));
+        assert!(first_events.contains(&"store:put:dl:coingecko:derive".to_string()));
 
         let cov = first
             .coverage_by_ticker
@@ -980,8 +1078,12 @@ mod tests {
         assert_eq!(cov.first_date, "2025-01-15");
         assert_eq!(cov.last_date, "2026-10-13");
         assert_eq!(cov.total_rows, 3);
+        assert_eq!(
+            cov.proxy_ticker.as_deref(),
+            Some("DefiLlama (derive) pre-2026-10-12")
+        );
         let bars = first.bars_by_ticker.get(&drv_symbol).expect("bars");
-        assert!((bars[0].close - 0.25).abs() < 1e-12);
+        assert!((bars[0].close - (0.25 * (0.50 / 0.99))).abs() < 1e-12);
         assert!((bars[1].close - 0.50).abs() < 1e-12);
 
         let second = block_on(MarketData::load(&tickers, &api, &store, 1_797_000_060))
@@ -1034,6 +1136,7 @@ mod tests {
         let api = CompositePriceApi {
             yahoo: RecordingPriceApi::new(),
             onchain: GeckoTerminalPriceClient::new(&stub_http),
+            defillama: DefiLlamaPriceClient::new(&stub_http),
         };
 
         let tickers = vec![symbol.clone()];
@@ -1070,6 +1173,7 @@ mod tests {
         let api = CompositePriceApi {
             yahoo: RecordingPriceApi::new(),
             onchain: GeckoTerminalPriceClient::new(&stub_http),
+            defillama: DefiLlamaPriceClient::new(&stub_http),
         };
 
         let tickers = vec![missing_symbol.clone()];

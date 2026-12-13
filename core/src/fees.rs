@@ -161,7 +161,7 @@ fn infer_equity_or_unknown_fund_er(name: Option<&str>) -> Option<f64> {
 pub fn resolve_expense_ratio_with_map(
     symbol: &str,
     name: Option<&str>,
-    known: &BTreeMap<&'static str, f64>,
+    known: &BTreeMap<String, f64>,
 ) -> Option<f64> {
     if let Some(&er) = known.get(symbol) {
         return Some(er);

@@ -3,6 +3,7 @@
 
 use crate::backtest::RISK_FREE_RATE_TICKER;
 use crate::benchmarks::all_benchmark_tickers;
+use crate::market_data::PriceFeedRule;
 use crate::portfolio::{Portfolio, RebalanceTrigger, Trade};
 use crate::strategy::StrategyKind;
 use crate::tax::{DailyRealizedGains, TaxDragSummary, TaxLotRealization};
@@ -62,6 +63,12 @@ pub struct BacktestRequest {
     pub include_benchmarks: bool,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, PriceFeedRule>>", optional)
+    )]
+    pub price_feeds: BTreeMap<String, PriceFeedRule>,
 }
 
 impl BacktestRequest {
@@ -354,6 +361,8 @@ pub struct TickerMetadata {
     pub last_date: Option<String>,
     pub row_count: usize,
     pub last_synced_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coingecko_id: Option<String>,
 }
 
 impl TickerMetadata {
@@ -374,7 +383,15 @@ impl TickerMetadata {
             last_date: bars.last().map(|b| b.date.clone()),
             row_count: bars.len(),
             last_synced_at: synced_at,
+            coingecko_id: None,
         }
+    }
+
+    /// Attaches an optional CoinGecko coin ID (used by on-chain feeds for separated DefiLlama backfills).
+    #[must_use]
+    pub fn with_coingecko_id(mut self, coingecko_id: Option<String>) -> Self {
+        self.coingecko_id = coingecko_id;
+        self
     }
 }
 

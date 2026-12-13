@@ -11,8 +11,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
+use backtester_core::catalog::AssetCatalog;
 use backtester_core::error::{BacktestError, MarketDataError, ParseError};
-use backtester_core::market_data::MarketData;
+use backtester_core::market_data::{FreshnessPolicy, MarketData};
 use backtester_core::models::{BacktestRequest, ErrorResponse};
 use backtester_web::http::{HttpClient, HttpRequest, HttpResponse};
 use backtester_web::og_chart;
@@ -237,15 +238,29 @@ async fn handle_backtest(
     let body: BacktestRequest = serde_json::from_slice(&bytes)
         .map_err(|_| ApiError::bad_request("Invalid JSON request body."))?;
     let spec = backtest::validate_portfolio_request(&body)?;
+    let catalog = AssetCatalog::default().with_overrides(&body.price_feeds)?;
     let logical_tickers = body.required_tickers(&spec);
     let price_api = CompositePriceApi::from_http(state.http.clone());
     let now = now_unix_secs();
 
-    let market_data =
-        MarketData::load(&logical_tickers, &price_api, state.store.as_ref(), now).await?;
+    let market_data = MarketData::load_with_catalog(
+        &logical_tickers,
+        &price_api,
+        state.store.as_ref(),
+        now,
+        FreshnessPolicy::AppendIfStale,
+        &catalog,
+    )
+    .await?;
     let rf_schedule =
         RiskFreeSchedule::from_rate(body.risk_free_rate, market_data.bars(RISK_FREE_RATE_TICKER));
-    let resp = backtest::run_portfolio_backtest(&body, spec, rf_schedule, &market_data)?;
+    let resp = backtest::run_portfolio_backtest_with_catalog(
+        &body,
+        spec,
+        rf_schedule,
+        &market_data,
+        &catalog,
+    )?;
     let json = serde_json::to_string(&resp)
         .map_err(|e| ApiError::internal(format!("Failed to serialize backtest response: {e}")))?;
 

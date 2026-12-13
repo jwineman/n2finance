@@ -193,6 +193,7 @@ fn build_request_from_run_args(args: &RunArgs) -> Result<BacktestRequest, String
             include_benchmarks: args.benchmarks,
             start_date: args.start.clone(),
             end_date: args.end.clone(),
+            price_feeds: std::collections::BTreeMap::new(),
         });
     }
 
@@ -232,6 +233,7 @@ fn build_request_from_run_args(args: &RunArgs) -> Result<BacktestRequest, String
         include_benchmarks: args.benchmarks,
         start_date: args.start.clone(),
         end_date: args.end.clone(),
+        price_feeds: std::collections::BTreeMap::new(),
     })
 }
 
@@ -283,32 +285,49 @@ fn format_summary(resp: &BacktestResponse) -> String {
 async fn run_backtest_command(args: RunArgs, cache_dir: PathBuf) -> Result<(), String> {
     let req = build_request_from_run_args(&args)?;
     let spec = backtest::validate_portfolio_request(&req).map_err(|e| e.to_string())?;
+    let catalog = backtester_core::catalog::AssetCatalog::default()
+        .with_overrides(&req.price_feeds)
+        .map_err(|e| e.to_string())?;
     let logical_tickers = req.required_tickers(&spec);
     let store = FileDataStore::new(cache_dir);
     let now = now_unix_secs();
 
     let market_data = if args.offline {
-        MarketData::load_with_policy(
+        MarketData::load_with_catalog(
             &logical_tickers,
             &OfflinePriceApi,
             &store,
             now,
             FreshnessPolicy::CacheOnly,
+            &catalog,
         )
         .await
         .map_err(|e| e.to_string())?
     } else {
         let http = ReqwestHttpClient::new()?;
         let api = CompositePriceApi::from_http(http);
-        MarketData::load(&logical_tickers, &api, &store, now)
-            .await
-            .map_err(|e| e.to_string())?
+        MarketData::load_with_catalog(
+            &logical_tickers,
+            &api,
+            &store,
+            now,
+            FreshnessPolicy::AppendIfStale,
+            &catalog,
+        )
+        .await
+        .map_err(|e| e.to_string())?
     };
 
     let rf_schedule =
         RiskFreeSchedule::from_rate(req.risk_free_rate, market_data.bars(RISK_FREE_RATE_TICKER));
-    let resp = backtest::run_portfolio_backtest(&req, spec, rf_schedule, &market_data)
-        .map_err(|e| e.to_string())?;
+    let resp = backtest::run_portfolio_backtest_with_catalog(
+        &req,
+        spec,
+        rf_schedule,
+        &market_data,
+        &catalog,
+    )
+    .map_err(|e| e.to_string())?;
 
     if args.json {
         let json = serde_json::to_string_pretty(&resp)

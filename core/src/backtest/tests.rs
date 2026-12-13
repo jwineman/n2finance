@@ -24,6 +24,7 @@ fn validates_allocations_sum_to_100() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     assert!(validate_portfolio_request(&bad).is_err());
 
@@ -35,6 +36,7 @@ fn validates_allocations_sum_to_100() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let norm = validate_portfolio_request(&good).unwrap();
     let tickers: Vec<String> = norm
@@ -55,6 +57,7 @@ fn backtest_request_required_tickers_deduplicates_portfolio_benchmarks_and_irx()
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let validated = validate_portfolio_request(&req).unwrap();
     let tickers = req.required_tickers(&validated);
@@ -104,6 +107,7 @@ fn triggers_rebalance_at_three_percent_drift() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).unwrap();
     let resp = run_portfolio_backtest(
@@ -165,6 +169,7 @@ fn starts_from_youngest_ticker_and_computes_metrics() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).unwrap();
     let res = run_portfolio_backtest(
@@ -201,6 +206,7 @@ fn rejects_excessive_allocations_and_unbounded_capital() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     assert!(validate_portfolio_request(&req).is_err());
 
@@ -212,6 +218,7 @@ fn rejects_excessive_allocations_and_unbounded_capital() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     assert!(validate_portfolio_request(&huge_cap).is_err());
 }
@@ -226,6 +233,7 @@ fn rejects_invalid_or_inverted_dates_and_subnormal_capital_during_validation() {
         include_benchmarks: true,
         start_date: start.map(str::to_string),
         end_date: end.map(str::to_string),
+        price_feeds: std::collections::BTreeMap::new(),
     };
 
     assert!(matches!(
@@ -284,6 +292,7 @@ fn caps_serialized_rebalance_events_while_preserving_true_rebalance_count() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let bars = HashMap::from([("A".into(), a_bars), ("B".into(), b_bars)]);
     let spec = validate_portfolio_request(&req).unwrap();
@@ -344,6 +353,7 @@ fn emits_only_standard_market_benchmarks() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).unwrap();
     let resp = run_portfolio_backtest(
@@ -445,6 +455,7 @@ fn runs_recursive_portfolio_with_dca_and_populates_dual_twr_and_dollar_series() 
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid recursive request");
     let resp = run_portfolio_backtest(
@@ -515,6 +526,7 @@ fn subportfolio_trend_strategy_reduces_drawdown_in_downtrend() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -604,6 +616,7 @@ fn trend_strategy_uses_pre_start_price_history_when_window_starts_later() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -679,6 +692,7 @@ fn historical_irx_curve_drives_time_varying_cash_yield_and_sharpe() {
         include_benchmarks: true,
         start_date: Some("2024-01-05".to_string()),
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let fixed_req = BacktestRequest {
         risk_free_rate: RiskFreeRate::Fixed { rate_pct: 0.0 },
@@ -769,6 +783,7 @@ fn dca_money_weighted_metrics_cushion_drawdown_and_compute_exact_xirr_on_rebound
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -865,6 +880,7 @@ fn emits_full_benchmark_history_outside_portfolio_window_when_unaligned() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -965,6 +981,7 @@ fn dca_contributions_do_not_increment_rebalance_count_when_rebalance_strategy_do
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -1084,6 +1101,7 @@ fn trend_following_trades_record_signal_rebalances_and_cash_weights_without_coun
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec_no_dca = validate_portfolio_request(&req_no_dca).expect("valid");
     let resp_no_dca = run_portfolio_backtest(
@@ -1216,6 +1234,7 @@ fn realizes_short_and_long_term_gains_with_fifo_and_hifo_across_rebalances() {
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -1285,6 +1304,7 @@ fn tax_drag_deducts_annual_taxes_on_april_15_and_reduces_compounding_equity_and_
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let pre_spec = validate_portfolio_request(&pre_tax_req).expect("valid pre-tax");
     let pre_resp = run_portfolio_backtest(
@@ -1395,6 +1415,7 @@ fn tax_drag_taxes_cash_dividends_on_april_15_even_without_rebalances() {
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -1439,6 +1460,7 @@ fn tax_drag_rejects_nested_sub_portfolio_or_duplicate_tax_drag_strategies() {
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     assert!(validate_portfolio_request(&dup_req).is_err());
 
@@ -1463,6 +1485,7 @@ fn tax_drag_rejects_nested_sub_portfolio_or_duplicate_tax_drag_strategies() {
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     assert!(validate_portfolio_request(&nested_req).is_err());
 }
@@ -1493,6 +1516,7 @@ fn include_benchmarks_false_omits_benchmarks_and_pre_portfolio_rows() {
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -1529,6 +1553,7 @@ fn risk_free_rate_enum_round_trips_json_and_validates_fixed_bounds() {
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     assert!(matches!(
         validate_portfolio_request(&out_of_bounds),
@@ -1598,6 +1623,7 @@ fn dividend_yield_derived_from_adj_close_vs_close_weights_by_holdings_and_emits_
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid");
     let resp = run_portfolio_backtest(
@@ -1755,6 +1781,7 @@ fn emits_strategy_telemetry_for_trend_and_vol_target_and_omits_it_for_drift_only
         include_benchmarks: false,
         start_date: Some(start_date.clone()),
         end_date: Some(end_date.clone()),
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let trend_spec = validate_portfolio_request(&trend_req).expect("valid trend+vt spec");
     let resp = run_portfolio_backtest(
@@ -1816,6 +1843,7 @@ fn emits_strategy_telemetry_for_trend_and_vol_target_and_omits_it_for_drift_only
         include_benchmarks: false,
         start_date: Some(start_date),
         end_date: Some(end_date),
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let drift_spec = validate_portfolio_request(&drift_req).expect("valid drift spec");
     let drift_resp = run_portfolio_backtest(
@@ -1911,6 +1939,7 @@ fn run_portfolio_backtest_with_empty_catalog_omits_benchmarks_and_static_expense
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).expect("valid req");
     let rf = RiskFreeSchedule::from_rate(req.risk_free_rate, None);

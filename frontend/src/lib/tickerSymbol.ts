@@ -37,6 +37,29 @@ const ONCHAIN_NETWORK_ALIASES: Record<string, OnChainNetworkSlug> = {
 const TRADITIONAL_TICKER_PATTERN = /^(?:\^[A-Z0-9]|[A-Z0-9])[A-Z0-9.\-^]{0,15}$/;
 const EVM_ADDRESS_PATTERN = /^0[xX]([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const SOLANA_ADDRESS_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const COINGECKO_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+export const DEFILLAMA_COINGECKO_PREFIX = 'dl:coingecko:';
+
+/**
+ * Parses a direct DefiLlama CoinGecko-ID identifier (`dl:coingecko:<id>`, `defillama:coingecko:<id>`,
+ * or `coingecko:<id>`), returning `{ coingeckoId, canonical }` or `null` if invalid/not matching.
+ */
+export function parseDefiLlamaTickerInput(
+  raw: string
+): { coingeckoId: string; canonical: string } | null {
+  const lower = raw.trim().toLowerCase();
+  let idPart: string | null = null;
+  if (lower.startsWith('dl:coingecko:')) {
+    idPart = lower.slice('dl:coingecko:'.length);
+  } else if (lower.startsWith('defillama:coingecko:')) {
+    idPart = lower.slice('defillama:coingecko:'.length);
+  } else if (lower.startsWith('coingecko:')) {
+    idPart = lower.slice('coingecko:'.length);
+  }
+  if (!idPart || !COINGECKO_ID_PATTERN.test(idPart)) return null;
+  return { coingeckoId: idPart, canonical: `${DEFILLAMA_COINGECKO_PREFIX}${idPart}` };
+}
 
 export interface ParsedOnChainAsset {
   network: OnChainNetworkSlug;
@@ -120,20 +143,23 @@ export function isOnChainTickerSymbol(raw: string): boolean {
  * - Traditional symbols -> trimmed uppercase (`SPY`, `BTC-USD`, `^IRX`)
  */
 export function normalizeTickerSymbol(raw: string): string {
+  const dl = parseDefiLlamaTickerInput(raw);
+  if (dl) return dl.canonical;
   const parsed = parseOnChainTickerInput(raw);
   if (parsed) return parsed.canonical;
   return raw.trim().toUpperCase();
 }
 
 /**
- * Validates either a traditional Yahoo Finance ticker or a supported on-chain asset identifier
- * (including pasted DexScreener/GeckoTerminal URLs).
+ * Validates either a traditional Yahoo Finance ticker, a direct DefiLlama CoinGecko ID
+ * (`dl:coingecko:<id>`), or a supported on-chain asset identifier (including pasted
+ * DexScreener/GeckoTerminal URLs).
  */
 export function isValidTickerSymbol(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (/^https?:\/\//i.test(trimmed) || trimmed.includes(':')) {
-    return parseOnChainTickerInput(trimmed) !== null;
+    return parseDefiLlamaTickerInput(trimmed) !== null || parseOnChainTickerInput(trimmed) !== null;
   }
   const upper = trimmed.toUpperCase();
   if (upper === '.' || upper.includes('..') || upper.startsWith('IDX-')) return false;
@@ -142,12 +168,14 @@ export function isValidTickerSymbol(raw: string): boolean {
 
 /**
  * Smart `onChange` formatter for ticker text inputs:
- * - Pasting a DexScreener/GeckoTerminal URL or full `chain:address` immediately normalizes it.
- * - While typing a URL (`http...`) or `chain:...` (including case-sensitive Solana addresses),
+ * - Pasting a DexScreener/GeckoTerminal URL, full `chain:address`, or `dl:coingecko:<id>` normalizes it.
+ * - While typing a URL (`http...`) or colon-prefixed identifier (`chain:...`, `dl:...`),
  *   preserves exact casing without forcing uppercase.
  * - While typing standard tickers (`spy`, `btc-usd`), uppercases cleanly as before.
  */
 export function normalizeTickerInputOnChange(raw: string): string {
+  const dl = parseDefiLlamaTickerInput(raw);
+  if (dl) return dl.canonical;
   const parsed = parseOnChainTickerInput(raw);
   if (parsed) return parsed.canonical;
   const trimmedStart = raw.trimStart();
@@ -331,6 +359,8 @@ function stripYahooCryptoSuffix(ticker: string): string {
  *   or a shortened `chain:0x1234…abcd` fallback before metadata loads.
  */
 export function formatTickerDisplay(ticker: string, coverageName?: string | null): string {
+  const dl = parseDefiLlamaTickerInput(ticker);
+  if (dl) return `DefiLlama:${dl.coingeckoId}`;
   const parsed = parseOnChainTickerInput(ticker);
   if (!parsed) return stripYahooCryptoSuffix(ticker);
 

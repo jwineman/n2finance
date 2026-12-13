@@ -221,6 +221,7 @@ pub fn run_bt_with_options(
         include_benchmarks,
         start_date,
         end_date,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let validated = validate_portfolio_request(&req).expect("request must validate");
     let rf_schedule =
