@@ -71,7 +71,7 @@ function makeStackedBackfillPortfolio(
         kind: 'leverage',
         name: `Fixed Leverage ${targetLeverage}x Monthly (^IRX + ${spreadPct}%)`,
         mode: {
-          kind: 'fixed_ratio',
+          mode: 'fixed_ratio',
           target_leverage: targetLeverage,
           check_frequency: 'monthly',
         },
