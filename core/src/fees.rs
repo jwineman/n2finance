@@ -1,173 +1,186 @@
 //! Static ETF expense ratio lookup and portfolio-level fee aggregation.
 
+use std::collections::BTreeMap;
+
+/// Built-in annual net expense ratios (in percentage points, e.g. `0.06` = 0.06%/yr)
+/// loaded into [`crate::catalog::AssetCatalog::default`].
+pub const DEFAULT_ETF_EXPENSE_RATIOS: &[(&str, f64)] = &[
+    // Core Vanguard / Schwab / iShares index ETFs
+    ("VTI", 0.03),
+    ("VOO", 0.03),
+    ("IVV", 0.03),
+    ("SPLG", 0.02),
+    ("BND", 0.03),
+    ("AGG", 0.03),
+    ("SCHB", 0.03),
+    ("SCHX", 0.03),
+    ("ITOT", 0.03),
+    ("VEA", 0.03),
+    ("VTV", 0.04),
+    ("VUG", 0.04),
+    ("VO", 0.04),
+    ("VB", 0.05),
+    ("VXUS", 0.05),
+    ("IXUS", 0.07),
+    ("VWO", 0.07),
+    ("VT", 0.06),
+    ("SCHD", 0.06),
+    ("SCHG", 0.04),
+    ("VIG", 0.06),
+    ("VYM", 0.06),
+    ("DGRO", 0.08),
+    ("VXF", 0.06),
+    ("VNQ", 0.13),
+    ("VGT", 0.09),
+    ("VHT", 0.09),
+    // Benchmarks & Asset Allocation ETFs
+    ("SPY", 0.09),
+    ("QQQ", 0.18),
+    ("QQQM", 0.15),
+    ("DIA", 0.16),
+    ("IWM", 0.19),
+    ("AOR", 0.15),
+    ("AOA", 0.15),
+    ("AOM", 0.15),
+    ("AOK", 0.15),
+    ("NTSX", 0.20),
+    // Factor, Managed Futures, & Leveraged ETFs
+    ("DBMF", 0.85),
+    ("SPMO", 0.13),
+    ("AVUV", 0.25),
+    ("AVDV", 0.36),
+    ("GLDM", 0.10),
+    ("CLSE", 1.52),
+    ("IBIT", 0.25),
+    ("ETHB", 0.25),
+    ("BTAL", 1.25),
+    ("TQQQ", 0.78),
+    ("AVEM", 0.33),
+    ("AVES", 0.36),
+    ("AVUS", 0.15),
+    ("AVDE", 0.23),
+    ("AVGE", 0.23),
+    ("DFAC", 0.18),
+    ("DFSV", 0.31),
+    ("DISV", 0.42),
+    ("KMLM", 0.90),
+    ("CTA", 0.75),
+    ("RSST", 0.98),
+    ("RSSB", 0.41),
+    ("RSBT", 1.01),
+    ("GDE", 0.20),
+    ("UPRO", 0.91),
+    ("SSO", 0.89),
+    ("QLD", 0.95),
+    ("TMF", 1.04),
+    ("SOXL", 0.76),
+    // Treasuries, Bonds, Cash, & Short-Duration CLO ETFs
+    ("SGOV", 0.09),
+    ("USFR", 0.15),
+    ("TFLO", 0.15),
+    ("SHV", 0.15),
+    ("BOXX", 0.19),
+    ("JAAA", 0.20),
+    ("BIL", 0.14),
+    ("SHY", 0.15),
+    ("IEF", 0.15),
+    ("TLT", 0.15),
+    ("EDV", 0.06),
+    ("GOVT", 0.05),
+    ("TIP", 0.18),
+    ("LQD", 0.14),
+    ("HYG", 0.49),
+    ("MUB", 0.05),
+    // Commodities & Crypto ETFs
+    ("GLD", 0.40),
+    ("IAU", 0.25),
+    ("IAUM", 0.09),
+    ("SLV", 0.50),
+    ("DBC", 0.85),
+    ("DBO", 0.75),
+    ("DBA", 0.85),
+    ("PDBC", 0.59),
+    ("FBTC", 0.25),
+    ("BITB", 0.20),
+    ("ETHA", 0.25),
+    ("BTC-USD", 0.0),
+    ("ETH-USD", 0.0),
+    // Sector & Thematic ETFs
+    ("XLK", 0.08),
+    ("XLV", 0.08),
+    ("XLY", 0.08),
+    ("XLC", 0.08),
+    ("XLF", 0.08),
+    ("XLI", 0.08),
+    ("XLP", 0.08),
+    ("XLU", 0.08),
+    ("XLB", 0.08),
+    ("XLE", 0.08),
+    ("XLRE", 0.08),
+    ("XHB", 0.35),
+    ("SMH", 0.35),
+    ("SOXX", 0.35),
+    ("JEPI", 0.35),
+    ("JEPQ", 0.35),
+    ("ARKK", 0.75),
+];
+
 /// Returns the annual net expense ratio (in percentage points, e.g. `0.06` = 0.06%/yr)
-/// for built-in strategy ETFs and widely held US ETFs.
+/// for built-in ETFs.
 #[must_use]
 pub fn known_etf_expense_ratio(symbol: &str) -> Option<f64> {
-    match symbol {
-        // Core Vanguard / Schwab / iShares index ETFs
-        "VTI" => Some(0.03),
-        "VOO" => Some(0.03),
-        "IVV" => Some(0.03),
-        "SPLG" => Some(0.02),
-        "BND" => Some(0.03),
-        "AGG" => Some(0.03),
-        "SCHB" => Some(0.03),
-        "SCHX" => Some(0.03),
-        "ITOT" => Some(0.03),
-        "VEA" => Some(0.03),
-        "VTV" => Some(0.04),
-        "VUG" => Some(0.04),
-        "VO" => Some(0.04),
-        "VB" => Some(0.05),
-        "VXUS" => Some(0.05),
-        "IXUS" => Some(0.07),
-        "VWO" => Some(0.07),
-        "VT" => Some(0.06),
-        "SCHD" => Some(0.06),
-        "SCHG" => Some(0.04),
-        "VIG" => Some(0.06),
-        "VYM" => Some(0.06),
-        "DGRO" => Some(0.08),
-        "VXF" => Some(0.06),
-        "VNQ" => Some(0.13),
-        "VGT" => Some(0.09),
-        "VHT" => Some(0.09),
-
-        // Benchmarks & Asset Allocation ETFs
-        "SPY" => Some(0.09),
-        "QQQ" => Some(0.18),
-        "QQQM" => Some(0.15),
-        "DIA" => Some(0.16),
-        "IWM" => Some(0.19),
-        "AOR" => Some(0.15),
-        "AOA" => Some(0.15),
-        "AOM" => Some(0.15),
-        "AOK" => Some(0.15),
-        "NTSX" => Some(0.20),
-
-        // Razor Sharpe sleeves
-        "DBMF" => Some(0.85),
-        "SPMO" => Some(0.13),
-        "AVUV" => Some(0.25),
-        "AVDV" => Some(0.36),
-        "GLDM" => Some(0.10),
-        "CLSE" => Some(1.52),
-        "IBIT" => Some(0.25),
-        "ETHB" => Some(0.25),
-        "BTAL" => Some(1.25),
-        "TQQQ" => Some(0.78),
-
-        // Other Factor / Avantis / Dimensional / Managed Futures / Leveraged ETFs
-        "AVEM" => Some(0.33),
-        "AVES" => Some(0.36),
-        "AVUS" => Some(0.15),
-        "AVDE" => Some(0.23),
-        "AVGE" => Some(0.23),
-        "DFAC" => Some(0.18),
-        "DFSV" => Some(0.31),
-        "DISV" => Some(0.42),
-        "KMLM" => Some(0.90),
-        "CTA" => Some(0.75),
-        "RSST" => Some(0.98),
-        "RSSB" => Some(0.41),
-        "RSBT" => Some(1.01),
-        "GDE" => Some(0.20),
-        "UPRO" => Some(0.91),
-        "SSO" => Some(0.89),
-        "QLD" => Some(0.95),
-        "TMF" => Some(1.04),
-        "SOXL" => Some(0.76),
-
-        // Treasuries, Bonds, Cash, & Short-Duration CLO ETFs
-        "SGOV" => Some(0.09),
-        "USFR" => Some(0.15),
-        "TFLO" => Some(0.15),
-        "SHV" => Some(0.15),
-        "BOXX" => Some(0.19),
-        "JAAA" => Some(0.20),
-        "BIL" => Some(0.14),
-        "SHY" => Some(0.15),
-        "IEF" => Some(0.15),
-        "TLT" => Some(0.15),
-        "EDV" => Some(0.06),
-        "GOVT" => Some(0.05),
-        "TIP" => Some(0.18),
-        "LQD" => Some(0.14),
-        "HYG" => Some(0.49),
-        "MUB" => Some(0.05),
-
-        // Commodities & Crypto ETFs
-        "GLD" => Some(0.40),
-        "IAU" => Some(0.25),
-        "IAUM" => Some(0.09),
-        "SLV" => Some(0.50),
-        "DBC" => Some(0.85),
-        "DBO" => Some(0.75),
-        "DBA" => Some(0.85),
-        "PDBC" => Some(0.59),
-        "FBTC" => Some(0.25),
-        "BITB" => Some(0.20),
-        "ETHA" => Some(0.25),
-        "BTC-USD" => Some(0.0),
-        "ETH-USD" => Some(0.0),
-
-        // Sector & Thematic ETFs
-        "XLK" => Some(0.08),
-        "XLV" => Some(0.08),
-        "XLY" => Some(0.08),
-        "XLC" => Some(0.08),
-        "XLF" => Some(0.08),
-        "XLI" => Some(0.08),
-        "XLP" => Some(0.08),
-        "XLU" => Some(0.08),
-        "XLB" => Some(0.08),
-        "XLE" => Some(0.08),
-        "XLRE" => Some(0.08),
-        "XHB" => Some(0.35),
-        "SMH" => Some(0.35),
-        "SOXX" => Some(0.35),
-        "JEPI" => Some(0.35),
-        "JEPQ" => Some(0.35),
-        "ARKK" => Some(0.75),
-
-        _ => None,
-    }
+    DEFAULT_ETF_EXPENSE_RATIOS
+        .iter()
+        .find_map(|&(sym, er)| (sym == symbol).then_some(er))
 }
 
-/// Resolves an annual expense ratio in percentage points (e.g. `0.25` for 0.25%).
-///
-/// Known ETFs use [`known_etf_expense_ratio`]; individual equities return `Some(0.0)`;
-/// unrecognized funds/ETFs return `None` rather than guessing `0.00%`.
+fn infer_equity_or_unknown_fund_er(name: Option<&str>) -> Option<f64> {
+    // Heuristic: if Yahoo's longName/shortName clearly indicates an ETF / Fund / Trust,
+    // leave unknown (None) rather than falsely reporting 0.00%. Otherwise treat as a stock (0.00%).
+    let n = name?;
+    let upper = n.to_uppercase();
+    if upper.contains("ETF")
+        || upper.contains("FUND")
+        || upper.contains("TRUST")
+        || upper.contains("ISHARES")
+        || upper.contains("VANGUARD")
+        || upper.contains("SPDR")
+        || upper.contains("INVESCO")
+        || upper.contains("PROSHARES")
+        || upper.contains("WISDOMTREE")
+        || upper.contains("AVANTIS")
+        || upper.contains("DIMENSIONAL")
+    {
+        return None;
+    }
+    Some(0.0)
+}
+
+/// Resolves an annual expense ratio using an explicit catalog map, falling back to name heuristics.
+#[must_use]
+pub fn resolve_expense_ratio_with_map(
+    symbol: &str,
+    name: Option<&str>,
+    known: &BTreeMap<&'static str, f64>,
+) -> Option<f64> {
+    if let Some(&er) = known.get(symbol) {
+        return Some(er);
+    }
+    infer_equity_or_unknown_fund_er(name)
+}
+
+/// Resolves an annual expense ratio in percentage points (e.g. `0.25` for 0.25%) using the
+/// default built-in ETF table.
 #[must_use]
 pub fn resolve_expense_ratio(symbol: &str, name: Option<&str>) -> Option<f64> {
     if let Some(er) = known_etf_expense_ratio(symbol) {
         return Some(er);
     }
-    // Heuristic: if Yahoo's longName/shortName clearly indicates an ETF / Fund / Trust,
-    // leave unknown (None) rather than falsely reporting 0.00%. Otherwise treat as a stock (0.00%).
-    if let Some(n) = name {
-        let upper = n.to_uppercase();
-        if upper.contains("ETF")
-            || upper.contains("FUND")
-            || upper.contains("TRUST")
-            || upper.contains("ISHARES")
-            || upper.contains("VANGUARD")
-            || upper.contains("SPDR")
-            || upper.contains("INVESCO")
-            || upper.contains("PROSHARES")
-            || upper.contains("WISDOMTREE")
-            || upper.contains("AVANTIS")
-            || upper.contains("DIMENSIONAL")
-        {
-            return None;
-        }
-        return Some(0.0);
-    }
-    None
+    infer_equity_or_unknown_fund_er(name)
 }
 
-/// Aggregates the weighted annual expense ratio (in %) across `(ticker, weight_pct, name)` items.
+/// Aggregates the weighted annual expense ratio (in %) across `(ticker, weight_pct, name)` items
+/// using the default built-in ETF table.
 ///
 /// Returns `None` if `items` has zero total weight or any holding is an unknown ETF.
 #[must_use]
@@ -217,15 +230,12 @@ mod tests {
         .unwrap();
         assert!((razor - 0.49714).abs() < 1e-4);
 
-        // Stock defaults to 0.00%
         assert_eq!(resolve_expense_ratio("AAPL", Some("Apple Inc.")), Some(0.0));
-        // Unknown ETF stays None
         assert_eq!(
             resolve_expense_ratio("ZZZZ", Some("Unknown Mystery ETF")),
             None
         );
 
-        // Kai Wealth with USFR and JAAA resolves weighted expense ratio
         let kai_usfr = aggregate_weighted_expense_ratio([
             ("USFR", 55.0, None),
             ("GLDM", 15.0, None),
