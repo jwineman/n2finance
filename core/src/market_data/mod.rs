@@ -33,7 +33,9 @@ use std::future::Future;
 /// Maximum number of concurrent upstream [`PriceApi`] fetches per [`MarketData::load`] batch.
 pub const MAX_CONCURRENT_UPSTREAM_FETCHES: usize = 4;
 /// Maximum number of cold (uncached) ticker fetches allowed in a single request.
-pub const MAX_UNCACHED_FETCHES_PER_REQUEST: usize = 8;
+/// Sized above the largest starter portfolio (11 unique feeds including `^IRX`) and custom
+/// stitched pairs while staying safely under Cloudflare Workers' 50-subrequest free-tier cap.
+pub const MAX_UNCACHED_FETCHES_PER_REQUEST: usize = 16;
 /// Stricter cold-fetch cap for on-chain DEX assets (each up to 11 subrequests).
 pub const MAX_UNCACHED_ONCHAIN_FETCHES_PER_REQUEST: usize = 3;
 
