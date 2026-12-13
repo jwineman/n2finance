@@ -51,7 +51,7 @@ function EquityTooltip({
     .sort((a, b) => Number(b.value) - Number(a.value));
 
   return (
-    <div className="min-w-[230px] rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 shadow-2xl backdrop-blur">
+    <div className="min-w-[230px] max-w-[calc(100vw-3rem)] rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 shadow-2xl backdrop-blur">
       <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
         <span className="font-mono text-xs font-semibold text-slate-200">{dateKey}</span>
         {matchedEvent ? (

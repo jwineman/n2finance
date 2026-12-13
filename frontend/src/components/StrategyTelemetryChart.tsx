@@ -176,7 +176,7 @@ export function ExposureAllocationSection({
               stroke="#64748b"
               tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'JetBrains Mono' }}
               width={68}
-              tickFormatter={(v: number) => `${v}%`}
+              tickFormatter={(v: number) => `${Number(v.toFixed(1))}%`}
             />
             <Tooltip
               contentStyle={{
@@ -282,7 +282,7 @@ export function ExposureAllocationSection({
               stroke="#64748b"
               tick={{ fill: '#94a3b8', fontSize: 10, fontFamily: 'JetBrains Mono' }}
               width={68}
-              tickFormatter={(v: number) => `${v}%`}
+              tickFormatter={(v: number) => `${Number(v.toFixed(1))}%`}
             />
             <Tooltip
               contentStyle={{

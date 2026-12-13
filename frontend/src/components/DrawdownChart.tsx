@@ -39,7 +39,7 @@ function DrawdownTooltip({ active, payload, label }: DrawdownTooltipProps) {
     .sort((a, b) => Number(b.value) - Number(a.value));
 
   return (
-    <div className="min-w-[200px] rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 shadow-2xl backdrop-blur">
+    <div className="min-w-[200px] max-w-[calc(100vw-3rem)] rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 shadow-2xl backdrop-blur">
       <div className="mb-2 border-b border-slate-800 pb-1.5 font-mono text-xs font-semibold text-slate-200">
         {String(label)}
       </div>
