@@ -1170,3 +1170,42 @@ fn onchain_defillama_backfill_stores_raw_series_separately_and_can_be_disabled_v
     assert_eq!(raw_only.bars_by_ticker[addr].len(), 2);
     assert_eq!(raw_only.coverage_by_ticker[addr].proxy_ticker, None);
 }
+
+#[test]
+fn cold_cache_allows_starter_sized_portfolios_and_enforces_max_uncached_budget() {
+    let sample_bars = &[("2024-01-02", 100.0), ("2024-01-03", 101.0)];
+    let symbols: Vec<String> = (1..=17).map(|i| format!("SYM{i}")).collect();
+    let pairs: Vec<(&str, &[(&str, f64)])> = symbols
+        .iter()
+        .map(|s| (s.as_str(), sample_bars.as_slice()))
+        .collect();
+    let api = FakePriceApi::with_series(&pairs);
+    let store = InMemoryDataStore::empty();
+
+    // 11 uncached tickers (e.g. Blended 80/20 + ^IRX on a cold KV) must succeed
+    let md = block_on(MarketData::load(
+        &symbols[..11],
+        &api,
+        &store,
+        1_700_000_000,
+    ))
+    .expect("11 uncached traditional tickers should stay within cold-fetch budget");
+    assert_eq!(md.bars_by_ticker.len(), 11);
+
+    // 17 uncached tickers in one fresh store must trip FetchBudgetExceeded
+    let empty_store = InMemoryDataStore::empty();
+    let err = block_on(MarketData::load(
+        &symbols,
+        &api,
+        &empty_store,
+        1_700_000_000,
+    ))
+    .expect_err("17 uncached tickers must exceed cold-fetch budget");
+    assert!(matches!(
+        err,
+        MarketDataError::FetchBudgetExceeded {
+            requested: 17,
+            limit: MAX_UNCACHED_FETCHES_PER_REQUEST
+        }
+    ));
+}
