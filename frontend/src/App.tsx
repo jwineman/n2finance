@@ -85,7 +85,8 @@ function AppShell() {
                 Portfolio Backtester
               </h1>
               <p className="text-[11px] text-slate-400">
-                Rust Engine · Cached Yahoo Finance Data · Composable Portfolios &amp; Strategies
+                Free Daily Portfolio Backtester · Full History · Rebalancing, Trend, Risk Parity
+                &amp; Tax Drag
               </p>
             </div>
           </AppLink>
@@ -262,6 +263,35 @@ function AppShell() {
           {activePage === 'backtest' && <BacktestWorkspace />}
         </main>
       </div>
+
+      <footer className="border-t border-slate-800/80 bg-[#060a12]/80">
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-2 px-4 py-5 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <p>
+            Free, open-source daily portfolio &amp; asset allocation backtester — full historical
+            lookbacks with no paywalls or account required, including return stacking, rebalancing,
+            risk parity, trend following, volatility targeting, leverage, DCA, DRIP, and annual
+            after-tax drag.
+          </p>
+          <div className="flex shrink-0 flex-wrap items-center gap-4 text-[11px]">
+            <a
+              href="https://github.com/jwineman/portfolio-backtester"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-slate-300 transition hover:text-emerald-300"
+            >
+              Open Source on GitHub
+            </a>
+            <a
+              href="https://github.com/jwineman/portfolio-backtester/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-slate-300 transition hover:text-emerald-300"
+            >
+              Issues &amp; Feedback
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

@@ -1038,6 +1038,24 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(feedbackLink).toHaveAttribute('rel', expect.stringContaining('noopener'));
   });
 
+  it('displays investor-focused header subtitle and crawlable capability footer with GitHub repo link', async () => {
+    render(<App />);
+
+    const header = await screen.findByRole('banner');
+    expect(header).toHaveTextContent(
+      /free daily portfolio backtester · full history · rebalancing, trend, risk parity & tax drag/i
+    );
+
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveTextContent(/no paywalls/i);
+    expect(footer).toHaveTextContent(/after-tax drag/i);
+    const repoLink = within(footer).getByRole('link', { name: /github/i });
+    expect(repoLink).toHaveAttribute(
+      'href',
+      'https://github.com/jwineman/portfolio-backtester'
+    );
+  });
+
   it('prepopulates Slow & Steady, Risk Adjusted Growth, Basic Trend Following, and Blended 80/20 into localStorage when there is no ?d in the URL', async () => {
     window.history.replaceState(null, '', '/');
 
