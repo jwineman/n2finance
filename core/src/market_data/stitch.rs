@@ -1,7 +1,8 @@
-//! Pre-inception index/ticker stitching, synthetic portfolio backfill simulation, and
-//! logical-to-source [`MarketData`] assembly parameterized by an injected [`AssetCatalog`].
+//! Pre-inception index/ticker stitching, synthetic portfolio backfill simulation (supporting both
+//! common-start and staggered-inception baskets), and logical-to-source [`MarketData`] assembly
+//! parameterized by an injected [`AssetCatalog`].
 
-use super::source::{BackfillSource, PriceSource, SpliceBoundary};
+use super::source::{BackfillSource, InceptionMode, PriceSource, SpliceBoundary};
 use super::{DataStore, MarketData};
 use crate::backtest::{
     RISK_FREE_RATE_TICKER, RiskFreeSchedule, run_portfolio_backtest_with_catalog,
@@ -10,10 +11,10 @@ use crate::catalog::{AssetCatalog, MAX_PRICE_FEED_CHAIN_DEPTH};
 use crate::error::MarketDataError;
 use crate::models::{BacktestRequest, DailyBar, DataOrigin, PriceSeries, RiskFreeRate};
 use crate::onchain::{canonical_defillama_coingecko_symbol, parse_canonical_onchain};
-use crate::portfolio::Portfolio;
+use crate::portfolio::{AllocationTarget, Portfolio, PortfolioSlice};
 use chrono::NaiveDate;
 use futures_util::future::join_all;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn collect_source_symbols_recursive(
     ticker: &str,
@@ -45,7 +46,7 @@ fn collect_source_symbols_recursive(
                 collect_source_symbols_recursive(symbol, catalog, depth + 1, visiting, seen, out);
             }
             BackfillSource::StoredIndex { .. } => {}
-            BackfillSource::Portfolio { portfolio } => {
+            BackfillSource::Portfolio { portfolio, .. } => {
                 for leaf in portfolio.leaf_tickers() {
                     collect_source_symbols_recursive(
                         &leaf,
@@ -122,7 +123,7 @@ fn collect_backfill_index_symbols_recursive(
                     out,
                 );
             }
-            BackfillSource::Portfolio { portfolio } => {
+            BackfillSource::Portfolio { portfolio, .. } => {
                 for leaf in portfolio.leaf_tickers() {
                     collect_backfill_index_symbols_recursive(
                         &leaf,
@@ -202,6 +203,10 @@ fn is_valid_price_bar(bar: &DailyBar) -> bool {
 }
 
 /// Stitches pre-inception historical bars onto the front of `live_bars` at `boundary`.
+///
+/// `fee_drag_bps` is signed: positive values deduct an annual expense ratio drag from pre-inception
+/// returns (e.g. `+25` bps for ETF fees vs a fee-free academic index), while negative values add
+/// back annual fee savings (e.g. `-75` bps when backfilling a cheaper ETF with pricier mutual funds).
 #[must_use]
 pub fn stitch_pre_inception_bars(
     live_bars: &[DailyBar],
@@ -233,12 +238,12 @@ pub fn stitch_pre_inception_bars(
     let anchor_date = NaiveDate::parse_from_str(&anchor.date, "%Y-%m-%d").ok();
     let base_close_scale = first_live.close / anchor.close;
     let base_adj_scale = first_live.adj_close / anchor.adj_close;
-    let annual_fee = (fee_drag_bps / 10_000.0).clamp(0.0, 0.25);
+    let annual_fee = (fee_drag_bps / 10_000.0).clamp(-0.25, 0.25);
 
     let stitched: Vec<DailyBar> = valid_pre
         .into_iter()
         .map(|bar| {
-            let fee_multiplier = if annual_fee > 0.0
+            let fee_multiplier = if annual_fee.abs() > 0.0
                 && let (Some(a_dt), Ok(b_dt)) = (
                     anchor_date,
                     NaiveDate::parse_from_str(&bar.date, "%Y-%m-%d"),
@@ -329,9 +334,29 @@ fn resolve_ticker_bars_recursive(
                     catalog,
                     depth + 1,
                 ),
-                BackfillSource::Portfolio { .. } => {
-                    backfills_by_source.get(&backfill.lookup_key()).cloned()
-                }
+                BackfillSource::Portfolio {
+                    portfolio,
+                    inception_mode,
+                } => backfills_by_source
+                    .get(&backfill.lookup_key())
+                    .cloned()
+                    .or_else(|| {
+                        let splice_cutoff = match &backfill.boundary {
+                            SpliceBoundary::BeforeDate { date } => Some(date.as_str()),
+                            SpliceBoundary::LiveInception => {
+                                series.bars.first().map(|b| b.date.as_str())
+                            }
+                        };
+                        synthesize_portfolio_bars_inner(
+                            portfolio.as_ref().clone(),
+                            *inception_mode,
+                            series_by_source,
+                            backfills_by_source,
+                            splice_cutoff,
+                            catalog,
+                            depth + 1,
+                        )
+                    }),
             };
             if let Some(bf) = bf_bars
                 && let Some((stitched, _)) = stitch_pre_inception_bars(
@@ -349,56 +374,21 @@ fn resolve_ticker_bars_recursive(
     }
 }
 
-/// Simulates a [`Portfolio`] up through `max_end_date` to produce pre-inception daily bars using
-/// [`AssetCatalog::default`].
-#[must_use]
-pub fn synthesize_portfolio_bars(
-    spec: Portfolio,
-    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
-    stored_backfills: &HashMap<String, Vec<DailyBar>>,
-    max_end_date: Option<&str>,
-) -> Option<Vec<DailyBar>> {
-    synthesize_portfolio_bars_with_catalog(
-        spec,
-        series_by_source,
-        stored_backfills,
-        max_end_date,
-        &AssetCatalog::default(),
-    )
+fn slice_leaf_tickers(slice: &PortfolioSlice) -> Vec<String> {
+    match &slice.target {
+        AllocationTarget::Ticker { symbol } => vec![symbol.clone()],
+        AllocationTarget::Portfolio { portfolio } => portfolio.leaf_tickers(),
+    }
 }
 
-/// Simulates a [`Portfolio`] up through `max_end_date` using an explicit [`AssetCatalog`].
-#[must_use]
-pub fn synthesize_portfolio_bars_with_catalog(
+fn run_single_portfolio_regime(
     spec: Portfolio,
-    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
-    stored_backfills: &HashMap<String, Vec<DailyBar>>,
-    max_end_date: Option<&str>,
+    sub_bars: HashMap<String, Vec<DailyBar>>,
+    irx_bars: Option<&[DailyBar]>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
     catalog: &AssetCatalog,
 ) -> Option<Vec<DailyBar>> {
-    let leaf_tickers = spec.leaf_tickers();
-
-    let mut sub_bars = HashMap::with_capacity(leaf_tickers.len());
-    for ticker in &leaf_tickers {
-        let full_bars =
-            resolve_ticker_bars_recursive(ticker, series_by_source, stored_backfills, catalog, 0)?;
-
-        let slice = match max_end_date {
-            Some(cutoff) => {
-                let end = full_bars.partition_point(|b| b.date.as_str() <= cutoff);
-                &full_bars[..end]
-            }
-            None => full_bars.as_slice(),
-        };
-        if slice.len() < 2 {
-            return None;
-        }
-        sub_bars.insert(ticker.clone(), slice.to_vec());
-    }
-
-    let irx_bars = series_by_source
-        .get(RISK_FREE_RATE_TICKER)
-        .map(|(series, _)| series.bars.as_slice());
     let rf_schedule = RiskFreeSchedule::from_rate(RiskFreeRate::Historical, irx_bars);
     let sub_market_data = MarketData::from_bars(sub_bars);
 
@@ -408,9 +398,9 @@ pub fn synthesize_portfolio_bars_with_catalog(
         risk_free_rate: RiskFreeRate::Historical,
         align_to_benchmarks: false,
         include_benchmarks: false,
-        start_date: None,
-        end_date: max_end_date.map(str::to_string),
-        price_feeds: std::collections::BTreeMap::new(),
+        start_date: start_date.map(str::to_string),
+        end_date: end_date.map(str::to_string),
+        price_feeds: BTreeMap::new(),
     };
 
     let resp =
@@ -429,6 +419,218 @@ pub fn synthesize_portfolio_bars_with_catalog(
                 adj_close: pt.value,
             })
             .collect(),
+    )
+}
+
+fn synthesize_portfolio_bars_inner(
+    spec: Portfolio,
+    inception_mode: InceptionMode,
+    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
+    stored_backfills: &HashMap<String, Vec<DailyBar>>,
+    max_end_date: Option<&str>,
+    catalog: &AssetCatalog,
+    depth: usize,
+) -> Option<Vec<DailyBar>> {
+    if depth > MAX_PRICE_FEED_CHAIN_DEPTH {
+        return None;
+    }
+
+    let irx_bars = series_by_source
+        .get(RISK_FREE_RATE_TICKER)
+        .map(|(series, _)| series.bars.as_slice());
+
+    match inception_mode {
+        InceptionMode::CommonStart => {
+            let leaf_tickers = spec.leaf_tickers();
+            let mut sub_bars = HashMap::with_capacity(leaf_tickers.len());
+            for ticker in &leaf_tickers {
+                let full_bars = resolve_ticker_bars_recursive(
+                    ticker,
+                    series_by_source,
+                    stored_backfills,
+                    catalog,
+                    depth + 1,
+                )?;
+                let slice = match max_end_date {
+                    Some(cutoff) => {
+                        let end = full_bars.partition_point(|b| b.date.as_str() <= cutoff);
+                        &full_bars[..end]
+                    }
+                    None => full_bars.as_slice(),
+                };
+                if slice.len() < 2 {
+                    return None;
+                }
+                sub_bars.insert(ticker.clone(), slice.to_vec());
+            }
+            run_single_portfolio_regime(spec, sub_bars, irx_bars, None, max_end_date, catalog)
+        }
+        InceptionMode::AvailableSlices => {
+            // Resolve available bars for each leaf ticker up through `max_end_date`.
+            let mut all_leaf_bars: HashMap<String, Vec<DailyBar>> = HashMap::new();
+            for ticker in spec.leaf_tickers() {
+                if all_leaf_bars.contains_key(&ticker) {
+                    continue;
+                }
+                if let Some(full_bars) = resolve_ticker_bars_recursive(
+                    &ticker,
+                    series_by_source,
+                    stored_backfills,
+                    catalog,
+                    depth + 1,
+                ) {
+                    let slice = match max_end_date {
+                        Some(cutoff) => {
+                            let end = full_bars.partition_point(|b| b.date.as_str() <= cutoff);
+                            &full_bars[..end]
+                        }
+                        None => full_bars.as_slice(),
+                    };
+                    if slice.len() >= 2 {
+                        all_leaf_bars.insert(ticker, slice.to_vec());
+                    }
+                }
+            }
+
+            // Determine each top-level slice's entry date (latest start among its own leaves).
+            let mut available_slices: Vec<(PortfolioSlice, String)> = Vec::new();
+            for slice in &spec.slices {
+                let leaves = slice_leaf_tickers(slice);
+                if leaves.is_empty() {
+                    continue;
+                }
+                let mut entry_date: Option<String> = None;
+                let mut all_present = true;
+                for leaf in &leaves {
+                    let Some(first) = all_leaf_bars
+                        .get(leaf)
+                        .and_then(|bars| bars.first())
+                        .map(|b| b.date.as_str())
+                    else {
+                        all_present = false;
+                        break;
+                    };
+                    entry_date = Some(match entry_date {
+                        Some(cur) if first <= cur.as_str() => cur,
+                        _ => first.to_string(),
+                    });
+                }
+                if all_present && let Some(start) = entry_date {
+                    available_slices.push((slice.clone(), start));
+                }
+            }
+            if available_slices.is_empty() {
+                return None;
+            }
+
+            let mut milestones: Vec<String> = available_slices
+                .iter()
+                .map(|(_, start)| start.clone())
+                .collect();
+            milestones.sort();
+            milestones.dedup();
+
+            let mut accumulated: Option<Vec<DailyBar>> = None;
+            for (idx, regime_start) in milestones.iter().enumerate() {
+                let active: Vec<&PortfolioSlice> = available_slices
+                    .iter()
+                    .filter(|(_, start)| start.as_str() <= regime_start.as_str())
+                    .map(|(slice, _)| slice)
+                    .collect();
+                let weight_sum: f64 = active.iter().map(|s| s.weight).sum();
+                if active.is_empty() || !weight_sum.is_finite() || weight_sum <= 0.0 {
+                    continue;
+                }
+
+                let normalized_slices: Vec<PortfolioSlice> = active
+                    .iter()
+                    .map(|s| PortfolioSlice {
+                        target: s.target.clone(),
+                        weight: (s.weight / weight_sum) * 100.0,
+                    })
+                    .collect();
+
+                let regime_portfolio = Portfolio {
+                    name: spec.name.clone(),
+                    slices: normalized_slices,
+                    strategies: spec.strategies.clone(),
+                };
+                let mut regime_bars: HashMap<String, Vec<DailyBar>> = HashMap::new();
+                for leaf in regime_portfolio.leaf_tickers() {
+                    if let Some(bars) = all_leaf_bars.get(&leaf) {
+                        regime_bars.insert(leaf, bars.clone());
+                    }
+                }
+                let regime_end = milestones.get(idx + 1).map(String::as_str).or(max_end_date);
+
+                let Some(segment) = run_single_portfolio_regime(
+                    regime_portfolio,
+                    regime_bars,
+                    irx_bars,
+                    Some(regime_start.as_str()),
+                    regime_end,
+                    catalog,
+                ) else {
+                    continue;
+                };
+
+                accumulated = match accumulated {
+                    None => Some(segment),
+                    Some(prev) => {
+                        match stitch_pre_inception_bars(
+                            &segment,
+                            &prev,
+                            0.0,
+                            &SpliceBoundary::LiveInception,
+                        ) {
+                            Some((stitched, _)) => Some(stitched),
+                            None => Some(prev),
+                        }
+                    }
+                };
+            }
+
+            accumulated
+        }
+    }
+}
+
+/// Simulates a [`Portfolio`] up through `max_end_date` to produce pre-inception daily bars using
+/// [`AssetCatalog::default`] and [`InceptionMode::CommonStart`].
+#[must_use]
+pub fn synthesize_portfolio_bars(
+    spec: Portfolio,
+    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
+    stored_backfills: &HashMap<String, Vec<DailyBar>>,
+    max_end_date: Option<&str>,
+) -> Option<Vec<DailyBar>> {
+    synthesize_portfolio_bars_with_catalog(
+        spec,
+        series_by_source,
+        stored_backfills,
+        max_end_date,
+        &AssetCatalog::default(),
+    )
+}
+
+/// Simulates a [`Portfolio`] up through `max_end_date` using an explicit [`AssetCatalog`] and
+/// [`InceptionMode::CommonStart`].
+#[must_use]
+pub fn synthesize_portfolio_bars_with_catalog(
+    spec: Portfolio,
+    series_by_source: &HashMap<String, (PriceSeries, DataOrigin)>,
+    stored_backfills: &HashMap<String, Vec<DailyBar>>,
+    max_end_date: Option<&str>,
+    catalog: &AssetCatalog,
+) -> Option<Vec<DailyBar>> {
+    synthesize_portfolio_bars_inner(
+        spec,
+        InceptionMode::CommonStart,
+        series_by_source,
+        stored_backfills,
+        max_end_date,
+        catalog,
+        0,
     )
 }
 
@@ -490,7 +692,11 @@ fn populate_synthetic_backfills(
         };
 
         let key = backfill.lookup_key();
-        let BackfillSource::Portfolio { portfolio } = backfill.source else {
+        let BackfillSource::Portfolio {
+            portfolio,
+            inception_mode,
+        } = backfill.source
+        else {
             continue;
         };
         if backfills_by_source.contains_key(&key) || !scheduled.insert(key.clone()) {
@@ -505,12 +711,14 @@ fn populate_synthetic_backfills(
                 .map(|b| b.date.as_str()),
         };
 
-        if let Some(synthesized) = synthesize_portfolio_bars_with_catalog(
+        if let Some(synthesized) = synthesize_portfolio_bars_inner(
             *portfolio,
+            inception_mode,
             series_by_source,
             backfills_by_source,
             splice_cutoff,
             catalog,
+            0,
         ) {
             synthesized_entries.push((key, synthesized));
         }

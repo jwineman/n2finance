@@ -6,7 +6,9 @@ use super::stitch::stitch_pre_inception_bars;
 use crate::catalog::AssetCatalog;
 use crate::models::{DailyBar, DataOrigin, PriceSeries, TickerCoverage, TickerMetadata};
 use crate::portfolio::{AllocationTarget, Portfolio, PortfolioSlice};
-use crate::strategy::{BorrowRate, LeverageCheckFreq, LeverageMode, Strategy};
+use crate::strategy::{
+    BorrowRate, LeverageCheckFreq, LeverageMode, RebalanceCadence, RebalanceSchedule, Strategy,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -83,6 +85,59 @@ pub fn rsst_backfill_portfolio() -> Portfolio {
     stacked_two_slice_portfolio("100% SPY + 100% DBMF", "SPY", "DBMF", 2.0, 0.15)
 }
 
+/// Builds the 4-fund managed-futures mutual fund basket that replicates iMGP's `DBMF`
+/// pre-2019 (`25% RYMFX / 25% AQMIX / 25% PQTIX / 25% ABYIX` + `Fixed Leverage 1.35x Daily (^IRX + 0%)` + `Rebalance Daily`).
+#[must_use]
+pub fn dbmf_backfill_portfolio() -> Portfolio {
+    Portfolio {
+        name: "CTA Mutual Fund Basket (1.35x)".to_string(),
+        slices: ["RYMFX", "AQMIX", "PQTIX", "ABYIX"]
+            .into_iter()
+            .map(|sym| PortfolioSlice {
+                target: AllocationTarget::Ticker {
+                    symbol: sym.to_string(),
+                },
+                weight: 25.0,
+            })
+            .collect(),
+        strategies: vec![
+            Strategy::Leverage {
+                name: "Fixed Leverage 1.35x Daily (^IRX + 0%)".to_string(),
+                mode: LeverageMode::FixedRatio {
+                    target_leverage: 1.35,
+                    check_frequency: LeverageCheckFreq::Daily,
+                },
+                borrow_rate: BorrowRate::RiskFreePlusSpread { spread_pct: 0.0 },
+            },
+            Strategy::TimeBasedRebalance {
+                name: "Rebalance Daily".to_string(),
+                schedule: RebalanceSchedule::Calendar {
+                    cadence: RebalanceCadence::Daily,
+                },
+            },
+        ],
+    }
+}
+
+/// Controls how a synthetic [`BackfillSource::Portfolio`] handles holdings with different start dates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum InceptionMode {
+    /// Start simulation only once every holding has market data (default — e.g. `GDE`, `RSBT`, `RSST`).
+    #[default]
+    CommonStart,
+    /// Dynamically re-normalize slice weights across whichever holdings are live as funds launch (e.g. `DBMF` CTA basket).
+    AvailableSlices,
+}
+
+impl InceptionMode {
+    #[must_use]
+    pub const fn is_common_start(&self) -> bool {
+        matches!(self, Self::CommonStart)
+    }
+}
+
 /// Source of pre-inception history stitched onto the front of a live [`PriceSource`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
@@ -94,7 +149,12 @@ pub enum BackfillSource {
     /// Store-only historical index CSV (`bars:IDX-*`).
     StoredIndex { symbol: String },
     /// Pure-Rust [`Portfolio`] simulated through [`crate::backtest::run_portfolio_backtest_with_catalog`].
-    Portfolio { portfolio: Box<Portfolio> },
+    Portfolio {
+        portfolio: Box<Portfolio>,
+        #[serde(default, skip_serializing_if = "InceptionMode::is_common_start")]
+        #[cfg_attr(feature = "ts-export", ts(as = "Option<InceptionMode>", optional))]
+        inception_mode: InceptionMode,
+    },
 }
 
 /// User-configurable price feed rule serialized on [`crate::models::BacktestRequest`] to override
@@ -257,7 +317,8 @@ impl PriceSource {
         }
     }
 
-    /// Attaches a [`Portfolio`] backfill simulated and stitched prior to live inception.
+    /// Attaches a [`Portfolio`] backfill simulated and stitched prior to live inception using
+    /// [`InceptionMode::CommonStart`].
     #[must_use]
     pub fn backfill_portfolio(
         self,
@@ -265,12 +326,30 @@ impl PriceSource {
         label: impl Into<String>,
         fee_drag_bps: f64,
     ) -> Self {
+        self.backfill_portfolio_with_mode(
+            portfolio,
+            label,
+            fee_drag_bps,
+            InceptionMode::CommonStart,
+        )
+    }
+
+    /// Attaches a [`Portfolio`] backfill simulated with an explicit [`InceptionMode`].
+    #[must_use]
+    pub fn backfill_portfolio_with_mode(
+        self,
+        portfolio: Portfolio,
+        label: impl Into<String>,
+        fee_drag_bps: f64,
+        inception_mode: InceptionMode,
+    ) -> Self {
         match self {
             Self::Live { symbol, .. } => Self::Live {
                 symbol,
                 backfill: Some(Backfill {
                     source: BackfillSource::Portfolio {
                         portfolio: Box::new(portfolio),
+                        inception_mode,
                     },
                     label: label.into(),
                     fee_drag_bps,

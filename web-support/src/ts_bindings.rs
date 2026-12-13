@@ -5,7 +5,7 @@
 //! enum changes; normal `cargo test` runs fail immediately if `generated.ts` drifts out of sync.
 
 use crate::search::{SearchAssetKind, TickerSearchResponse, TickerSearchResult};
-use backtester_core::market_data::{BackfillSource, PriceFeedRule, SpliceBoundary};
+use backtester_core::market_data::{BackfillSource, InceptionMode, PriceFeedRule, SpliceBoundary};
 use backtester_core::models::{
     AllocationInput, BacktestPoint, BacktestRequest, BacktestResponse, BenchmarkPoint,
     BenchmarkResult, DataOrigin, DcaSummary, PerformanceMetrics, PortfolioResult, RebalanceEvent,
@@ -48,6 +48,7 @@ fn render_generated_ts() -> String {
         Portfolio::decl(),
         RiskFreeRate::decl(),
         SpliceBoundary::decl(),
+        InceptionMode::decl(),
         BackfillSource::decl(),
         PriceFeedRule::decl(),
         BacktestRequest::decl(),

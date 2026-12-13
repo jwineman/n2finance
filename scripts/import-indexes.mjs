@@ -9,7 +9,7 @@
  *   npm run import:indexes                    # Import into local Wrangler KV (default)
  *   npm run import:indexes -- --remote        # Import into remote production Cloudflare KV
  *   npm run import:indexes -- --dry-run       # Parse, validate, and show summary only
- *   npm run import:indexes -- --only IDX-SGCTA
+ *   npm run import:indexes -- --only IDX-KF-USSV
  */
 
 import fs from 'node:fs';
@@ -79,7 +79,7 @@ Options:
   --local               Import into local Wrangler dev KV (default)
   --remote              Import into remote production Cloudflare KV
   --dry-run             Parse, validate, and print summary without writing to KV
-  --only <SYMBOL>       Import only the matching manifest symbol (e.g. IDX-SGCTA)
+  --only <SYMBOL>       Import only the matching manifest symbol (e.g. IDX-KF-USSV)
   --binding <name>      KV binding name in wrangler.jsonc (default: MARKET_CACHE)
   --namespace-id <id>   Explicit KV namespace ID (defaults to CLOUDFLARE_KV_NAMESPACE_ID)
   --preview             Target the preview namespace

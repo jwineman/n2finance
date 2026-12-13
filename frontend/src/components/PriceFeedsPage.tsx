@@ -18,7 +18,13 @@ import {
   isValidTickerSymbol,
   normalizeTickerSymbol,
 } from '../lib/tickerSymbol';
-import type { BackfillSource, Portfolio, PriceFeedRule, SpliceBoundary } from '../types';
+import type {
+  BackfillSource,
+  InceptionMode,
+  Portfolio,
+  PriceFeedRule,
+  SpliceBoundary,
+} from '../types';
 import { formatWeightPct, ISO_DATE_PATTERN } from '../utils';
 import { DisabledTooltip } from './DisabledTooltip';
 import { TickerAutocomplete } from './TickerAutocomplete';
@@ -50,6 +56,7 @@ interface PriceFeedFormState {
   stitchIndex: string;
   selectedPortfolioKey: string;
   customSyntheticPortfolio: Portfolio | null;
+  inceptionMode: InceptionMode;
   label: string;
   feeDragBps: string;
   boundaryKind: BoundaryKind;
@@ -64,9 +71,10 @@ function createInitialFormState(defaultPortfolioKey: string): PriceFeedFormState
     proxySource: '',
     stitchSourceKind: 'ticker',
     stitchTicker: '',
-    stitchIndex: BUILT_IN_STORED_INDEXES[0]?.symbol ?? 'IDX-SGCTA',
+    stitchIndex: BUILT_IN_STORED_INDEXES[0]?.symbol ?? 'IDX-MARNX',
     selectedPortfolioKey: defaultPortfolioKey,
     customSyntheticPortfolio: null,
+    inceptionMode: 'common_start',
     label: '',
     feeDragBps: '0',
     boundaryKind: 'live_inception',
@@ -216,6 +224,7 @@ export function PriceFeedsPage({
         stitchSourceKind: 'portfolio',
         selectedPortfolioKey: synthKey,
         customSyntheticPortfolio: synthPortfolio,
+        inceptionMode: editableRule.source.inception_mode ?? 'common_start',
         label: editableRule.label,
         feeDragBps: String(editableRule.fee_drag_bps),
         boundaryKind,
@@ -234,7 +243,7 @@ export function PriceFeedsPage({
   const parsedFeeBps = form.feeDragBps.trim() === '' ? 0 : parseFloat(form.feeDragBps);
   const feeBpsValid =
     Number.isFinite(parsedFeeBps) &&
-    parsedFeeBps >= 0 &&
+    parsedFeeBps >= -MAX_PRICE_FEED_FEE_DRAG_BPS &&
     parsedFeeBps <= MAX_PRICE_FEED_FEE_DRAG_BPS;
 
   const targetValid = isValidTickerSymbol(form.targetSymbol);
@@ -252,7 +261,7 @@ export function PriceFeedsPage({
       return null;
     }
     if (!feeBpsValid) {
-      return `Annual fee drag must be between 0 and ${MAX_PRICE_FEED_FEE_DRAG_BPS} bps.`;
+      return `Annual fee drag must be between -${MAX_PRICE_FEED_FEE_DRAG_BPS} and ${MAX_PRICE_FEED_FEE_DRAG_BPS} bps.`;
     }
     if (form.boundaryKind === 'before_date' && !ISO_DATE_PATTERN.test(form.cutoffDate.trim())) {
       return 'Enter a valid splice cutoff date in YYYY-MM-DD format.';
@@ -297,7 +306,13 @@ export function PriceFeedsPage({
         defaultLabel = selectedIndexInfo?.label ?? form.stitchIndex;
       } else {
         if (!resolvedSyntheticPortfolio) return;
-        source = { kind: 'portfolio', portfolio: resolvedSyntheticPortfolio };
+        source = {
+          kind: 'portfolio',
+          portfolio: resolvedSyntheticPortfolio,
+          ...(form.inceptionMode === 'available_slices'
+            ? { inception_mode: 'available_slices' }
+            : {}),
+        };
         defaultLabel = resolvedSyntheticPortfolio.name;
       }
 
@@ -787,6 +802,45 @@ export function PriceFeedsPage({
                           )}
                         </div>
                       )}
+                      <div className="mt-2.5">
+                        <span className="block px-1 text-[11px] font-medium tracking-wider text-slate-500 uppercase">
+                          Holding Inception Mode
+                        </span>
+                        <div
+                          role="group"
+                          aria-label="Holding inception mode"
+                          className="mt-1.5 flex flex-wrap gap-2"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={form.inceptionMode === 'common_start'}
+                            onClick={() =>
+                              setForm((prev) => ({ ...prev, inceptionMode: 'common_start' }))
+                            }
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                              form.inceptionMode === 'common_start'
+                                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                                : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            Common Start
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={form.inceptionMode === 'available_slices'}
+                            onClick={() =>
+                              setForm((prev) => ({ ...prev, inceptionMode: 'available_slices' }))
+                            }
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                              form.inceptionMode === 'available_slices'
+                                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                                : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            Available Slices (Staggered)
+                          </button>
+                        </div>
+                      </div>
                     </>
                   )}
                 </div>
@@ -820,7 +874,7 @@ export function PriceFeedsPage({
                   <input
                     id="price-feed-fee-bps"
                     type="number"
-                    min="0"
+                    min={-MAX_PRICE_FEED_FEE_DRAG_BPS}
                     max={MAX_PRICE_FEED_FEE_DRAG_BPS}
                     step="any"
                     value={form.feeDragBps}
@@ -831,6 +885,9 @@ export function PriceFeedsPage({
                     placeholder="0"
                     className="tabular-nums mt-1.5 w-full rounded-xl border border-slate-700/80 bg-slate-950/80 px-3 py-2 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
                   />
+                  <p className="mt-1 px-1 text-[10px] text-slate-500">
+                    Positive deducts ETF drag; negative adds back fee savings (e.g. -75).
+                  </p>
                 </div>
               </div>
 

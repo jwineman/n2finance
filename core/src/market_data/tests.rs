@@ -632,21 +632,21 @@ fn stitches_pre_inception_index_from_store_preserving_dividend_ratio_and_fee_dra
 
 #[test]
 fn falls_back_to_live_etf_without_hitting_api_when_backfill_index_is_missing_from_store() {
-    let api = FakePriceApi::with_series(&[("DBMF", &[("2019-05-08", 25.0), ("2020-05-08", 27.0)])]);
+    let api = FakePriceApi::with_series(&[("CLSE", &[("2022-02-23", 25.0), ("2023-02-23", 27.0)])]);
     let store = InMemoryDataStore::empty();
 
     let loaded = block_on(MarketData::load(
-        &["DBMF".to_string()],
+        &["CLSE".to_string()],
         &api,
         &store,
         1_700_000_000,
     ))
     .expect("live fallback");
 
-    // Must never attempt to fetch store-only IDX-SGCTA from Yahoo Finance.
-    assert_eq!(api.calls(), vec!["DBMF"]);
-    assert_eq!(loaded.bars_by_ticker["DBMF"].len(), 2);
-    assert_eq!(loaded.coverage_by_ticker["DBMF"].proxy_ticker, None);
+    // Must never attempt to fetch store-only IDX-MARNX from Yahoo Finance.
+    assert_eq!(api.calls(), vec!["CLSE"]);
+    assert_eq!(loaded.bars_by_ticker["CLSE"].len(), 2);
+    assert_eq!(loaded.coverage_by_ticker["CLSE"].proxy_ticker, None);
 }
 
 #[test]
@@ -658,7 +658,12 @@ fn price_source_resolves_direct_proxy_and_stitched_backfills_declaratively() {
 
     assert_eq!(
         PriceSource::resolve("DBMF"),
-        PriceSource::live("DBMF").backfill_index("IDX-SGCTA", "SG CTA", 0.0)
+        PriceSource::live("DBMF").backfill_portfolio_with_mode(
+            dbmf_backfill_portfolio(),
+            "CTA Mutual Fund Basket (1.35x)",
+            -75.0,
+            InceptionMode::AvailableSlices,
+        )
     );
     assert_eq!(
         PriceSource::resolve("CLSE"),
@@ -957,7 +962,7 @@ fn price_source_resolves_rsbt_and_rsst_with_portfolio_backfills() {
 }
 
 #[test]
-fn stitches_rsbt_pre_inception_back_through_dbmfs_stored_sg_cta_index() {
+fn stitches_dbmf_staggered_cta_basket_with_fee_addback_and_chains_rsbt_back_to_earliest_fund() {
     let store = InMemoryDataStore::with_entry(
         "RSBT",
         make_bars(&[("2023-02-08", 20.0), ("2023-02-09", 20.5)]),
@@ -967,6 +972,8 @@ fn stitches_rsbt_pre_inception_back_through_dbmfs_stored_sg_cta_index() {
         "BND",
         make_bars(&[
             ("2008-01-02", 75.0),
+            ("2010-01-04", 78.0),
+            ("2014-04-01", 81.0),
             ("2019-05-08", 80.0),
             ("2023-02-08", 74.0),
             ("2023-02-09", 74.2),
@@ -982,15 +989,42 @@ fn stitches_rsbt_pre_inception_back_through_dbmfs_stored_sg_cta_index() {
         ]),
         1_700_000_000,
     );
+    // Staggered CTA mutual fund launches: RYMFX (2008), AQMIX (2010), PQTIX & ABYIX (2014)
     store.insert(
-        "IDX-SGCTA",
-        make_bars(&[("2008-01-02", 100.0), ("2019-05-08", 140.0)]),
+        "RYMFX",
+        make_bars(&[
+            ("2008-01-02", 10.0),
+            ("2010-01-04", 11.0),
+            ("2014-04-01", 12.0),
+            ("2019-05-08", 13.0),
+        ]),
+        1_700_000_000,
+    );
+    store.insert(
+        "AQMIX",
+        make_bars(&[
+            ("2010-01-04", 10.0),
+            ("2014-04-01", 11.5),
+            ("2019-05-08", 12.5),
+        ]),
+        1_700_000_000,
+    );
+    store.insert(
+        "PQTIX",
+        make_bars(&[("2014-04-01", 10.0), ("2019-05-08", 11.0)]),
+        1_700_000_000,
+    );
+    store.insert(
+        "ABYIX",
+        make_bars(&[("2014-04-01", 10.0), ("2019-05-08", 11.2)]),
         1_700_000_000,
     );
     store.insert(
         "^IRX",
         make_bars(&[
             ("2008-01-02", 3.0),
+            ("2010-01-04", 0.1),
+            ("2014-04-01", 0.05),
             ("2019-05-08", 2.4),
             ("2023-02-08", 4.6),
             ("2023-02-09", 4.6),
@@ -1000,26 +1034,70 @@ fn stitches_rsbt_pre_inception_back_through_dbmfs_stored_sg_cta_index() {
 
     let api = FakePriceApi::with_series(&[]);
     let loaded = block_on(MarketData::load(
-        &["RSBT".to_string()],
+        &["DBMF".to_string(), "RSBT".to_string()],
         &api,
         &store,
         1_700_000_000,
     ))
-    .expect("RSBT load with chained DBMF index backfill");
+    .expect("DBMF + RSBT load with chained staggered CTA synthetic portfolio backfill");
 
     assert!(api.calls().is_empty());
-    let bars = &loaded.bars_by_ticker["RSBT"];
-    let dates: Vec<&str> = bars.iter().map(|b| b.date.as_str()).collect();
+
+    // DBMF stitches all the way back to RYMFX's 2008-01-02 start even though AQMIX/PQTIX/ABYIX launch later
+    let dbmf_dates: Vec<&str> = loaded.bars_by_ticker["DBMF"]
+        .iter()
+        .map(|b| b.date.as_str())
+        .collect();
     assert_eq!(
-        dates,
-        vec!["2008-01-02", "2019-05-08", "2023-02-08", "2023-02-09"]
+        dbmf_dates,
+        vec![
+            "2008-01-02",
+            "2010-01-04",
+            "2014-04-01",
+            "2019-05-08",
+            "2023-02-08",
+            "2023-02-09"
+        ]
     );
-    assert!((bars[2].adj_close - 20.0).abs() < 1e-12);
-    assert!((bars[3].adj_close - 20.5).abs() < 1e-12);
+    assert_eq!(
+        loaded.coverage_by_ticker["DBMF"].proxy_ticker.as_deref(),
+        Some("CTA Mutual Fund Basket (1.35x) pre-2019-05-08")
+    );
+
+    // RSBT chains recursively through DBMF's synthetic portfolio back to 2008-01-02
+    let rsbt_bars = &loaded.bars_by_ticker["RSBT"];
+    let rsbt_dates: Vec<&str> = rsbt_bars.iter().map(|b| b.date.as_str()).collect();
+    assert_eq!(
+        rsbt_dates,
+        vec![
+            "2008-01-02",
+            "2010-01-04",
+            "2014-04-01",
+            "2019-05-08",
+            "2023-02-08",
+            "2023-02-09"
+        ]
+    );
+    assert!((rsbt_bars[4].adj_close - 20.0).abs() < 1e-12);
+    assert!((rsbt_bars[5].adj_close - 20.5).abs() < 1e-12);
     assert_eq!(
         loaded.coverage_by_ticker["RSBT"].proxy_ticker.as_deref(),
         Some("100% BND + 100% DBMF pre-2023-02-08")
     );
+}
+
+#[test]
+fn negative_fee_drag_bps_applies_exact_annual_fee_addback_on_pre_inception_bars() {
+    let live = make_bars(&[("2020-01-01", 100.0), ("2020-01-02", 101.0)]);
+    // Flat backfill (0% return over 1 year): with -75 bps drag (+0.75%/yr addback),
+    // the pre-inception bar 1 year earlier is scaled down by 1.0075^(-1) so forward return is +0.75%.
+    let backfill = make_bars(&[("2019-01-01", 100.0), ("2020-01-01", 100.0)]);
+    let (stitched, splice_date) =
+        stitch_pre_inception_bars(&live, &backfill, -75.0, &SpliceBoundary::LiveInception)
+            .expect("stitch with negative fee drag");
+    assert_eq!(splice_date, "2020-01-01");
+    let forward_return = stitched[1].adj_close / stitched[0].adj_close - 1.0;
+    assert!((forward_return - 0.0075).abs() < 1e-4);
 }
 
 #[test]

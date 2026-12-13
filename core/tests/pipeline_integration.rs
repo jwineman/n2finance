@@ -89,18 +89,18 @@ impl PriceApi for StubPriceApi {
 #[test]
 fn stitched_pre_inception_index_and_live_etf_flows_end_to_end_through_market_data_and_run_backtest()
 {
-    // Pre-inception store-only index `IDX-SGCTA` covers days 0..60 (2018),
-    // live ETF `DBMF` fetched from PriceApi covers days 50..120 (2019+).
-    // MarketData::load must stitch IDX-SGCTA prior to DBMF's inception without ever calling
-    // PriceApi for IDX-SGCTA, cache DBMF in DataStore, and produce a continuous 120-day backtest!
-    let all_dates = trading_dates("2018-10-01", 120);
+    // Pre-inception store-only index `IDX-MARNX` covers days 0..60 (2021),
+    // live ETF `CLSE` fetched from PriceApi covers days 50..120 (2022+).
+    // MarketData::load must stitch IDX-MARNX prior to CLSE's inception without ever calling
+    // PriceApi for IDX-MARNX, cache CLSE in DataStore, and produce a continuous 120-day backtest!
+    let all_dates = trading_dates("2021-10-01", 120);
     let idx_dates = &all_dates[..60];
     let live_dates = &all_dates[50..];
 
     let idx_prices: Vec<f64> = (0..idx_dates.len())
         .map(|i| 100.0 * 1.001_f64.powi(i as i32))
         .collect();
-    // Live DBMF starts at $25 on day 50 and grows smoothly; stitching rescales IDX-SGCTA seamlessly
+    // Live CLSE starts at $25 on day 50 and grows smoothly; stitching rescales IDX-MARNX seamlessly
     let live_prices: Vec<f64> = (0..live_dates.len())
         .map(|i| 25.0 * 1.001_f64.powi(i as i32))
         .collect();
@@ -111,10 +111,10 @@ fn stitched_pre_inception_index_and_live_etf_flows_end_to_end_through_market_dat
     let now_unix = 1_700_000_000_i64;
     let mut seed_store = HashMap::new();
     seed_store.insert(
-        "IDX-SGCTA".to_string(),
+        "IDX-MARNX".to_string(),
         PriceSeries::new(
-            "IDX-SGCTA",
-            Some("SG CTA Index".to_string()),
+            "IDX-MARNX",
+            Some("MARNX Predecessor NAV".to_string()),
             Some("USD".to_string()),
             bars_from_prices(idx_dates, &idx_prices),
             now_unix,
@@ -124,10 +124,10 @@ fn stitched_pre_inception_index_and_live_etf_flows_end_to_end_through_market_dat
 
     let mut api_responses = HashMap::new();
     api_responses.insert(
-        "DBMF".to_string(),
+        "CLSE".to_string(),
         PriceSeries::new(
-            "DBMF",
-            Some("iMGP DBi Managed Futures".to_string()),
+            "CLSE",
+            Some("Convergence Long/Short Equity ETF".to_string()),
             Some("USD".to_string()),
             bars_from_prices(live_dates, &live_prices),
             now_unix,
@@ -149,31 +149,31 @@ fn stitched_pre_inception_index_and_live_etf_flows_end_to_end_through_market_dat
     };
 
     let md = block_on(MarketData::load(
-        &["DBMF".to_string(), "SPY".to_string()],
+        &["CLSE".to_string(), "SPY".to_string()],
         &api,
         &store,
         now_unix,
     ))
-    .expect("MarketData::load should stitch IDX-SGCTA + DBMF");
+    .expect("MarketData::load should stitch IDX-MARNX + CLSE");
 
-    // PriceApi was never called for store-only IDX-SGCTA
+    // PriceApi was never called for store-only IDX-MARNX
     assert!(
-        !api.calls.borrow().iter().any(|s| s == "IDX-SGCTA"),
+        !api.calls.borrow().iter().any(|s| s == "IDX-MARNX"),
         "store-only index must never hit upstream PriceApi"
     );
-    // DBMF series now spans the full stitched 120-day range
-    let dbmf_bars = md.bars("DBMF").expect("stitched DBMF bars");
-    assert_eq!(dbmf_bars.len(), all_dates.len());
-    assert_eq!(dbmf_bars.first().expect("first").date, all_dates[0]);
+    // CLSE series now spans the full stitched 120-day range
+    let clse_bars = md.bars("CLSE").expect("stitched CLSE bars");
+    assert_eq!(clse_bars.len(), all_dates.len());
+    assert_eq!(clse_bars.first().expect("first").date, all_dates[0]);
     assert_eq!(
-        dbmf_bars.last().expect("last").date,
+        clse_bars.last().expect("last").date,
         *all_dates.last().unwrap()
     );
 
-    // Run full backtest on stitched DBMF + SPY
+    // Run full backtest on stitched CLSE + SPY
     let portfolio = Portfolio {
-        name: "Managed Futures Blend".to_string(),
-        slices: vec![ticker_slice("DBMF", 50.0), ticker_slice("SPY", 50.0)],
+        name: "Long/Short Blend".to_string(),
+        slices: vec![ticker_slice("CLSE", 50.0), ticker_slice("SPY", 50.0)],
         strategies: vec![Strategy::DriftBandRebalance {
             name: "Drift Band ±3%".to_string(),
             threshold_pct: 3.0,
@@ -193,7 +193,7 @@ fn stitched_pre_inception_index_and_live_etf_flows_end_to_end_through_market_dat
     // Second MarketData::load hits DataStore cache with zero additional PriceApi calls
     let calls_before = api.calls.borrow().len();
     let _md_cached = block_on(MarketData::load(
-        &["DBMF".to_string(), "SPY".to_string()],
+        &["CLSE".to_string(), "SPY".to_string()],
         &api,
         &store,
         now_unix,
