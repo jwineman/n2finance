@@ -26,6 +26,7 @@ interface RowItem {
 
 type SortKey =
   | 'cagr'
+  | 'dividend_yield'
   | 'annualized_volatility'
   | 'max_drawdown'
   | 'sharpe_ratio'
@@ -71,6 +72,11 @@ export function MetricsTable({
         if (bv == null) return -1;
         return sortAsc ? av - bv : bv - av;
       }
+      if (sortKey === 'dividend_yield') {
+        const av = a.metrics.dividend_yield ?? 0;
+        const bv = b.metrics.dividend_yield ?? 0;
+        return sortAsc ? av - bv : bv - av;
+      }
       const av = a.metrics[sortKey];
       const bv = b.metrics[sortKey];
       return sortAsc ? av - bv : bv - av;
@@ -82,6 +88,7 @@ export function MetricsTable({
     if (baseRows.length === 0) {
       return {
         maxCagr: NaN,
+        maxDividend: NaN,
         minVol: NaN,
         bestDd: NaN,
         maxSharpe: NaN,
@@ -90,6 +97,7 @@ export function MetricsTable({
       };
     }
     const maxCagr = Math.max(...baseRows.map((r) => r.metrics.cagr));
+    const maxDividend = Math.max(...baseRows.map((r) => r.metrics.dividend_yield ?? 0));
     const minVol = Math.min(...baseRows.map((r) => r.metrics.annualized_volatility));
     const bestDd = Math.max(...baseRows.map((r) => r.metrics.max_drawdown)); // closest to 0
     const maxSharpe = Math.max(...baseRows.map((r) => r.metrics.sharpe_ratio));
@@ -98,7 +106,7 @@ export function MetricsTable({
       .map((r) => r.expense_ratio_pct)
       .filter((v): v is number => v !== null && Number.isFinite(v));
     const minEr = validErs.length > 0 ? Math.min(...validErs) : NaN;
-    return { maxCagr, minVol, bestDd, maxSharpe, maxTotal, minEr };
+    return { maxCagr, maxDividend, minVol, bestDd, maxSharpe, maxTotal, minEr };
   }, [baseRows]);
 
   const handleSort = (key: SortKey) => {
@@ -150,7 +158,7 @@ export function MetricsTable({
         ) : (
         <table
           aria-label="Performance vs. Benchmarks"
-          className="w-full min-w-[840px] border-collapse text-left"
+          className="w-full min-w-[940px] border-collapse text-left"
         >
           <thead>
             <tr className="border-b border-slate-800/80 bg-slate-950/60">
@@ -158,6 +166,7 @@ export function MetricsTable({
                 Portfolio / Benchmark
               </th>
               {renderHeader(isMoneyWeighted ? 'CAGR / XIRR' : 'CAGR', 'cagr')}
+              {renderHeader('Dividend Yield', 'dividend_yield')}
               {renderHeader('Ann. Volatility', 'annualized_volatility')}
               {renderHeader('Max Drawdown', 'max_drawdown')}
               {renderHeader('Sharpe', 'sharpe_ratio')}
@@ -169,7 +178,10 @@ export function MetricsTable({
           <tbody className="divide-y divide-slate-800/60">
             {rows.map((row) => {
               const m = row.metrics;
+              const dividendYield = m.dividend_yield ?? 0;
               const isBestCagr = Math.abs(m.cagr - best.maxCagr) < 1e-9;
+              const isBestDividend =
+                best.maxDividend > 0 && Math.abs(dividendYield - best.maxDividend) < 1e-9;
               const isBestVol = Math.abs(m.annualized_volatility - best.minVol) < 1e-9;
               const isBestDd = Math.abs(m.max_drawdown - best.bestDd) < 1e-9;
               const isBestSharpe = Math.abs(m.sharpe_ratio - best.maxSharpe) < 1e-9;
@@ -236,6 +248,18 @@ export function MetricsTable({
                       }`}
                     >
                       {formatPct(m.cagr, 2, true)}
+                    </span>
+                  </td>
+
+                  <td className="tabular-nums px-4 py-3.5 text-right font-mono text-sm">
+                    <span
+                      className={
+                        isBestDividend
+                          ? 'font-semibold text-emerald-400'
+                          : 'text-slate-300'
+                      }
+                    >
+                      {formatPct(dividendYield, 2)}
                     </span>
                   </td>
 
