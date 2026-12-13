@@ -254,11 +254,15 @@ fn preview_input(raw: &str) -> String {
 }
 
 /// Validates a CoinGecko coin ID returned by upstream metadata before interpolating it into a
-/// DefiLlama request URL.
+/// DefiLlama request URL or local cache filename.
+///
+/// Capped at 64 ASCII bytes so even dot-heavy IDs stay safely below POSIX `NAME_MAX` (255 bytes)
+/// after percent-encoding in [`crate`] / `FileDataStore` temp filenames.
 #[must_use]
 pub fn is_valid_coingecko_id(raw: &str) -> bool {
     !raw.is_empty()
-        && raw.len() <= 128
+        && raw.len() <= 64
+        && raw != "."
         && !raw.contains("..")
         && raw
             .bytes()
@@ -751,7 +755,7 @@ pub fn parse_defillama_input(raw: &str) -> Option<Result<String, ParseError>> {
         Some(Ok(format!("{DEFILLAMA_COINGECKO_PREFIX}{id_part}")))
     } else {
         Some(Err(ParseError::InvalidTicker {
-            input: trimmed.to_string(),
+            input: preview_input(trimmed),
         }))
     }
 }
@@ -1011,5 +1015,23 @@ mod tests {
         // Overlapping 2026-05-18 keeps primary GeckoTerminal close, not DefiLlama's 0.0000099
         assert_eq!(merged[1].date, "2026-05-18");
         assert!((merged[1].close - 0.0000038).abs() < 1e-12);
+    }
+
+    #[test]
+    fn coingecko_id_validation_caps_length_at_64_rejects_bare_dot_and_truncates_error_previews() {
+        assert!(!is_valid_coingecko_id("."));
+        assert!(!is_valid_coingecko_id(".."));
+        assert!(!is_valid_coingecko_id("a..b"));
+        assert!(is_valid_coingecko_id(&"a".repeat(64)));
+        assert!(!is_valid_coingecko_id(&"a".repeat(65)));
+
+        let oversized = format!("dl:coingecko:{}", "x".repeat(200));
+        let err = parse_defillama_input(&oversized)
+            .expect("dl:coingecko prefix must be recognized")
+            .expect_err("oversized CoinGecko ID must be rejected");
+        match err {
+            ParseError::InvalidTicker { input } => assert!(input.len() <= 48),
+            other => panic!("expected InvalidTicker, got {other:?}"),
+        }
     }
 }

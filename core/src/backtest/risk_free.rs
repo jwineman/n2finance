@@ -66,9 +66,9 @@ impl<'a> RiskFreeSchedule<'a> {
                     fallback_pct
                 };
                 if raw.is_finite() {
-                    raw.max(0.0)
+                    raw.clamp(0.0, 50.0)
                 } else {
-                    fallback_pct.max(0.0)
+                    fallback_pct.clamp(0.0, 50.0)
                 }
             }
         }

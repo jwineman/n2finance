@@ -132,9 +132,10 @@ export type PortfolioStoreAction =
       type: 'DELETE_STRATEGY';
       targetKey: string;
     }
-    | {
+  | {
       type: 'SET_PRICE_FEED_OVERRIDES';
       overrides: Record<string, PriceFeedRule>;
+      persistToLocal?: boolean;
     }
   | {
       type: 'HYDRATE_FROM_URL';
@@ -244,7 +245,7 @@ export function portfolioStoreReducer(
       return {
         ...state,
         priceFeedOverrides: action.overrides,
-        priceFeedsFromUrl: false,
+        priceFeedsFromUrl: action.persistToLocal ? false : state.priceFeedsFromUrl,
       };
     }
 
@@ -1282,6 +1283,22 @@ export function usePortfolioStore() {
     dispatch({ type: 'SET_PRICE_FEED_OVERRIDES', overrides: {} });
   }, []);
 
+  const restoreSavedPriceFeeds = useCallback(() => {
+    dispatch({
+      type: 'SET_PRICE_FEED_OVERRIDES',
+      overrides: loadPriceFeedOverrides(),
+      persistToLocal: true,
+    });
+  }, []);
+
+  const saveSharedPriceFeeds = useCallback(() => {
+    dispatch({
+      type: 'SET_PRICE_FEED_OVERRIDES',
+      overrides: priceFeedOverrides,
+      persistToLocal: true,
+    });
+  }, [priceFeedOverrides]);
+
   const hydrateFromUrlSearch = useCallback((search: string): HydratedUrlStoreData => {
     const current = storeStateRef.current;
     const currentEphemeralSet = new Set(current.ephemeralPortfolioKeys ?? []);
@@ -1303,6 +1320,7 @@ export function usePortfolioStore() {
     backtests,
     strategies,
     priceFeedOverrides,
+    priceFeedsFromUrl,
     snapshots,
     loading: loadingBenchmarks || loadingBacktest,
     loadingBacktest,
@@ -1319,6 +1337,8 @@ export function usePortfolioStore() {
     disableOrDeletePriceFeed,
     resetPriceFeed,
     resetAllPriceFeeds,
+    restoreSavedPriceFeeds,
+    saveSharedPriceFeeds,
     hydrateFromUrlSearch,
   };
 }

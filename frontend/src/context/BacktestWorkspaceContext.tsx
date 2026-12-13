@@ -536,6 +536,7 @@ export interface BacktestWorkspaceContextValue {
     readonly backtestKeys: ReadonlySet<string>;
     readonly strategies: readonly Strategy[];
     readonly priceFeedOverrides: Readonly<Record<string, PriceFeedRule>>;
+    readonly priceFeedsFromUrl: boolean;
     readonly loading: boolean;
     readonly loadingBacktest: boolean;
     readonly error: string | null;
@@ -618,6 +619,8 @@ export interface BacktestWorkspaceContextValue {
     readonly handleDisableOrDeletePriceFeed: (targetSymbol: string) => void;
     readonly handleResetPriceFeed: (targetSymbol: string) => void;
     readonly handleResetAllPriceFeeds: () => void;
+    readonly handleRestoreSavedPriceFeeds: () => void;
+    readonly handleSaveSharedPriceFeeds: () => void;
     readonly retryFailedBacktests: (specKeys?: readonly string[]) => void;
   };
 }
@@ -643,6 +646,7 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     backtests,
     strategies,
     priceFeedOverrides,
+    priceFeedsFromUrl,
     snapshots,
     loading,
     loadingBacktest,
@@ -659,6 +663,8 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     disableOrDeletePriceFeed,
     resetPriceFeed,
     resetAllPriceFeeds,
+    restoreSavedPriceFeeds,
+    saveSharedPriceFeeds,
     hydrateFromUrlSearch,
   } = usePortfolioStore();
 
@@ -1368,6 +1374,7 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
       backtestKeys,
       strategies,
       priceFeedOverrides,
+      priceFeedsFromUrl,
       loading,
       loadingBacktest,
       error,
@@ -1431,6 +1438,8 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
       handleDisableOrDeletePriceFeed: disableOrDeletePriceFeed,
       handleResetPriceFeed: resetPriceFeed,
       handleResetAllPriceFeeds: resetAllPriceFeeds,
+      handleRestoreSavedPriceFeeds: restoreSavedPriceFeeds,
+      handleSaveSharedPriceFeeds: saveSharedPriceFeeds,
       retryFailedBacktests,
     },
   };

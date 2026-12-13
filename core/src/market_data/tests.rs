@@ -1287,3 +1287,161 @@ fn cold_cache_allows_starter_sized_portfolios_and_enforces_max_uncached_budget()
         }
     ));
 }
+
+#[test]
+fn portfolio_backfills_sharing_display_label_do_not_collide_within_a_request() {
+    use crate::portfolio::{AllocationTarget, Portfolio, PortfolioSlice};
+
+    let make_p = |sym: &str| Portfolio {
+        name: "Custom Portfolio".to_string(),
+        slices: vec![PortfolioSlice {
+            target: AllocationTarget::Ticker {
+                symbol: sym.to_string(),
+            },
+            weight: 100.0,
+        }],
+        strategies: Vec::new(),
+    };
+
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert(
+        "ETFA".to_string(),
+        PriceFeedRule::Stitch {
+            source: BackfillSource::Portfolio {
+                portfolio: Box::new(make_p("LEGA")),
+                inception_mode: InceptionMode::CommonStart,
+            },
+            label: "Shared Label".to_string(),
+            fee_drag_bps: 0.0,
+            boundary: SpliceBoundary::LiveInception,
+        },
+    );
+    overrides.insert(
+        "ETFB".to_string(),
+        PriceFeedRule::Stitch {
+            source: BackfillSource::Portfolio {
+                portfolio: Box::new(make_p("LEGB")),
+                inception_mode: InceptionMode::CommonStart,
+            },
+            label: "Shared Label".to_string(),
+            fee_drag_bps: 0.0,
+            boundary: SpliceBoundary::LiveInception,
+        },
+    );
+    let catalog = AssetCatalog::empty()
+        .with_overrides(&overrides)
+        .expect("distinct portfolio backfills with identical label must validate");
+
+    // LEGA doubles before inception (+100%); LEGB halves (-50%).
+    let api = FakePriceApi::with_series(&[
+        ("ETFA", &[("2024-01-04", 100.0), ("2024-01-05", 101.0)]),
+        ("ETFB", &[("2024-01-04", 100.0), ("2024-01-05", 101.0)]),
+        (
+            "LEGA",
+            &[
+                ("2024-01-02", 50.0),
+                ("2024-01-03", 75.0),
+                ("2024-01-04", 100.0),
+            ],
+        ),
+        (
+            "LEGB",
+            &[
+                ("2024-01-02", 200.0),
+                ("2024-01-03", 150.0),
+                ("2024-01-04", 100.0),
+            ],
+        ),
+        (
+            "^IRX",
+            &[
+                ("2024-01-02", 0.0),
+                ("2024-01-03", 0.0),
+                ("2024-01-04", 0.0),
+            ],
+        ),
+    ]);
+    let store = InMemoryDataStore::empty();
+    let md = block_on(MarketData::load_with_catalog(
+        &["ETFA".to_string(), "ETFB".to_string()],
+        &api,
+        &store,
+        1_705_000_000,
+        FreshnessPolicy::CacheOnly,
+        &catalog,
+    ))
+    .expect("load should succeed");
+
+    let a_start = md.bars_by_ticker["ETFA"]
+        .first()
+        .expect("ETFA bars")
+        .adj_close;
+    let b_start = md.bars_by_ticker["ETFB"]
+        .first()
+        .expect("ETFB bars")
+        .adj_close;
+    assert!(
+        (a_start - 50.0).abs() < 1e-6,
+        "ETFA should reflect LEGA's +100% pre-inception run (start=50), got {a_start}"
+    );
+    assert!(
+        (b_start - 200.0).abs() < 1e-6,
+        "ETFB should reflect LEGB's -50% pre-inception run (start=200), got {b_start}"
+    );
+}
+
+#[test]
+fn enforces_total_source_symbol_cap_and_defillama_weighted_subrequest_budget() {
+    let sample_bars = &[("2024-01-02", 100.0), ("2024-01-03", 101.0)];
+
+    // 1. Expanding past MAX_TOTAL_SOURCE_SYMBOLS fails before hitting store/API
+    let many: Vec<String> = (0..=MAX_TOTAL_SOURCE_SYMBOLS)
+        .map(|i| format!("S{i}"))
+        .collect();
+    let api = FakePriceApi::with_series(&[]);
+    let store = InMemoryDataStore::empty();
+    let cap_err = block_on(MarketData::load_with_catalog(
+        &many,
+        &api,
+        &store,
+        1_700_000_000,
+        FreshnessPolicy::CacheOnly,
+        &AssetCatalog::empty(),
+    ))
+    .expect_err("exceeding MAX_TOTAL_SOURCE_SYMBOLS must fail");
+    assert!(matches!(
+        cap_err,
+        MarketDataError::FetchBudgetExceeded {
+            limit: MAX_TOTAL_SOURCE_SYMBOLS,
+            ..
+        }
+    ));
+
+    // 2. 13 uncached dl:coingecko:* feeds (weight 13 * 3 = 39 > 36) must be blocked even though
+    //    13 <= MAX_UNCACHED_FETCHES_PER_REQUEST (16).
+    let dl_syms: Vec<String> = (1..=13)
+        .map(|i| format!("dl:coingecko:token-{i}"))
+        .collect();
+    let pairs: Vec<(&str, &[(&str, f64)])> = dl_syms
+        .iter()
+        .map(|s| (s.as_str(), sample_bars.as_slice()))
+        .collect();
+    let dl_api = FakePriceApi::with_series(&pairs);
+    let dl_err = block_on(MarketData::load_with_catalog(
+        &dl_syms,
+        &dl_api,
+        &InMemoryDataStore::empty(),
+        1_700_000_000,
+        FreshnessPolicy::CacheOnly,
+        &AssetCatalog::empty(),
+    ))
+    .expect_err("13 uncached DefiLlama feeds must exceed weighted subrequest budget");
+    assert!(matches!(
+        dl_err,
+        MarketDataError::FetchBudgetExceeded { .. }
+    ));
+    assert!(
+        dl_api.calls().is_empty(),
+        "API must not be called when weighted budget is exceeded"
+    );
+}
