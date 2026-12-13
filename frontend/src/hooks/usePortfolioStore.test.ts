@@ -18,6 +18,7 @@ import {
 import type { Portfolio } from '../types';
 import {
   backtestCacheReducer,
+  MAX_BACKTEST_CACHE_ENTRIES,
   portfolioStoreReducer,
   type BacktestCacheState,
   type PortfolioStoreState,
@@ -257,5 +258,22 @@ describe('backtestCacheReducer', () => {
       keys: ['bt-new'],
     });
     expect(dropped.fallbackByBacktestKey).toEqual({});
+
+    const cleared = backtestCacheReducer(dropped, { type: 'CLEAR_ERRORS' });
+    expect(cleared.bySpecKey['spec-2']).toBeUndefined();
+    expect(cleared.bySpecKey['spec-1']).toEqual({ status: 'ready', snapshot: snap });
+
+    // Enforces LRU eviction cap at MAX_BACKTEST_CACHE_ENTRIES
+    let bounded: BacktestCacheState = empty;
+    for (let i = 0; i < MAX_BACKTEST_CACHE_ENTRIES + 5; i += 1) {
+      bounded = backtestCacheReducer(bounded, {
+        type: 'STORE_RESULTS',
+        ready: [{ specKey: `spec-${i}`, snapshot: snap, btKeys: [`bt-${i}`] }],
+        failed: [],
+      });
+    }
+    expect(Object.keys(bounded.bySpecKey)).toHaveLength(MAX_BACKTEST_CACHE_ENTRIES);
+    expect(bounded.bySpecKey['spec-0']).toBeUndefined();
+    expect(bounded.bySpecKey[`spec-${MAX_BACKTEST_CACHE_ENTRIES + 4}`]).toBeDefined();
   });
 });

@@ -21,6 +21,7 @@ const TAX_SETTLEMENT_DAY: u32 = 15;
 
 /// Tax-lot selection ordering when selling shares.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LotMethod {
     /// First-In, First-Out: sells the oldest lots first.
@@ -32,6 +33,7 @@ pub enum LotMethod {
 
 /// Realized short-term and long-term capital gains (or losses, if negative) in dollars.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct RealizedGain {
     pub short_term: f64,
     pub long_term: f64,
@@ -51,6 +53,7 @@ impl RealizedGain {
 
 /// Paired FIFO and HIFO realized gains for a single date or rebalance event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct TaxLotRealization {
     pub fifo: RealizedGain,
     pub hifo: RealizedGain,
@@ -65,6 +68,7 @@ impl TaxLotRealization {
 
 /// Date-stamped realized capital gains emitted for every trading day with a sell fill.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct DailyRealizedGains {
     pub date: String,
     pub fifo: RealizedGain,
@@ -428,6 +432,7 @@ pub struct AnnualTaxBill {
 
 /// Cumulative after-tax settlement metrics emitted when [`crate::strategy::Strategy::TaxDrag`] is active.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct TaxDragSummary {
     pub total_tax_paid: f64,
     pub short_term_tax_paid: f64,

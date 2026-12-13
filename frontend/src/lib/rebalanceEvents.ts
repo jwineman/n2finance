@@ -2,6 +2,8 @@ import type {
   AllocationInput,
   RebalanceEvent,
   RebalanceTrigger,
+  StrategyKind,
+  StrategyMeta,
   StrategyTelemetryPoint,
 } from '../types';
 
@@ -64,6 +66,7 @@ export const EMPTY_REBALANCE_FILTER: RebalanceEventFilter = {
 export interface RebalanceStrategyFilterOption {
   readonly strategy: string;
   readonly count: number;
+  readonly visualKind?: StrategyVisualKind;
 }
 
 export interface RebalanceChartMarkers {
@@ -85,9 +88,28 @@ export interface RebalanceChartMarkers {
 
 const DEFAULT_DRIFT_BAND_LABEL = 'Drift Band';
 
-/** Classifies a strategy filter name into its dedicated chart visualization mode. */
-export function classifyStrategyVisualKind(strategyName: string | null): StrategyVisualKind {
+/** Maps a structured backend `StrategyKind` discriminant to its chart visualization mode. */
+export function strategyVisualKindFromTag(kind: StrategyKind): StrategyVisualKind {
+  if (kind === 'volatility_targeting') return 'vol_targeting';
+  if (kind === 'risk_parity') return 'risk_parity';
+  if (kind === 'trend_following') return 'trend_following';
+  return 'discrete';
+}
+
+/**
+ * Classifies a strategy filter name into its dedicated chart visualization mode.
+ * Prefers structured `strategyMetadata` emitted by Rust `core/` and falls back to
+ * legacy display-name heuristics only for older cached snapshots lacking metadata.
+ */
+export function classifyStrategyVisualKind(
+  strategyName: string | null,
+  strategyMetadata?: readonly StrategyMeta[]
+): StrategyVisualKind {
   if (!strategyName) return 'discrete';
+  const matchedMeta = strategyMetadata?.find((m) => m.name === strategyName);
+  if (matchedMeta) {
+    return strategyVisualKindFromTag(matchedMeta.kind);
+  }
   const trimmed = strategyName.trim();
   if (/^vol(?:atility)?\s*target/i.test(trimmed)) return 'vol_targeting';
   if (/^risk\s*parity/i.test(trimmed)) return 'risk_parity';
@@ -97,12 +119,17 @@ export function classifyStrategyVisualKind(strategyName: string | null): Strateg
 
 /**
  * Resolves the display strategy label for drift-band triggers.
- * Uses the portfolio's exact drift-band strategy name (e.g. "Drift Band ±3%") when unambiguous,
- * falling back to "Drift Band" when omitted or when multiple drift-band strategies exist.
+ * Prefers structured `strategyMetadata` (`kind === 'drift_band_rebalance'`) when available,
+ * falling back to `portfolioStrategies` name matching or `"Drift Band"`.
  */
 export function resolveDriftBandStrategyLabel(
-  portfolioStrategies?: readonly string[]
+  portfolioStrategies?: readonly string[],
+  strategyMetadata?: readonly StrategyMeta[]
 ): string {
+  if (strategyMetadata && strategyMetadata.length > 0) {
+    const driftMeta = strategyMetadata.filter((m) => m.kind === 'drift_band_rebalance');
+    return driftMeta.length === 1 ? driftMeta[0].name : DEFAULT_DRIFT_BAND_LABEL;
+  }
   const driftNames = (portfolioStrategies ?? []).filter((name) => /^drift\b/i.test(name.trim()));
   return driftNames.length === 1 ? driftNames[0] : DEFAULT_DRIFT_BAND_LABEL;
 }
@@ -110,10 +137,11 @@ export function resolveDriftBandStrategyLabel(
 /** Maps a single RebalanceTrigger to its canonical strategy filter label. */
 export function triggerStrategyLabel(
   trigger: RebalanceTrigger,
-  portfolioStrategies?: readonly string[]
+  portfolioStrategies?: readonly string[],
+  strategyMetadata?: readonly StrategyMeta[]
 ): string {
   if (trigger.kind === 'drift_band') {
-    return resolveDriftBandStrategyLabel(portfolioStrategies);
+    return resolveDriftBandStrategyLabel(portfolioStrategies, strategyMetadata);
   }
   return trigger.strategy;
 }
@@ -125,14 +153,15 @@ export function triggerStrategyLabel(
  */
 export function extractRebalanceStrategyOptions(
   events: readonly RebalanceEvent[],
-  portfolioStrategies?: readonly string[]
+  portfolioStrategies?: readonly string[],
+  strategyMetadata?: readonly StrategyMeta[]
 ): RebalanceStrategyFilterOption[] {
   const counts = new Map<string, number>();
 
   for (const ev of events) {
     const seenOnDay = new Set<string>();
     for (const trig of ev.triggers ?? []) {
-      const label = triggerStrategyLabel(trig, portfolioStrategies);
+      const label = triggerStrategyLabel(trig, portfolioStrategies, strategyMetadata);
       if (!seenOnDay.has(label)) {
         seenOnDay.add(label);
         counts.set(label, (counts.get(label) ?? 0) + 1);
@@ -143,18 +172,26 @@ export function extractRebalanceStrategyOptions(
   const ordered: RebalanceStrategyFilterOption[] = [];
   const emitted = new Set<string>();
 
+  const buildOption = (strategy: string, count: number): RebalanceStrategyFilterOption => ({
+    strategy,
+    count,
+    ...(strategyMetadata && strategyMetadata.length > 0
+      ? { visualKind: classifyStrategyVisualKind(strategy, strategyMetadata) }
+      : {}),
+  });
+
   for (const strategy of portfolioStrategies ?? []) {
     const count = counts.get(strategy);
     if (count !== undefined && !emitted.has(strategy)) {
       emitted.add(strategy);
-      ordered.push({ strategy, count });
+      ordered.push(buildOption(strategy, count));
     }
   }
 
   for (const [strategy, count] of counts.entries()) {
     if (!emitted.has(strategy)) {
       emitted.add(strategy);
-      ordered.push({ strategy, count });
+      ordered.push(buildOption(strategy, count));
     }
   }
 
@@ -317,7 +354,8 @@ export function classifyEventPin(
   ev: RebalanceEvent,
   filter: RebalanceEventFilter,
   telemetry: readonly StrategyTelemetryPoint[] = [],
-  allocations?: readonly AllocationInput[]
+  allocations?: readonly AllocationInput[],
+  strategyMetadata?: readonly StrategyMeta[]
 ): EventPinClassification {
   if (filter.tradeSide === 'buy') {
     return { tone: 'green', outcomeLabel: 'Buy' };
@@ -326,16 +364,13 @@ export function classifyEventPin(
     return { tone: 'red', outcomeLabel: 'Sell' };
   }
 
-  if (classifyStrategyVisualKind(filter.strategy) === 'trend_following') {
+  if (classifyStrategyVisualKind(filter.strategy, strategyMetadata) === 'trend_following') {
     const pt = findTelemetryForDate(telemetry, ev.date);
     let exposure: number;
     if (pt) {
-      exposure =
-        filter.ticker &&
-        pt.ticker_trend_exposure &&
-        pt.ticker_trend_exposure[filter.ticker] !== undefined
-          ? pt.ticker_trend_exposure[filter.ticker]
-          : pt.trend_exposure;
+      const tickerExposure =
+        filter.ticker !== null ? pt.ticker_trend_exposure?.[filter.ticker] : undefined;
+      exposure = tickerExposure !== undefined ? tickerExposure : pt.trend_exposure;
     } else if (filter.ticker) {
       const afterWeight = ev.weights_after[filter.ticker] ?? 0;
       const targetWeight =

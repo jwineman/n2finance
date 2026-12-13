@@ -1,5 +1,13 @@
 import { Check, Layers, Pencil, Plus, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useTickerDisplayLabelsVersion } from '../hooks/useTickerDisplayLabel';
+import {
+  createDefaultPortfolioFormState,
+  makePortfolioFormRowId as makeRowId,
+  type PortfolioFormMode,
+  type PortfolioFormRow,
+  type PortfolioFormState,
+} from '../lib/portfolioFormState';
 import type { Portfolio } from '../lib/portfolioStore';
 import {
   collectNestedBuiltInStrategies,
@@ -19,23 +27,12 @@ import { formatWeightPct, HOLDING_COLORS } from '../utils';
 import { DisabledTooltip } from './DisabledTooltip';
 import { TickerAutocomplete } from './TickerAutocomplete';
 
-export interface PortfolioFormRow {
-  id: string;
-  kind: 'ticker' | 'portfolio';
-  ticker: string;
-  portfolioKey?: string;
-  weight: string;
-  strategies?: Strategy[];
-}
-
-export type PortfolioFormMode = { kind: 'create' } | { kind: 'edit'; key: string };
-
-export interface PortfolioFormState {
-  mode: PortfolioFormMode;
-  portfolioName: string;
-  rows: PortfolioFormRow[];
-  nativeStrategies: Strategy[];
-}
+export {
+  createDefaultPortfolioFormState,
+  type PortfolioFormMode,
+  type PortfolioFormRow,
+  type PortfolioFormState,
+};
 
 interface PortfoliosPageProps {
   portfolios: readonly Portfolio[];
@@ -52,31 +49,6 @@ interface PortfoliosPageProps {
   onManageStrategies?: () => void;
 }
 
-let nextRowId = 1;
-function makeRowId(): string {
-  nextRowId += 1;
-  return `bp-row-${nextRowId}`;
-}
-
-function makeDefaultRows(): PortfolioFormRow[] {
-  return [
-    { id: makeRowId(), kind: 'ticker', ticker: 'VTI', weight: '60' },
-    { id: makeRowId(), kind: 'ticker', ticker: 'VXUS', weight: '20' },
-    { id: makeRowId(), kind: 'ticker', ticker: 'BND', weight: '20' },
-  ];
-}
-
-export function createDefaultPortfolioFormState(
-  mode: PortfolioFormMode = { kind: 'create' }
-): PortfolioFormState {
-  return {
-    mode,
-    portfolioName: '',
-    rows: makeDefaultRows(),
-    nativeStrategies: [],
-  };
-}
-
 export function PortfoliosPage({
   portfolios,
   strategies = [],
@@ -86,6 +58,7 @@ export function PortfoliosPage({
   onDeletePortfolio,
   onManageStrategies,
 }: PortfoliosPageProps) {
+  useTickerDisplayLabelsVersion();
   const [uncontrolledFormState, setUncontrolledFormState] = useState<PortfolioFormState>(() =>
     createDefaultPortfolioFormState()
   );

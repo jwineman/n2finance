@@ -28,6 +28,7 @@ import {
   type Portfolio,
 } from '../lib/portfolioStore';
 import { prepopulateStarterBacktests } from '../lib/starterBacktests';
+import { rememberTickerDisplayLabelsFromCoverage } from '../lib/tickerSymbol';
 import {
   compileBacktestToPortfolioSpec,
   computeBacktestSpecKey,
@@ -213,10 +214,29 @@ export function portfolioStoreReducer(
   }
 }
 
+export const MAX_BACKTEST_CACHE_ENTRIES = 24;
+export const MAX_BENCHMARK_CACHE_ENTRIES = 24;
+
+function pruneRecordLru<V>(record: Record<string, V>, maxEntries: number): Record<string, V> {
+  const keys = Object.keys(record);
+  if (keys.length <= maxEntries) return record;
+  const trimmed: Record<string, V> = {};
+  for (const key of keys.slice(keys.length - maxEntries)) {
+    trimmed[key] = record[key];
+  }
+  return trimmed;
+}
+
 export type BacktestFetchEntry =
   | { status: 'loading' }
   | { status: 'ready'; snapshot: BacktestSnapshot }
   | { status: 'error'; message: string };
+
+export interface BacktestCacheError {
+  readonly specKey: string;
+  readonly label: string;
+  readonly message: string;
+}
 
 export interface BacktestCacheState {
   bySpecKey: Record<string, BacktestFetchEntry>;
@@ -230,6 +250,7 @@ export type BacktestCacheAction =
       ready: ReadonlyArray<{ specKey: string; snapshot: BacktestSnapshot; btKeys: readonly string[] }>;
       failed: ReadonlyArray<{ specKey: string; message: string }>;
     }
+  | { type: 'CLEAR_ERRORS'; specKeys?: readonly string[] }
   | { type: 'REKEY_FALLBACKS'; pairs: ReadonlyArray<readonly [string, string]> }
   | { type: 'DROP_FALLBACKS'; keys: readonly string[] };
 
@@ -250,9 +271,13 @@ export function backtestCacheReducer(
       if (action.specKeys.length === 0) return state;
       const nextBySpecKey = { ...state.bySpecKey };
       for (const key of action.specKeys) {
+        delete nextBySpecKey[key];
         nextBySpecKey[key] = { status: 'loading' };
       }
-      return { ...state, bySpecKey: nextBySpecKey };
+      return {
+        ...state,
+        bySpecKey: pruneRecordLru(nextBySpecKey, MAX_BACKTEST_CACHE_ENTRIES),
+      };
     }
 
     case 'STORE_RESULTS': {
@@ -260,18 +285,34 @@ export function backtestCacheReducer(
       const nextBySpecKey = { ...state.bySpecKey };
       const nextFallbacks = { ...state.fallbackByBacktestKey };
       for (const item of action.ready) {
+        delete nextBySpecKey[item.specKey];
         nextBySpecKey[item.specKey] = { status: 'ready', snapshot: item.snapshot };
         for (const btKey of item.btKeys) {
+          delete nextFallbacks[btKey];
           nextFallbacks[btKey] = item.snapshot;
         }
       }
       for (const item of action.failed) {
+        delete nextBySpecKey[item.specKey];
         nextBySpecKey[item.specKey] = { status: 'error', message: item.message };
       }
       return {
-        bySpecKey: nextBySpecKey,
-        fallbackByBacktestKey: nextFallbacks,
+        bySpecKey: pruneRecordLru(nextBySpecKey, MAX_BACKTEST_CACHE_ENTRIES),
+        fallbackByBacktestKey: pruneRecordLru(nextFallbacks, MAX_BACKTEST_CACHE_ENTRIES),
       };
+    }
+
+    case 'CLEAR_ERRORS': {
+      const targetSet = action.specKeys ? new Set(action.specKeys) : null;
+      const nextBySpecKey = { ...state.bySpecKey };
+      let changed = false;
+      for (const [key, entry] of Object.entries(nextBySpecKey)) {
+        if (entry.status === 'error' && (!targetSet || targetSet.has(key))) {
+          delete nextBySpecKey[key];
+          changed = true;
+        }
+      }
+      return changed ? { ...state, bySpecKey: nextBySpecKey } : state;
     }
 
     case 'REKEY_FALLBACKS': {
@@ -607,6 +648,7 @@ export function usePortfolioStore() {
           const settled = await Promise.allSettled(
             batch.map(async (ticker) => {
               const resp = await fetchSingleBenchmarkBacktest(ticker);
+              rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
               return { ticker, built: buildBenchmarksResponseFromSingleBacktest(ticker, resp) };
             })
           );
@@ -631,15 +673,18 @@ export function usePortfolioStore() {
             if (readyEntries.length > 0) {
               const nextCache = { ...benchmarkCacheRef.current };
               for (const entry of readyEntries) {
+                delete nextCache[entry.ticker];
                 nextCache[entry.ticker] = entry.built;
               }
-              benchmarkCacheRef.current = nextCache;
+              const prunedCache = pruneRecordLru(nextCache, MAX_BENCHMARK_CACHE_ENTRIES);
+              benchmarkCacheRef.current = prunedCache;
               setBenchmarkCacheByTicker((prev) => {
                 const updated = { ...prev };
                 for (const entry of readyEntries) {
+                  delete updated[entry.ticker];
                   updated[entry.ticker] = entry.built;
                 }
-                return updated;
+                return pruneRecordLru(updated, MAX_BENCHMARK_CACHE_ENTRIES);
               });
             }
             if (firstError) {
@@ -699,7 +744,28 @@ export function usePortfolioStore() {
     return out;
   }, [compiledBacktestTargets, backtestCache]);
 
-  // Reactive spec-keyed backtest loader: automatically fetches any uncached specKey with
+  const backtestErrors = useMemo<readonly BacktestCacheError[]>(() => {
+    const out: BacktestCacheError[] = [];
+    const seen = new Set<string>();
+    for (const target of compiledBacktestTargets) {
+      if (seen.has(target.specKey)) continue;
+      const entry = backtestCache.bySpecKey[target.specKey];
+      if (entry?.status === 'error') {
+        seen.add(target.specKey);
+        out.push({
+          specKey: target.specKey,
+          label: target.displayName,
+          message: entry.message,
+        });
+      }
+    }
+    return out;
+  }, [compiledBacktestTargets, backtestCache.bySpecKey]);
+
+  const retryFailedBacktests = useCallback((specKeys?: readonly string[]) => {
+    setError(null);
+    dispatchCache({ type: 'CLEAR_ERRORS', ...(specKeys ? { specKeys } : {}) });
+  }, []);
   // bounded concurrency (2) and `include_benchmarks: false`.
   useEffect(() => {
     const missingByKey = new Map<string, (typeof compiledBacktestTargets)[number]>();
@@ -734,6 +800,7 @@ export function usePortfolioStore() {
               start_date: null,
               end_date: null,
             });
+            rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
             return {
               specKey: item.specKey,
               snapshot: snapshotFromResponse(resp, item.displayName),
@@ -883,11 +950,19 @@ export function usePortfolioStore() {
         }
 
         const displayName = formatBacktestLabel(testedBacktest);
+        rememberTickerDisplayLabelsFromCoverage(resp.ticker_coverage);
         const snap = snapshotFromResponse(resp, displayName);
         if (benchResp) {
+          rememberTickerDisplayLabelsFromCoverage(benchResp.ticker_coverage);
           const built = buildBenchmarksResponseFromSingleBacktest(cleanBenchmark, benchResp);
-          benchmarkCacheRef.current = { ...benchmarkCacheRef.current, [cleanBenchmark]: built };
-          setBenchmarkCacheByTicker((prev) => ({ ...prev, [cleanBenchmark]: built }));
+          const nextBenchCache = pruneRecordLru(
+            { ...benchmarkCacheRef.current, [cleanBenchmark]: built },
+            MAX_BENCHMARK_CACHE_ENTRIES
+          );
+          benchmarkCacheRef.current = nextBenchCache;
+          setBenchmarkCacheByTicker((prev) =>
+            pruneRecordLru({ ...prev, [cleanBenchmark]: built }, MAX_BENCHMARK_CACHE_ENTRIES)
+          );
         }
         dispatchCache({
           type: 'STORE_RESULTS',
@@ -1040,6 +1115,8 @@ export function usePortfolioStore() {
     loading: loadingBenchmarks || loadingBacktest,
     loadingBacktest,
     error,
+    backtestErrors,
+    retryFailedBacktests,
     runUserBacktest,
     saveBasePortfolio,
     deleteBasePortfolio,

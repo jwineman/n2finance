@@ -63,4 +63,28 @@ describe('searchTickers', () => {
 
     await expect(searchTickers('DRV')).rejects.toThrow('Aborted');
   });
+
+  it('deduplicates concurrent in-flight requests for the same query', async () => {
+    const deferred: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve;
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const p1 = searchTickers('HYPE');
+    const p2 = searchTickers('hype');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    deferred.resolve?.({
+      ok: true,
+      json: async () => ({ query: 'hype', results: SAMPLE_RESULTS }),
+    });
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual(SAMPLE_RESULTS);
+    expect(r2).toEqual(SAMPLE_RESULTS);
+  });
 });

@@ -146,16 +146,19 @@ pub fn validate_portfolio_request(req: &BacktestRequest) -> Result<Portfolio, Ba
     req.portfolio.validate()
 }
 
-fn collect_strategy_names(spec: &Portfolio, out: &mut Vec<String>) {
+fn collect_strategy_metadata(spec: &Portfolio, out: &mut Vec<crate::models::StrategyMeta>) {
     for s in &spec.strategies {
-        let name = s.name().to_string();
-        if !out.contains(&name) {
-            out.push(name);
+        let meta = crate::models::StrategyMeta {
+            name: s.name().to_string(),
+            kind: s.kind(),
+        };
+        if !out.iter().any(|existing| existing.name == meta.name) {
+            out.push(meta);
         }
     }
     for slice in &spec.slices {
         if let crate::portfolio::AllocationTarget::Portfolio { portfolio } = &slice.target {
-            collect_strategy_names(portfolio, out);
+            collect_strategy_metadata(portfolio, out);
         }
     }
 }
@@ -1018,8 +1021,9 @@ pub fn run_portfolio_backtest_with_catalog(
             )
         }));
 
-    let mut strategy_names = Vec::new();
-    collect_strategy_names(&spec, &mut strategy_names);
+    let mut strategy_metadata = Vec::new();
+    collect_strategy_metadata(&spec, &mut strategy_metadata);
+    let strategy_names = strategy_metadata.iter().map(|m| m.name.clone()).collect();
 
     let dca_summary = if has_external_cash_flows {
         let ending_value = dollar_values.last().copied().unwrap_or(req.initial_capital);
@@ -1056,6 +1060,7 @@ pub fn run_portfolio_backtest_with_catalog(
             expense_ratio_pct: portfolio_expense_ratio,
             metrics: port_metrics,
             strategies: strategy_names,
+            strategy_metadata,
             strategy_telemetry,
         },
         benchmarks,

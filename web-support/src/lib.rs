@@ -10,3 +10,5 @@ pub mod og_chart;
 pub mod providers;
 pub mod search;
 pub mod share;
+#[cfg(test)]
+mod ts_bindings;

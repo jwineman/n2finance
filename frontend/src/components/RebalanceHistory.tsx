@@ -329,18 +329,23 @@ export function RebalanceHistory({
                         const rowTickers =
                           hasCash && !tickers.includes('CASH') ? [...tickers, 'CASH'] : tickers;
                         const isPinned = selectedDateSet.has(ev.date);
+                        const filterVisualKind = classifyStrategyVisualKind(
+                          activeFilter.strategy,
+                          portfolio.strategy_metadata
+                        );
                         const isAutoPinnedByFilter =
                           activeFilter.tradeSide !== 'all' ||
                           activeFilter.ticker !== null ||
                           (activeFilter.strategy !== null &&
-                            classifyStrategyVisualKind(activeFilter.strategy) !== 'vol_targeting' &&
-                            classifyStrategyVisualKind(activeFilter.strategy) !== 'risk_parity');
+                            filterVisualKind !== 'vol_targeting' &&
+                            filterVisualKind !== 'risk_parity');
                         const pinInfo = isAutoPinnedByFilter
                           ? classifyEventPin(
                               ev,
                               activeFilter,
                               portfolio.strategy_telemetry ?? [],
-                              portfolio.allocations
+                              portfolio.allocations,
+                              portfolio.strategy_metadata
                             )
                           : null;
 
@@ -397,7 +402,7 @@ export function RebalanceHistory({
                           </td>
                         <td className="px-4 py-2.5">
                           <div className="flex flex-wrap items-center gap-1">
-                            {ev.triggers.map((trig, trigIdx) => {
+                            {(ev.triggers ?? []).map((trig, trigIdx) => {
                               if (trig.kind === 'signal') {
                                 return (
                                   <span

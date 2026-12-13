@@ -160,7 +160,30 @@ export function normalizeTickerInputOnChange(raw: string): string {
 const MAX_REMEMBERED_DISPLAY_LABELS = 128;
 const DISPLAY_LABELS_STORAGE_KEY = 'portfolio-backtester:ticker-labels:v1';
 const rememberedDisplayLabels = new Map<string, string>();
+const displayLabelListeners = new Set<() => void>();
 let displayLabelsHydrated = false;
+let displayLabelsVersion = 0;
+
+function notifyDisplayLabelListeners(): void {
+  displayLabelsVersion += 1;
+  for (const listener of displayLabelListeners) {
+    listener();
+  }
+}
+
+/** Subscribes to changes in remembered on-chain ticker display labels (for `useSyncExternalStore`). */
+export function subscribeTickerDisplayLabels(listener: () => void): () => void {
+  displayLabelListeners.add(listener);
+  return () => {
+    displayLabelListeners.delete(listener);
+  };
+}
+
+/** Monotonic snapshot counter for `useSyncExternalStore` subscribers. */
+export function getTickerDisplayLabelsVersion(): number {
+  hydrateDisplayLabelsFromStorage();
+  return displayLabelsVersion;
+}
 
 function readLabelStorage(): Storage | null {
   try {
@@ -224,6 +247,7 @@ export function rememberTickerDisplayLabel(symbol: string, display: string): voi
   const canonical = normalizeTickerSymbol(symbol);
   const cleanDisplay = display.trim();
   if (!canonical || !cleanDisplay) return;
+  const previous = rememberedDisplayLabels.get(canonical);
   if (rememberedDisplayLabels.has(canonical)) {
     rememberedDisplayLabels.delete(canonical);
   } else if (rememberedDisplayLabels.size >= MAX_REMEMBERED_DISPLAY_LABELS) {
@@ -231,7 +255,10 @@ export function rememberTickerDisplayLabel(symbol: string, display: string): voi
     if (oldest !== undefined) rememberedDisplayLabels.delete(oldest);
   }
   rememberedDisplayLabels.set(canonical, cleanDisplay);
-  persistDisplayLabelsToStorage();
+  if (previous !== cleanDisplay) {
+    persistDisplayLabelsToStorage();
+    notifyDisplayLabelListeners();
+  }
 }
 
 export function hasRememberedTickerDisplayLabel(symbol: string): boolean {
@@ -244,17 +271,33 @@ export function rememberTickerDisplayLabelsFromCoverage(
   coverage: readonly { ticker: string; name?: string | null }[] | undefined
 ): void {
   if (!coverage || coverage.length === 0) return;
+  hydrateDisplayLabelsFromStorage();
+  let changed = false;
   for (const item of coverage) {
     const parsed = parseOnChainTickerInput(item.ticker);
     if (!parsed) continue;
     const shortName = extractCoverageShortName(item.name);
-    if (shortName) {
-      rememberTickerDisplayLabel(parsed.canonical, shortName);
+    if (!shortName) continue;
+    const previous = rememberedDisplayLabels.get(parsed.canonical);
+    if (rememberedDisplayLabels.has(parsed.canonical)) {
+      rememberedDisplayLabels.delete(parsed.canonical);
+    } else if (rememberedDisplayLabels.size >= MAX_REMEMBERED_DISPLAY_LABELS) {
+      const oldest = rememberedDisplayLabels.keys().next().value;
+      if (oldest !== undefined) rememberedDisplayLabels.delete(oldest);
     }
+    rememberedDisplayLabels.set(parsed.canonical, shortName);
+    if (previous !== shortName) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistDisplayLabelsToStorage();
+    notifyDisplayLabelListeners();
   }
 }
 
 export function clearRememberedTickerDisplayLabels(): void {
+  const hadEntries = rememberedDisplayLabels.size > 0;
   rememberedDisplayLabels.clear();
   displayLabelsHydrated = true;
   const storage = readLabelStorage();
@@ -262,6 +305,9 @@ export function clearRememberedTickerDisplayLabels(): void {
     storage?.removeItem(DISPLAY_LABELS_STORAGE_KEY);
   } catch {
     // Ignore storage cleanup errors
+  }
+  if (hadEntries) {
+    notifyDisplayLabelListeners();
   }
 }
 

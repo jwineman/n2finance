@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useTickerDisplayLabelsVersion } from '../hooks/useTickerDisplayLabel';
 import { isValidTickerSymbol } from '../lib/chartUrlState';
 import {
   formatTickerDisplay,
@@ -80,6 +81,7 @@ export function PortfolioBuilder({
   expanded,
   onExpandedChange,
 }: PortfolioBuilderProps) {
+  useTickerDisplayLabelsVersion();
   const [internalExpanded, setInternalExpanded] = useState(false);
   const [fixedRateDraft, setFixedRateDraft] = useState(() =>
     config.riskFreeRate.kind === 'fixed'

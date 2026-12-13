@@ -100,6 +100,20 @@ describe('rebalanceEvents helpers', () => {
     expect(classifyStrategyVisualKind('Trend 21/126d Weekly')).toBe('trend_following');
     expect(classifyStrategyVisualKind('Drift Band ±3%')).toBe('discrete');
     expect(classifyStrategyVisualKind(null)).toBe('discrete');
+
+    // Structured StrategyMeta from Rust overrides display-name heuristics for arbitrary custom names
+    const customMeta = [
+      { name: 'My Custom Momentum Filter', kind: 'trend_following' as const },
+      { name: 'Steady Risk Scaling', kind: 'volatility_targeting' as const },
+      { name: 'Equal Risk Weights', kind: 'risk_parity' as const },
+      { name: 'Custom Band', kind: 'drift_band_rebalance' as const },
+    ];
+    expect(classifyStrategyVisualKind('My Custom Momentum Filter', customMeta)).toBe(
+      'trend_following'
+    );
+    expect(classifyStrategyVisualKind('Steady Risk Scaling', customMeta)).toBe('vol_targeting');
+    expect(classifyStrategyVisualKind('Equal Risk Weights', customMeta)).toBe('risk_parity');
+    expect(classifyStrategyVisualKind('Custom Band', customMeta)).toBe('discrete');
   });
 
   it('filters rebalance events by net Buy/Sell direction and by per-ticker BUY/SELL trades', () => {

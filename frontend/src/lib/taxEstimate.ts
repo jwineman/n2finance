@@ -10,6 +10,34 @@ export const DEFAULT_SHORT_TERM_TAX_PCT = 32;
 export const DEFAULT_LONG_TERM_TAX_PCT = 15;
 export const DEFAULT_DIVIDEND_TAX_PCT = 15;
 
+export interface TaxSettings {
+  readonly lotMethod: LotMethod;
+  readonly shortTermRatePct: number;
+  readonly longTermRatePct: number;
+}
+
+export interface TaxEstimateInputs {
+  readonly lotMethod: LotMethod;
+  readonly shortTermRateInput: string;
+  readonly longTermRateInput: string;
+}
+
+export const DEFAULT_TAX_INPUTS: TaxEstimateInputs = {
+  lotMethod: 'fifo',
+  shortTermRateInput: String(DEFAULT_SHORT_TERM_TAX_PCT),
+  longTermRateInput: String(DEFAULT_LONG_TERM_TAX_PCT),
+};
+
+export function parseTaxSettings(inputs: TaxEstimateInputs): TaxSettings {
+  const st = parseFloat(inputs.shortTermRateInput);
+  const lt = parseFloat(inputs.longTermRateInput);
+  return {
+    lotMethod: inputs.lotMethod,
+    shortTermRatePct: Number.isFinite(st) && st >= 0 ? Math.min(st, 100) : 0,
+    longTermRatePct: Number.isFinite(lt) && lt >= 0 ? Math.min(lt, 100) : 0,
+  };
+}
+
 export interface TaxSummary {
   shortTermGain: number;
   longTermGain: number;

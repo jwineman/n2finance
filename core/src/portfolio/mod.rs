@@ -41,6 +41,7 @@ pub(crate) const ZERO_DENOMINATOR_EPSILON: f64 = 1e-12;
 
 /// Target of a slice inside a [`Portfolio`]: a leaf market ticker or a nested sub-portfolio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AllocationTarget {
     Ticker { symbol: String },
@@ -49,6 +50,7 @@ pub enum AllocationTarget {
 
 /// A single weighted allocation entry in a [`Portfolio`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PortfolioSlice {
     #[serde(flatten)]
     pub target: AllocationTarget,
@@ -61,15 +63,18 @@ pub struct PortfolioSlice {
 /// active strategies are partitioned once when constructing a runtime [`Account`] via
 /// [`Account::from_portfolio`] / [`Account::from_portfolio_indexed`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct Portfolio {
     pub name: String,
     pub slices: Vec<PortfolioSlice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<Strategy>>", optional))]
     pub strategies: Vec<Strategy>,
 }
 
 /// Direction of a netted trade produced by [`Account::diff_trades`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TradeSide {
     Buy,
@@ -78,6 +83,7 @@ pub enum TradeSide {
 
 /// A single netted buy or sell order for one ticker rolled up across a portfolio tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct Trade {
     pub ticker: String,
     pub side: TradeSide,
@@ -88,6 +94,7 @@ pub struct Trade {
 
 /// Describes why a rebalance executed on a given trading day.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RebalanceTrigger {
     /// A slice drifted outside its configured drift band.
