@@ -934,7 +934,7 @@ export function PriceFeedsPage({
 
               <div>
                 <span className="block px-1 text-[11px] font-medium tracking-wider text-slate-500 uppercase">
-                  Splice Boundary
+                  Backfill Cutoff
                 </span>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   <button
@@ -949,7 +949,7 @@ export function PriceFeedsPage({
                         : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                     }`}
                   >
-                    Live Inception
+                    At Ticker Launch (Auto)
                   </button>
                   <button
                     type="button"
@@ -961,7 +961,7 @@ export function PriceFeedsPage({
                         : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                     }`}
                   >
-                    Before Explicit Date
+                    Custom Date
                   </button>
                   {form.boundaryKind === 'before_date' && (
                     <input
@@ -976,6 +976,9 @@ export function PriceFeedsPage({
                     />
                   )}
                 </div>
+                <p className="mt-1 px-1 text-[11px] text-slate-500">
+                  Uses backfill strictly before this date, then switches to live ticker prices.
+                </p>
               </div>
             </div>
           )}
