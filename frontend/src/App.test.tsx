@@ -1025,6 +1025,19 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     expect(await screen.findByRole('button', { name: /^test$/i })).toBeInTheDocument();
   });
 
+  it('renders a Feedback? link in the left navigation pointing to the GitHub issues page', async () => {
+    render(<App />);
+
+    const nav = await screen.findByRole('navigation', { name: /main navigation/i });
+    const feedbackLink = within(nav).getByRole('link', { name: /feedback\?/i });
+    expect(feedbackLink).toHaveAttribute(
+      'href',
+      'https://github.com/jwineman/portfolio-backtester/issues'
+    );
+    expect(feedbackLink).toHaveAttribute('target', '_blank');
+    expect(feedbackLink).toHaveAttribute('rel', expect.stringContaining('noopener'));
+  });
+
   it('prepopulates Slow & Steady, Risk Adjusted Growth, Basic Trend Following, and Blended 80/20 into localStorage when there is no ?d in the URL', async () => {
     window.history.replaceState(null, '', '/');
 

@@ -1,4 +1,14 @@
-import { Activity, Check, GitBranch, Layers, Link2, Plus, TrendingUp } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  ExternalLink,
+  GitBranch,
+  Layers,
+  Link2,
+  MessageSquare,
+  Plus,
+  TrendingUp,
+} from 'lucide-react';
 import { lazy, Suspense, useCallback, useState } from 'react';
 import { AppLink } from './components/AppLink';
 import { BacktestWorkspace } from './components/BacktestWorkspace';
@@ -191,6 +201,19 @@ function AppShell() {
                 {activePriceFeedCount}
               </span>
             </AppLink>
+            <div className="hidden lg:my-1 lg:block lg:border-t lg:border-slate-800/80" />
+            <a
+              href="https://github.com/jwineman/portfolio-backtester/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-400 transition hover:bg-slate-800/60 hover:text-slate-100 lg:flex-none"
+            >
+              <span className="inline-flex items-center gap-2">
+                <MessageSquare className="h-4 w-4" />
+                Feedback?
+              </span>
+              <ExternalLink className="h-3 w-3 text-slate-500" aria-hidden="true" />
+            </a>
           </nav>
         </aside>
 
