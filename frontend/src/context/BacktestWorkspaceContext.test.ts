@@ -73,12 +73,17 @@ describe('workspaceUiReducer', () => {
     expect(next.pinnedRebalancesState).toBeNull();
   });
 
-  it('restores route and URL chart query parameters on popstate', () => {
+  it('restores full URL snapshot UI state on popstate and clears stale pinned/active state', () => {
     const state = makeBaseState();
     const next = workspaceUiReducer(state, {
       type: 'SYNC_POPSTATE',
       activePage: 'backtest',
       backtestTab: 'data',
+      hiddenSeries: { 'bt-url': false, SPY: false, VT: true },
+      selectedStrategyKey: 'bt-url',
+      selectedPortfolioKey: 'port-url',
+      hydratedPortfolioKeys: new Set(['port-url']),
+      benchmarkTicker: 'SPY',
       scale: 'log',
       chartDateRange: { startDate: '2020-01-01', endDate: '2024-12-31' },
       showRebalances: false,
@@ -86,12 +91,38 @@ describe('workspaceUiReducer', () => {
     });
 
     expect(next.backtestTab).toBe('data');
+    expect(next.activeBacktestKey).toBeNull();
+    expect(next.hiddenSeries).toEqual({ 'bt-url': false, SPY: false, VT: true });
+    expect(next.selectedStrategyKey).toBe('bt-url');
     expect(next.scale).toBe('log');
     expect(next.chartDateRange).toEqual({ startDate: '2020-01-01', endDate: '2024-12-31' });
     expect(next.showRebalances).toBe(false);
+    expect(next.pinnedRebalancesState).toBeNull();
+    expect(next.config.selectedPortfolioKey).toBe('port-url');
+    expect(next.config.benchmarkTicker).toBe('SPY');
     expect(next.rebalanceFilterState).toEqual({
       kind: 'initial_url',
       strategy: 'Drift Band ±3%',
+      selectedStrategyKey: 'bt-url',
     });
+
+    // Navigating to a URL without strategyFilter clears any prior scoped or initial filter
+    const cleared = workspaceUiReducer(next, {
+      type: 'SYNC_POPSTATE',
+      activePage: 'backtest',
+      backtestTab: 'chart',
+      hiddenSeries: { VT: false },
+      selectedStrategyKey: null,
+      selectedPortfolioKey: 'port-url',
+      hydratedPortfolioKeys: new Set(['port-url']),
+      benchmarkTicker: 'VT',
+      scale: 'linear',
+      chartDateRange: { startDate: '', endDate: '' },
+      showRebalances: true,
+      strategyFilter: null,
+    });
+    expect(cleared.rebalanceFilterState).toBeNull();
+    expect(cleared.selectedStrategyKey).toBeNull();
+    expect(cleared.hiddenSeries).toEqual({ VT: false });
   });
 });
