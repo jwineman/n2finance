@@ -119,3 +119,48 @@ fn share_query_parses_nested_portfolios_with_strategies_runs_backtest_and_render
     let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
     assert_eq!((width, height), (OG_WIDTH, OG_HEIGHT));
 }
+
+fn og_png_for(extra: serde_json::Value, md: &MarketData) -> Vec<u8> {
+    let mut envelope = serde_json::json!({
+        "v": 1,
+        "c": [{
+            "n": "Quarterly Mix",
+            "a": [["SPY", 60.0], ["GLD", 40.0]],
+            "f": 4.0,
+            "o": [{
+                "kind": "time_based_rebalance",
+                "name": "Rebalance Quarterly",
+                "schedule": { "mode": "calendar", "cadence": "quarterly" }
+            }]
+        }]
+    });
+    envelope
+        .as_object_mut()
+        .expect("envelope object")
+        .extend(extra.as_object().expect("extra object").clone());
+    let deflated = compress_to_vec(&serde_json::to_vec(&envelope).expect("serialize"), 6);
+    let query = ChartQuery::parse_strict(&format!("d={}", URL_SAFE_NO_PAD.encode(deflated)))
+        .expect("strict share query parse");
+    build_og_chart(&query, md).expect("OG chart PNG render")
+}
+
+#[test]
+fn active_strategy_filter_adds_rebalance_pins_to_the_preview_image() {
+    let mut map = HashMap::new();
+    map.insert("SPY".to_string(), make_bars(2020, 600, 1.0012));
+    map.insert("GLD".to_string(), make_bars(2020, 600, 1.0004));
+    let md = MarketData::from_bars(map);
+
+    let plain = og_png_for(serde_json::json!({}), &md);
+    let filtered = og_png_for(serde_json::json!({ "sf": "Rebalance Quarterly" }), &md);
+    let unknown = og_png_for(serde_json::json!({ "sf": "No Such Strategy" }), &md);
+
+    assert_ne!(
+        plain, filtered,
+        "a matching strategy filter must change the image"
+    );
+    assert_eq!(
+        plain, unknown,
+        "a filter matching no events must not alter the image"
+    );
+}

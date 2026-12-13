@@ -7,6 +7,7 @@
 
 pub mod http;
 pub mod og_chart;
+pub mod og_overlay;
 #[cfg(test)]
 mod parity_fixtures;
 pub mod providers;
