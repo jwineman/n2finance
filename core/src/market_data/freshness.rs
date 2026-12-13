@@ -3,7 +3,7 @@
 
 use crate::backtest::RISK_FREE_RATE_TICKER;
 use crate::models::{DailyBar, PriceSeries};
-use crate::onchain::parse_canonical_onchain;
+use crate::onchain::{parse_canonical_onchain, parse_defillama_coingecko_id};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Weekday};
 use std::collections::HashMap;
 
@@ -34,7 +34,8 @@ pub fn expected_latest_session_date(symbol: &str, now_unix_secs: i64) -> Option<
     let today = dt.date_naive();
     let is_crypto_24_7 = symbol.ends_with("-USD")
         || symbol.ends_with("-usd")
-        || parse_canonical_onchain(symbol).is_some();
+        || parse_canonical_onchain(symbol).is_some()
+        || parse_defillama_coingecko_id(symbol).is_some();
 
     let expected = if is_crypto_24_7 {
         today - Duration::days(1)
@@ -186,7 +187,13 @@ pub fn merge_tail_bars(cached: &PriceSeries, tail: &PriceSeries) -> TailMergeOut
         .clone()
         .or_else(|| tail.metadata.currency.clone());
 
-    TailMergeOutcome::Appended(PriceSeries::with_events(
+    let coingecko_id = cached
+        .metadata
+        .coingecko_id
+        .clone()
+        .or_else(|| tail.metadata.coingecko_id.clone());
+
+    let mut appended = PriceSeries::with_events(
         symbol,
         name,
         currency,
@@ -194,5 +201,7 @@ pub fn merge_tail_bars(cached: &PriceSeries, tail: &PriceSeries) -> TailMergeOut
         merged_divs,
         merged_splits,
         cached.metadata.last_synced_at,
-    ))
+    );
+    appended.metadata.coingecko_id = coingecko_id;
+    TailMergeOutcome::Appended(appended)
 }

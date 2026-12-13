@@ -63,6 +63,7 @@ impl CustomBacktest {
             include_benchmarks: false,
             start_date: None,
             end_date: None,
+            price_feeds: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -427,6 +428,7 @@ fn decode_compact_payload(
         include_benchmarks: false,
         start_date,
         end_date,
+        price_feeds: std::collections::BTreeMap::new(),
     };
 
     let validated_portfolio = backtest::validate_portfolio_request(&request).ok()?;

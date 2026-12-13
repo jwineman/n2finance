@@ -68,6 +68,7 @@ import type {
   CommonBacktestView,
   DcaSummary,
   PortfolioResult,
+  PriceFeedRule,
   RebalanceEvent,
   SeriesEntry,
   Strategy,
@@ -534,6 +535,7 @@ export interface BacktestWorkspaceContextValue {
     readonly backtests: readonly Backtest[];
     readonly backtestKeys: ReadonlySet<string>;
     readonly strategies: readonly Strategy[];
+    readonly priceFeedOverrides: Readonly<Record<string, PriceFeedRule>>;
     readonly loading: boolean;
     readonly loadingBacktest: boolean;
     readonly error: string | null;
@@ -608,6 +610,14 @@ export interface BacktestWorkspaceContextValue {
     readonly handleRemoveBacktest: (targetKey: string) => void;
     readonly handleSaveStrategy: (strategy: Strategy) => void;
     readonly handleDeleteStrategy: (targetKey: string) => void;
+    readonly handleSavePriceFeed: (
+      targetSymbol: string,
+      rule: PriceFeedRule,
+      editingTarget?: string | null
+    ) => { ok: true } | { ok: false; error: string };
+    readonly handleDisableOrDeletePriceFeed: (targetSymbol: string) => void;
+    readonly handleResetPriceFeed: (targetSymbol: string) => void;
+    readonly handleResetAllPriceFeeds: () => void;
     readonly retryFailedBacktests: (specKeys?: readonly string[]) => void;
   };
 }
@@ -632,6 +642,7 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     pickerPortfolios,
     backtests,
     strategies,
+    priceFeedOverrides,
     snapshots,
     loading,
     loadingBacktest,
@@ -644,6 +655,10 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     removeActiveBacktest,
     saveStrategy,
     deleteStrategy,
+    savePriceFeed,
+    disableOrDeletePriceFeed,
+    resetPriceFeed,
+    resetAllPriceFeeds,
     hydrateFromUrlSearch,
   } = usePortfolioStore();
 
@@ -962,7 +977,8 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
       ui.chartDateRange,
       backtests,
       ui.selectedStrategyKey ?? (urlStrategyFilter ? (selectedStrategy?.key ?? null) : null),
-      urlStrategyFilter
+      urlStrategyFilter,
+      priceFeedOverrides
     );
     const qs = params.toString();
     return qs ? `?${qs}` : '';
@@ -976,6 +992,7 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
     ui.selectedStrategyKey,
     selectedStrategy?.key,
     urlStrategyFilter,
+    priceFeedOverrides,
   ]);
 
   useEffect(() => {
@@ -1350,6 +1367,7 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
       backtests,
       backtestKeys,
       strategies,
+      priceFeedOverrides,
       loading,
       loadingBacktest,
       error,
@@ -1409,6 +1427,10 @@ export function BacktestWorkspaceProvider({ children }: { readonly children: Rea
       handleRemoveBacktest,
       handleSaveStrategy,
       handleDeleteStrategy,
+      handleSavePriceFeed: savePriceFeed,
+      handleDisableOrDeletePriceFeed: disableOrDeletePriceFeed,
+      handleResetPriceFeed: resetPriceFeed,
+      handleResetAllPriceFeeds: resetAllPriceFeeds,
       retryFailedBacktests,
     },
   };

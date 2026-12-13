@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { buildChartSearchParams, parseChartUrlState } from '../chartUrlState';
+import { isValidTickerSymbol, normalizeTickerSymbol } from '../tickerSymbol';
+import { computeBacktestSpecKey } from './backtest';
+import {
+  applyPriceFeedOverride,
+  DEFAULT_PRICE_FEEDS,
+  loadPriceFeedOverrides,
+  persistPriceFeedOverrides,
+  removeOrDisablePriceFeed,
+  resetPriceFeedToDefault,
+  resolveEffectivePriceFeeds,
+  validatePriceFeedOverride,
+} from './priceFeed';
+
+describe('priceFeed domain & DefiLlama ticker normalization', () => {
+  it('validates and normalizes direct DefiLlama CoinGecko IDs', () => {
+    expect(isValidTickerSymbol('dl:coingecko:bitcoin')).toBe(true);
+    expect(isValidTickerSymbol('coingecko:hyperliquid')).toBe(true);
+    expect(isValidTickerSymbol('defillama:coingecko:aerodrome-finance')).toBe(true);
+    expect(normalizeTickerSymbol('coingecko:HyperLiquid')).toBe('dl:coingecko:hyperliquid');
+    expect(isValidTickerSymbol('dl:coingecko:bad id!')).toBe(false);
+    expect(isValidTickerSymbol('dl:unknown:foo')).toBe(false);
+  });
+
+  it('validates overrides, rejects self-references and cycles, and strips redundant defaults', () => {
+    const selfRef = validatePriceFeedOverride({}, 'GLDM', {
+      kind: 'proxy',
+      source_symbol: 'GLDM',
+    });
+    expect(selfRef.ok).toBe(false);
+
+    const step1 = applyPriceFeedOverride({}, 'AAA', {
+      kind: 'proxy',
+      source_symbol: 'BBB',
+    });
+    const cyclic = validatePriceFeedOverride(step1, 'BBB', {
+      kind: 'stitch',
+      source: { kind: 'ticker', symbol: 'AAA' },
+      label: 'AAA',
+      fee_drag_bps: 0,
+      boundary: { kind: 'live_inception' },
+    });
+    expect(cyclic.ok).toBe(false);
+    if (!cyclic.ok) {
+      expect(cyclic.error).toMatch(/cyclic/i);
+    }
+
+    // Saving a rule identical to the built-in default collapses back to empty overrides
+    const redundant = applyPriceFeedOverride(
+      { GLDM: { kind: 'direct' } },
+      'GLDM',
+      DEFAULT_PRICE_FEEDS.GLDM
+    );
+    expect(redundant).toEqual({});
+  });
+
+  it('disables built-in defaults as direct overrides, deletes custom rules, and restores defaults', () => {
+    const withCustom = applyPriceFeedOverride({}, 'HYPE', {
+      kind: 'proxy',
+      source_symbol: 'dl:coingecko:hyperliquid',
+      label: 'Hyperliquid',
+    });
+    const disabledDefault = removeOrDisablePriceFeed(withCustom, 'GLDM');
+    expect(disabledDefault.GLDM).toEqual({ kind: 'direct' });
+
+    const effective = resolveEffectivePriceFeeds(disabledDefault);
+    expect(effective[0]).toMatchObject({ ticker: 'HYPE', status: 'custom' });
+    expect(effective.find((e) => e.ticker === 'GLDM')).toMatchObject({
+      ticker: 'GLDM',
+      status: 'disabled',
+    });
+
+    const deletedCustom = removeOrDisablePriceFeed(disabledDefault, 'HYPE');
+    expect(deletedCustom.HYPE).toBeUndefined();
+
+    const restored = resetPriceFeedToDefault(deletedCustom, 'GLDM');
+    expect(restored).toEqual({});
+  });
+
+  it('persists overrides to storage, changes backtest specKey, and round-trips through ?d= URL', () => {
+    const overrides = applyPriceFeedOverride({}, 'IBIT', {
+      kind: 'stitch',
+      source: { kind: 'ticker', symbol: 'BTC-USD' },
+      label: 'BTC-USD',
+      fee_drag_bps: 25,
+      boundary: { kind: 'before_date', date: '2024-01-11' },
+    });
+
+    const memStorage = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStorage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        memStorage.delete(k);
+      },
+    } as unknown as Storage;
+
+    persistPriceFeedOverrides(overrides, fakeStorage);
+    expect(loadPriceFeedOverrides(fakeStorage)).toEqual(overrides);
+
+    const spec = {
+      name: 'IBIT Only',
+      slices: [{ kind: 'ticker' as const, symbol: 'IBIT', weight: 100 }],
+    };
+    const keyDefault = computeBacktestSpecKey(spec, {
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+    });
+    const keyWithFeeds = computeBacktestSpecKey(spec, {
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      price_feeds: overrides,
+    });
+    expect(keyDefault).not.toBe(keyWithFeeds);
+
+    const params = buildChartSearchParams(
+      ['VT'],
+      {},
+      'linear',
+      true,
+      undefined,
+      [],
+      null,
+      null,
+      overrides
+    );
+    const decoded = parseChartUrlState(`?${params.toString()}`);
+    expect(decoded.priceFeedOverrides).toEqual(overrides);
+  });
+});

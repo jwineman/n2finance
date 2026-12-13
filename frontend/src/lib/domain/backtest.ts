@@ -5,6 +5,7 @@ import type {
   DcaSummary,
   PerformanceMetrics,
   Portfolio,
+  PriceFeedRule,
   RebalanceEvent,
   RiskFreeRate,
   Strategy,
@@ -20,6 +21,7 @@ import {
   portfolioKey,
   portfolioSignature,
 } from './portfolio';
+import { priceFeedOverridesSignature } from './priceFeed';
 import { dedupeStrategyValues, strategyKey } from './strategy';
 
 export const MAX_SAVED_BACKTESTS = 12;
@@ -247,11 +249,14 @@ export function computeBacktestSpecKey(
   params: {
     initial_capital: number;
     risk_free_rate: RiskFreeRate;
+    price_feeds?: Readonly<Record<string, PriceFeedRule>>;
   }
 ): string {
+  const feedsSig = params.price_feeds ? priceFeedOverridesSignature(params.price_feeds) : '';
   return JSON.stringify({
     spec: stripPortfolioSpecNames(compiledSpec),
     c: params.initial_capital,
     rf: params.risk_free_rate,
+    ...(feedsSig ? { pf: feedsSig } : {}),
   });
 }

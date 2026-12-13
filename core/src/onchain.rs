@@ -725,6 +725,51 @@ pub fn format_onchain_display_name(
     Some(sanitize_metadata(&formatted, 120))
 }
 
+/// Canonical prefix for direct DefiLlama CoinGecko-ID price feeds (e.g. `dl:coingecko:bitcoin`).
+pub const DEFILLAMA_COINGECKO_PREFIX: &str = "dl:coingecko:";
+
+/// Parses a direct DefiLlama CoinGecko-ID input (`dl:coingecko:<id>`, `defillama:coingecko:<id>`,
+/// or `coingecko:<id>`), returning `Some(Ok("dl:coingecko:<id>"))` when recognized and valid,
+/// `Some(Err(...))` when prefixed as a DefiLlama/CoinGecko ID but malformed, or `None` otherwise.
+#[must_use]
+pub fn parse_defillama_input(raw: &str) -> Option<Result<String, ParseError>> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let id_part = lower
+        .strip_prefix("dl:coingecko:")
+        .or_else(|| lower.strip_prefix("defillama:coingecko:"))
+        .or_else(|| lower.strip_prefix("coingecko:"))
+        .or_else(|| {
+            if lower.starts_with("dl:") || lower.starts_with("defillama:") {
+                Some("")
+            } else {
+                None
+            }
+        })?;
+
+    if is_valid_coingecko_id(id_part) {
+        Some(Ok(format!("{DEFILLAMA_COINGECKO_PREFIX}{id_part}")))
+    } else {
+        Some(Err(ParseError::InvalidTicker {
+            input: trimmed.to_string(),
+        }))
+    }
+}
+
+/// Extracts the validated CoinGecko coin ID from a canonical `dl:coingecko:<id>` symbol.
+#[must_use]
+pub fn parse_defillama_coingecko_id(symbol: &str) -> Option<&str> {
+    let id = symbol.strip_prefix(DEFILLAMA_COINGECKO_PREFIX)?;
+    is_valid_coingecko_id(id).then_some(id)
+}
+
+/// Formats a canonical `dl:coingecko:<id>` symbol when `cg_id` passes strict validation.
+#[must_use]
+pub fn canonical_defillama_coingecko_symbol(cg_id: &str) -> Option<String> {
+    let lower = cg_id.trim().to_ascii_lowercase();
+    is_valid_coingecko_id(&lower).then(|| format!("{DEFILLAMA_COINGECKO_PREFIX}{lower}"))
+}
+
 /// Builds a validated [`PriceSeries`] from merged on-chain bars and GeckoTerminal metadata.
 ///
 /// # Errors
@@ -739,13 +784,40 @@ pub fn build_onchain_price_series(
         return Err(ParseError::NoValidPrices { symbol });
     }
     let name = format_onchain_display_name(asset.network, meta);
-    Ok(PriceSeries::new(
-        symbol,
-        name,
+    let mut series = PriceSeries::new(symbol, name, Some("USD".to_string()), bars, 0);
+    series.metadata.coingecko_id = meta
+        .coingecko_coin_id
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|id| is_valid_coingecko_id(id));
+    Ok(series)
+}
+
+/// Builds a validated [`PriceSeries`] from direct DefiLlama daily bars (`dl:coingecko:<id>`).
+///
+/// # Errors
+/// Returns [`ParseError::NoValidPrices`] if `bars` is empty.
+pub fn build_defillama_price_series(
+    symbol: &str,
+    coingecko_id: &str,
+    bars: Vec<DailyBar>,
+) -> Result<PriceSeries, ParseError> {
+    if bars.is_empty() {
+        return Err(ParseError::NoValidPrices {
+            symbol: symbol.to_string(),
+        });
+    }
+    let label = sanitize_metadata(&format!("DefiLlama ({coingecko_id})"), 120);
+    let mut series = PriceSeries::new(
+        symbol.to_string(),
+        Some(label),
         Some("USD".to_string()),
         bars,
         0,
-    ))
+    );
+    series.metadata.coingecko_id = Some(coingecko_id.to_string());
+    Ok(series)
 }
 
 #[cfg(test)]

@@ -19,7 +19,10 @@ use crate::search::{
     SearchResponsePayload, execute_search_with_cache,
 };
 use backtester_core::backtest::{self, RISK_FREE_RATE_TICKER, RiskFreeSchedule};
-use backtester_core::market_data::{DataStore, MarketData, PriceApi};
+use backtester_core::catalog::AssetCatalog;
+use backtester_core::market_data::{
+    DataStore, FreshnessPolicy, MarketData, PriceApi, PriceFeedRule,
+};
 use backtester_core::models::{BacktestRequest, RiskFreeRate};
 use backtester_core::portfolio::Portfolio;
 use backtester_web::og_chart;
@@ -27,6 +30,7 @@ use backtester_web::providers::{CompositePriceApi, SearchProvider};
 use backtester_web::search::{encode_query_component, normalize_search_query};
 use backtester_web::share;
 use futures_util::{Stream, StreamExt};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use worker::{
     Cache, Context, Date, Env, Headers, Request, Response, Result, Router, console_error, event,
@@ -204,6 +208,8 @@ struct BacktestCacheKey<'a> {
     include_benchmarks: bool,
     start_date: Option<&'a str>,
     end_date: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    price_feeds: &'a BTreeMap<String, PriceFeedRule>,
 }
 
 fn backtest_cache_key(
@@ -218,6 +224,7 @@ fn backtest_cache_key(
         include_benchmarks: body.include_benchmarks,
         start_date: body.start_date.as_deref(),
         end_date: body.end_date.as_deref(),
+        price_feeds: &body.price_feeds,
     };
     serde_json::to_string(&key).map_err(|e| ApiError::Internal {
         detail: format!("Failed to serialize backtest cache key: {e}"),
@@ -237,6 +244,7 @@ where
     S: DataStore,
 {
     let spec = backtest::validate_portfolio_request(body)?;
+    let catalog = AssetCatalog::default().with_overrides(&body.price_feeds)?;
     let cache_key = backtest_cache_key(body, &spec)?;
 
     load_or_compute_json(
@@ -245,12 +253,26 @@ where
         BACKTEST_MEMORY_CACHE_TTL_SECS,
         || async {
             let logical_tickers = body.required_tickers(&spec);
-            let market_data = MarketData::load(&logical_tickers, api, store, now_unix_secs).await?;
+            let market_data = MarketData::load_with_catalog(
+                &logical_tickers,
+                api,
+                store,
+                now_unix_secs,
+                FreshnessPolicy::AppendIfStale,
+                &catalog,
+            )
+            .await?;
             let rf_schedule = RiskFreeSchedule::from_rate(
                 body.risk_free_rate,
                 market_data.bars(RISK_FREE_RATE_TICKER),
             );
-            let resp = backtest::run_portfolio_backtest(body, spec, rf_schedule, &market_data)?;
+            let resp = backtest::run_portfolio_backtest_with_catalog(
+                body,
+                spec,
+                rf_schedule,
+                &market_data,
+                &catalog,
+            )?;
             serde_json::to_string(&resp).map_err(|e| ApiError::Internal {
                 detail: format!("Failed to serialize backtest response: {e}"),
             })
@@ -628,6 +650,7 @@ pub(crate) mod tests {
             include_benchmarks: false,
             start_date: None,
             end_date: None,
+            price_feeds: BTreeMap::new(),
         }
     }
 
@@ -712,6 +735,13 @@ pub(crate) mod tests {
 
         assert_ne!(key_10k, key_25k);
         assert!(!key_10k.is_empty());
+
+        let mut req_with_feed = sample_vt_request(10_000.0);
+        req_with_feed
+            .price_feeds
+            .insert("VT".to_string(), PriceFeedRule::Direct);
+        let key_with_feed = backtest_cache_key(&req_with_feed, &spec_10k).expect("key with feed");
+        assert_ne!(key_10k, key_with_feed);
     }
 
     #[test]

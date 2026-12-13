@@ -128,7 +128,8 @@ impl DataStore for FileDataStore {
             series.metadata.currency.clone(),
             &series.bars,
             synced_at,
-        );
+        )
+        .with_coingecko_id(series.metadata.coingecko_id.clone());
 
         tokio::fs::create_dir_all(&self.root).await.map_err(|e| {
             MarketDataError::Store(format!(

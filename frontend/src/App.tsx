@@ -1,4 +1,4 @@
-import { Activity, Check, Layers, Link2, Plus, TrendingUp } from 'lucide-react';
+import { Activity, Check, GitBranch, Layers, Link2, Plus, TrendingUp } from 'lucide-react';
 import { lazy, Suspense, useCallback, useState } from 'react';
 import { AppLink } from './components/AppLink';
 import { BacktestWorkspace } from './components/BacktestWorkspace';
@@ -8,6 +8,7 @@ import {
 } from './context/BacktestWorkspaceContext';
 import { DEFAULT_RISK_FREE_RATE_PCT } from './hooks/usePortfolioStore';
 import { pathForPage } from './lib/chartUrlState';
+import { resolveEffectivePriceFeeds } from './lib/domain/priceFeed';
 
 export { DEFAULT_RISK_FREE_RATE_PCT };
 
@@ -16,6 +17,9 @@ const PortfoliosPage = lazy(() =>
 );
 const StrategyEditor = lazy(() =>
   import('./components/StrategyEditor').then((m) => ({ default: m.StrategyEditor }))
+);
+const PriceFeedsPage = lazy(() =>
+  import('./components/PriceFeedsPage').then((m) => ({ default: m.PriceFeedsPage }))
 );
 
 function PageLoadingFallback() {
@@ -28,7 +32,17 @@ function PageLoadingFallback() {
 
 function AppShell() {
   const { state, actions } = useBacktestWorkspace();
-  const { activePage, currentSearch, portfolios, strategies, portfolioFormState } = state;
+  const {
+    activePage,
+    currentSearch,
+    portfolios,
+    strategies,
+    priceFeedOverrides,
+    portfolioFormState,
+  } = state;
+  const activePriceFeedCount = resolveEffectivePriceFeeds(priceFeedOverrides).filter(
+    (entry) => entry.status !== 'disabled'
+  ).length;
   const [linkCopied, setLinkCopied] = useState(false);
 
   const handleCopyShareLink = useCallback(async () => {
@@ -158,6 +172,24 @@ function AppShell() {
                 {strategies.length}
               </span>
             </AppLink>
+            <AppLink
+              href={`${pathForPage('price_feeds')}${currentSearch}`}
+              aria-current={activePage === 'price_feeds' ? 'page' : undefined}
+              onNavigate={() => actions.navigateToPage('price_feeds')}
+              className={`flex flex-1 items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition lg:flex-none ${
+                activePage === 'price_feeds'
+                  ? 'bg-emerald-500/20 text-emerald-300 shadow-sm shadow-emerald-500/10'
+                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <GitBranch className="h-4 w-4" />
+                Price Feeds
+              </span>
+              <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                {activePriceFeedCount}
+              </span>
+            </AppLink>
           </nav>
         </aside>
 
@@ -183,6 +215,19 @@ function AppShell() {
                 portfolios={portfolios}
                 onSaveStrategy={actions.handleSaveStrategy}
                 onDeleteStrategy={actions.handleDeleteStrategy}
+              />
+            </Suspense>
+          )}
+
+          {activePage === 'price_feeds' && (
+            <Suspense fallback={<PageLoadingFallback />}>
+              <PriceFeedsPage
+                priceFeedOverrides={priceFeedOverrides}
+                portfolios={portfolios}
+                onSavePriceFeed={actions.handleSavePriceFeed}
+                onDisableOrDeletePriceFeed={actions.handleDisableOrDeletePriceFeed}
+                onResetPriceFeed={actions.handleResetPriceFeed}
+                onResetAllPriceFeeds={actions.handleResetAllPriceFeeds}
               />
             </Suspense>
           )}

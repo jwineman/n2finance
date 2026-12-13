@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::error::ParseError;
 use crate::models::{DailyBar, DividendEvent, PriceSeries, SplitEvent};
-use crate::onchain::parse_onchain_input;
+use crate::onchain::{parse_defillama_input, parse_onchain_input};
 
 pub const YAHOO_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub const YAHOO_HOSTS: [&str; 2] = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
@@ -106,6 +106,9 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
 /// traditional tickers), containing `..`, or using the reserved internal `IDX-` prefix, and
 /// [`ParseError::UnsupportedTickerChars`] if characters fall outside `[A-Z0-9.\-^]`.
 pub fn normalize_ticker(raw: &str) -> Result<String, ParseError> {
+    if let Some(dl_res) = parse_defillama_input(raw) {
+        return dl_res;
+    }
     if let Some(onchain_res) = parse_onchain_input(raw) {
         return onchain_res.map(|asset| asset.canonical_id());
     }

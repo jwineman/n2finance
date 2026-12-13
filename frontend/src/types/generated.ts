@@ -43,7 +43,13 @@ export type Portfolio = { name: string, slices: Array<PortfolioSlice>, strategie
 
 export type RiskFreeRate = { "kind": "historical" } | { "kind": "fixed", rate_pct: number, };
 
-export type BacktestRequest = { portfolio: Portfolio, initial_capital: number, risk_free_rate: RiskFreeRate, align_to_benchmarks: boolean, include_benchmarks?: boolean, start_date: string | null, end_date: string | null, };
+export type SpliceBoundary = { "kind": "live_inception" } | { "kind": "before_date", date: string, };
+
+export type BackfillSource = { "kind": "ticker", symbol: string, } | { "kind": "stored_index", symbol: string, } | { "kind": "portfolio", portfolio: Portfolio, };
+
+export type PriceFeedRule = { "kind": "direct" } | { "kind": "proxy", source_symbol: string, label?: string, } | { "kind": "stitch", source: BackfillSource, label: string, fee_drag_bps: number, boundary: SpliceBoundary, };
+
+export type BacktestRequest = { portfolio: Portfolio, initial_capital: number, risk_free_rate: RiskFreeRate, align_to_benchmarks: boolean, include_benchmarks?: boolean, start_date: string | null, end_date: string | null, price_feeds?: { [key in string]?: PriceFeedRule }, };
 
 export type PerformanceMetrics = { cagr: number, annualized_volatility: number, dividend_yield?: number, max_drawdown: number, max_drawdown_peak_date: string, max_drawdown_trough_date: string, sharpe_ratio: number, total_return: number, final_value: number, best_day: number, worst_day: number, };
 

@@ -105,6 +105,7 @@ fn share_query_parses_nested_portfolios_with_strategies_runs_backtest_and_render
         include_benchmarks: false,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let rf = RiskFreeSchedule::from_rate(req.risk_free_rate, None);
     let direct_resp =

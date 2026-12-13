@@ -227,7 +227,8 @@ impl DataStore for CloudflareKvDataStore {
             series.metadata.currency.clone(),
             &series.bars,
             synced_at,
-        );
+        )
+        .with_coingecko_id(series.metadata.coingecko_id.clone());
 
         let payload = serialize_compact_bars(&series.bars).map_err(|e| {
             MarketDataError::Store(format!("Failed to serialize bars for {symbol}: {e}"))
@@ -794,7 +795,8 @@ mod tests {
                     series.metadata.currency.clone(),
                     &series.bars,
                     synced_at,
-                ))
+                )
+                .with_coingecko_id(series.metadata.coingecko_id.clone()))
             }
 
             async fn is_missing(&self, _symbol: &str) -> Result<bool, MarketDataError> {

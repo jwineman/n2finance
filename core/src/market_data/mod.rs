@@ -14,7 +14,7 @@ pub use freshness::{
     merge_tail_bars, tail_refresh_start_ts,
 };
 pub use source::{
-    Backfill, BackfillSource, PriceSource, SpliceBoundary, gde_backfill_portfolio,
+    Backfill, BackfillSource, PriceFeedRule, PriceSource, SpliceBoundary, gde_backfill_portfolio,
     rsbt_backfill_portfolio, rsst_backfill_portfolio,
 };
 pub use stitch::{
@@ -342,6 +342,60 @@ impl MarketData {
             }
         }
 
+        // Phase 2.5: load separated DefiLlama pre-inception series (`bars:dl:coingecko:<id>`)
+        // for any on-chain GeckoTerminal asset whose catalog rule permits automatic backfilling.
+        let auto_dl_symbols =
+            stitch::auto_defillama_symbols(logical_tickers, &series_by_source, catalog);
+        if !auto_dl_symbols.is_empty() {
+            let dl_cache_tasks = auto_dl_symbols.iter().map(|sym| async move {
+                let res = store.ticker(sym).await;
+                (sym.clone(), res)
+            });
+            let mut dl_misses = Vec::new();
+            for (dl_sym, res) in join_all(dl_cache_tasks).await {
+                if let Ok(Some(series)) = res
+                    && !series.bars.is_empty()
+                {
+                    series_by_source.insert(dl_sym, (series, DataOrigin::Cache));
+                } else {
+                    dl_misses.push(dl_sym);
+                }
+            }
+
+            if !dl_misses.is_empty() {
+                for chunk in dl_misses.chunks(MAX_CONCURRENT_UPSTREAM_FETCHES) {
+                    let fetch_tasks = chunk.iter().map(|dl_sym| async move {
+                        if matches!(store.is_missing(dl_sym).await, Ok(true)) {
+                            return (dl_sym.clone(), None);
+                        }
+                        match api.fetch_full_history(dl_sym, now_unix_secs).await {
+                            Ok(series) if !series.bars.is_empty() => (dl_sym.clone(), Some(series)),
+                            Ok(_) | Err(MarketDataError::NotFound { .. }) => {
+                                let _ = store.mark_missing(dl_sym, now_unix_secs).await;
+                                (dl_sym.clone(), None)
+                            }
+                            Err(_) => (dl_sym.clone(), None),
+                        }
+                    });
+                    let fetched_dl = join_all(fetch_tasks).await;
+                    let save_tasks = fetched_dl
+                        .into_iter()
+                        .filter_map(|(sym, opt)| opt.map(|series| (sym, series)))
+                        .map(|(sym, series)| async move {
+                            let meta_res = store.save_ticker(&series, now_unix_secs).await;
+                            (sym, series, meta_res)
+                        });
+                    for (sym, series, meta_res) in join_all(save_tasks).await {
+                        let stored = match meta_res {
+                            Ok(metadata) => PriceSeries { metadata, ..series },
+                            Err(_) => series,
+                        };
+                        series_by_source.insert(sym, (stored, DataOrigin::Upstream));
+                    }
+                }
+            }
+        }
+
         let backfills_by_source =
             stitch::load_backfills_from_store(store, logical_tickers, catalog).await?;
 
@@ -393,6 +447,22 @@ impl MarketData {
                 && !series.bars.is_empty()
             {
                 series_by_source.insert(source_symbol, (series, DataOrigin::Cache));
+            }
+        }
+
+        let auto_dl_symbols =
+            stitch::auto_defillama_symbols(logical_tickers, &series_by_source, catalog);
+        if !auto_dl_symbols.is_empty() {
+            let dl_tasks = auto_dl_symbols.into_iter().map(|sym| async move {
+                let res = store.ticker(&sym).await;
+                (sym, res)
+            });
+            for (sym, res) in join_all(dl_tasks).await {
+                if let Ok(Some(series)) = res
+                    && !series.bars.is_empty()
+                {
+                    series_by_source.insert(sym, (series, DataOrigin::Cache));
+                }
             }
         }
 

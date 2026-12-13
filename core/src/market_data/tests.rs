@@ -56,7 +56,8 @@ impl DataStore for InMemoryDataStore {
             series.metadata.currency.clone(),
             &series.bars,
             synced_at,
-        );
+        )
+        .with_coingecko_id(series.metadata.coingecko_id.clone());
         self.entries.borrow_mut().insert(
             metadata.symbol.clone(),
             PriceSeries {
@@ -455,6 +456,7 @@ fn assert_market_data_proxies_etf_through_backtest(
         include_benchmarks: true,
         start_date: None,
         end_date: None,
+        price_feeds: std::collections::BTreeMap::new(),
     };
     let spec = validate_portfolio_request(&req).unwrap();
     let logical = spec.leaf_tickers();
@@ -696,10 +698,10 @@ fn price_source_before_cutoff_splices_index_strictly_prior_to_explicit_date() {
     let source = PriceSource::live("TEST")
         .backfill_index("IDX-TEST", "Test Index", 0.0)
         .before("2019-01-02");
-    let backfills = HashMap::from([("IDX-TEST", index)]);
+    let backfills = HashMap::from([("index:IDX-TEST".to_string(), index)]);
     let primary = PriceSeries::new("TEST", Some("Test ETF".into()), Some("USD".into()), live, 0);
 
-    let (bars, coverage) = source.materialize("TEST", primary, DataOrigin::Cache, &backfills);
+    let (bars, coverage) = source.materialize("TEST", primary, DataOrigin::Cache, &backfills, None);
     let dates: Vec<&str> = bars.iter().map(|b| b.date.as_str()).collect();
     assert_eq!(
         dates,
@@ -1043,4 +1045,128 @@ fn load_with_empty_catalog_loads_direct_symbol_without_proxy_swap() {
             .and_then(|c| c.proxy_ticker.as_deref()),
         None
     );
+}
+
+#[test]
+fn ticker_backfill_stitches_pre_inception_market_ticker_and_stores_raw_series_separately() {
+    let api = FakePriceApi::with_series(&[
+        ("GLDM", &[("2018-06-26", 12.5), ("2018-06-27", 12.75)]),
+        (
+            "GLD",
+            &[
+                ("2004-11-18", 44.38),
+                ("2018-06-25", 119.5),
+                ("2018-06-26", 120.0),
+                ("2018-06-27", 122.4),
+            ],
+        ),
+    ]);
+    let store = InMemoryDataStore::empty();
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert(
+        "GLDM".to_string(),
+        PriceFeedRule::Stitch {
+            source: BackfillSource::Ticker {
+                symbol: "GLD".to_string(),
+            },
+            label: "GLD".to_string(),
+            fee_drag_bps: 0.0,
+            boundary: SpliceBoundary::LiveInception,
+        },
+    );
+    let catalog = crate::catalog::AssetCatalog::default()
+        .with_overrides(&overrides)
+        .expect("ticker stitch override should validate");
+
+    let md = block_on(MarketData::load_with_catalog(
+        &["GLDM".to_string()],
+        &api,
+        &store,
+        1_700_000_000,
+        FreshnessPolicy::CacheOnly,
+        &catalog,
+    ))
+    .expect("ticker pre-inception stitch should load");
+
+    // Both raw series are stored un-stitched under their own keys
+    assert_eq!(store.entries.borrow().get("GLDM").unwrap().bars.len(), 2);
+    assert_eq!(store.entries.borrow().get("GLD").unwrap().bars.len(), 4);
+
+    let bars = &md.bars_by_ticker["GLDM"];
+    let dates: Vec<&str> = bars.iter().map(|b| b.date.as_str()).collect();
+    assert_eq!(
+        dates,
+        vec!["2004-11-18", "2018-06-25", "2018-06-26", "2018-06-27"]
+    );
+    // Live GLDM tail is preserved verbatim
+    assert!((bars[2].adj_close - 12.5).abs() < 1e-12);
+    assert!((bars[3].adj_close - 12.75).abs() < 1e-12);
+    assert_eq!(
+        md.coverage_by_ticker["GLDM"].proxy_ticker.as_deref(),
+        Some("GLD pre-2018-06-26")
+    );
+}
+
+#[test]
+fn onchain_defillama_backfill_stores_raw_series_separately_and_can_be_disabled_via_direct_rule() {
+    let addr = "base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083";
+    let dl_sym = "dl:coingecko:derive";
+    let mut primary = PriceSeries::new(
+        addr,
+        Some("DRV (Base)".to_string()),
+        Some("USD".to_string()),
+        make_bars(&[("2026-10-12", 0.50), ("2026-10-13", 0.52)]),
+        1_797_000_000,
+    );
+    primary.metadata.coingecko_id = Some("derive".to_string());
+
+    let dl_series = PriceSeries::new(
+        dl_sym,
+        Some("DefiLlama (derive)".to_string()),
+        Some("USD".to_string()),
+        make_bars(&[("2025-01-15", 0.25), ("2026-10-12", 0.50)]),
+        1_797_000_000,
+    );
+
+    let api = FakePriceApi {
+        responses: HashMap::from([(addr.to_string(), primary), (dl_sym.to_string(), dl_series)]),
+        calls: RefCell::new(Vec::new()),
+    };
+    let store = InMemoryDataStore::empty();
+
+    // Default catalog auto-fetches dl:coingecko:derive into its own store key and stitches pre-inception
+    let stitched = block_on(MarketData::load(
+        &[addr.to_string()],
+        &api,
+        &store,
+        1_797_000_000,
+    ))
+    .expect("auto DefiLlama stitch should succeed");
+
+    assert_eq!(store.entries.borrow().get(addr).unwrap().bars.len(), 2);
+    assert_eq!(store.entries.borrow().get(dl_sym).unwrap().bars.len(), 2);
+    assert_eq!(stitched.bars_by_ticker[addr].len(), 3);
+    assert_eq!(
+        stitched.coverage_by_ticker[addr].proxy_ticker.as_deref(),
+        Some("DefiLlama (derive) pre-2026-10-12")
+    );
+
+    // Direct override uses the untouched raw GeckoTerminal bars without DefiLlama stitching
+    let mut direct_overrides = std::collections::BTreeMap::new();
+    direct_overrides.insert(addr.to_string(), PriceFeedRule::Direct);
+    let direct_catalog = crate::catalog::AssetCatalog::default()
+        .with_overrides(&direct_overrides)
+        .expect("direct override should validate");
+
+    let raw_only = block_on(MarketData::load_with_catalog(
+        &[addr.to_string()],
+        &api,
+        &store,
+        1_797_000_060,
+        FreshnessPolicy::CacheOnly,
+        &direct_catalog,
+    ))
+    .expect("direct load should succeed from cache");
+    assert_eq!(raw_only.bars_by_ticker[addr].len(), 2);
+    assert_eq!(raw_only.coverage_by_ticker[addr].proxy_ticker, None);
 }
