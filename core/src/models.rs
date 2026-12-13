@@ -4,11 +4,13 @@
 use crate::backtest::RISK_FREE_RATE_TICKER;
 use crate::benchmarks::all_benchmark_tickers;
 use crate::portfolio::{Portfolio, RebalanceTrigger, Trade};
+use crate::strategy::StrategyKind;
 use crate::tax::{DailyRealizedGains, TaxDragSummary, TaxLotRealization};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AllocationInput {
     pub ticker: String,
     pub weight: f64,
@@ -24,6 +26,7 @@ fn default_initial_capital() -> f64 {
 /// unrepresentable: historical mode carries no ignored scalar field, and fixed mode always carries
 /// its explicit annualized percentage.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RiskFreeRate {
     #[default]
@@ -45,6 +48,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct BacktestRequest {
     pub portfolio: Portfolio,
     #[serde(default = "default_initial_capital")]
@@ -54,6 +58,7 @@ pub struct BacktestRequest {
     #[serde(default = "default_true")]
     pub align_to_benchmarks: bool,
     #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
     pub include_benchmarks: bool,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
@@ -88,10 +93,12 @@ impl BacktestRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PerformanceMetrics {
     pub cagr: f64,
     pub annualized_volatility: f64,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<f64>", optional))]
     pub dividend_yield: f64,
     pub max_drawdown: f64,
     pub max_drawdown_peak_date: String,
@@ -105,6 +112,7 @@ pub struct PerformanceMetrics {
 
 /// Provenance of market data loaded for a ticker (`cache` vs `upstream` fetch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DataOrigin {
     Cache,
@@ -112,20 +120,28 @@ pub enum DataOrigin {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct RebalanceEvent {
     pub date: String,
     pub portfolio_value: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<RebalanceTrigger>>", optional)
+    )]
     pub triggers: Vec<RebalanceTrigger>,
     pub weights_before: BTreeMap<String, f64>,
     pub weights_after: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<Trade>>", optional))]
     pub trades: Vec<Trade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub realized_gains: Option<TaxLotRealization>,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct TickerCoverage {
     pub ticker: String,
     pub proxy_ticker: Option<String>,
@@ -137,6 +153,7 @@ pub struct TickerCoverage {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct BenchmarkResult {
     pub ticker: String,
     pub label: String,
@@ -147,12 +164,17 @@ pub struct BenchmarkResult {
     pub expense_ratio_pct: Option<f64>,
     pub metrics: PerformanceMetrics,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<AllocationInput>>", optional)
+    )]
     pub allocations: Vec<AllocationInput>,
 }
 
 /// Compact snapshot of continuous strategy state (leverage, trend exposure, and weights)
 /// for rich chart visualization without truncating at [`crate::backtest::MAX_REBALANCE_EVENTS`].
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct StrategyTelemetryPoint {
     pub date: String,
     /// Total invested market value as a percentage of portfolio equity (e.g., `100.0` = 1x, `150.0` = 1.5x margin, `0.0` = all cash).
@@ -161,32 +183,63 @@ pub struct StrategyTelemetryPoint {
     pub trend_exposure: f64,
     /// Per-ticker trend exposure scale (`0.0`, `0.5`, or `1.0`) for exact per-asset MA crossover shading.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, f64>>", optional)
+    )]
     pub ticker_trend_exposure: BTreeMap<String, f64>,
     /// Rolled-up percentage weights per leaf ticker (plus `"CASH"` when non-negligible), rounded to 1 decimal place.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, f64>>", optional)
+    )]
     pub weights: BTreeMap<String, f64>,
 }
 
+/// Structured pairing of a portfolio strategy's display name and [`StrategyKind`] tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub struct StrategyMeta {
+    pub name: String,
+    pub kind: StrategyKind,
+}
+
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PortfolioResult {
     pub label: String,
     pub allocations: Vec<AllocationInput>,
     pub rebalance_count: usize,
     pub rebalance_events: Vec<RebalanceEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<DailyRealizedGains>>", optional)
+    )]
     pub realized_gains: Vec<DailyRealizedGains>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub tax_drag_summary: Option<TaxDragSummary>,
     pub expense_ratio_pct: Option<f64>,
     pub metrics: PerformanceMetrics,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<String>>", optional))]
     pub strategies: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<StrategyMeta>>", optional))]
+    pub strategy_metadata: Vec<StrategyMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<StrategyTelemetryPoint>>", optional)
+    )]
     pub strategy_telemetry: Vec<StrategyTelemetryPoint>,
 }
 
 /// Summary of scheduled DCA cashflows and ending dollar wealth vs benchmarks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct DcaSummary {
     pub total_contributed: f64,
     pub total_withdrawn: f64,
@@ -195,6 +248,7 @@ pub struct DcaSummary {
     pub dollar_gain: f64,
     pub benchmark_ending_values: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub money_weighted_metrics: Option<PerformanceMetrics>,
 }
 
@@ -204,42 +258,68 @@ const fn is_false(value: &bool) -> bool {
 
 /// One daily portfolio observation emitted by `POST /api/backtest`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct BacktestPoint {
     pub date: String,
     pub value: f64,
     pub dd: f64,
     #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
     pub rebalanced: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub rf_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub div_yield: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub dca_value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub dca_dd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub net_invested: Option<f64>,
 }
 
 /// One daily benchmark observation emitted by `GET /api/benchmarks` (and optional
 /// `BacktestResponse.benchmark_series`).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct BenchmarkPoint {
     pub date: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, f64>>", optional)
+    )]
     pub benchmarks: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, f64>>", optional)
+    )]
     pub benchmark_dds: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, f64>>", optional)
+    )]
     pub benchmarks_dca: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub rf_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<BTreeMap<String, f64>>", optional)
+    )]
     pub benchmark_divs: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct BacktestResponse {
     pub start_date: String,
     pub end_date: String,
@@ -254,8 +334,13 @@ pub struct BacktestResponse {
     pub benchmarks: Vec<BenchmarkResult>,
     pub series: Vec<BacktestPoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<BenchmarkPoint>>", optional)
+    )]
     pub benchmark_series: Vec<BenchmarkPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub dca_summary: Option<DcaSummary>,
 }
 
@@ -375,6 +460,7 @@ pub struct ErrorResponse {
 
 /// Evaluation cadence for trend-following, risk-parity, and volatility-targeting strategies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TrendRebalanceFreq {
     Daily,

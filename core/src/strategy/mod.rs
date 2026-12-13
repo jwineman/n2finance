@@ -64,6 +64,7 @@ pub(super) const MIN_ANNUALIZED_VOL_EPSILON: f64 = 1e-6;
 
 /// Direction of a scheduled DCA cashflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CashFlowDirection {
     Contribute,
@@ -72,6 +73,7 @@ pub enum CashFlowDirection {
 
 /// Cadence for scheduled DCA contributions or withdrawals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DcaFrequency {
     Weekly,
@@ -82,6 +84,7 @@ pub enum DcaFrequency {
 
 /// Calendar cadence for periodic time-based rebalancing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RebalanceCadence {
     Daily,
@@ -93,6 +96,7 @@ pub enum RebalanceCadence {
 /// Declarative schedule for [`Strategy::TimeBasedRebalance`]: either a calendar cadence or a
 /// fixed day-interval anchored to `start_date`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum RebalanceSchedule {
     Calendar {
@@ -106,6 +110,7 @@ pub enum RebalanceSchedule {
 
 /// Policy governing how cash dividends are reinvested across an [`Account`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DividendPolicy {
     /// Pool cash dividends and deploy into the most underweight active slices (reduces turnover).
@@ -117,6 +122,7 @@ pub enum DividendPolicy {
 
 /// How [`Strategy::VolatilityTargeting`] computes its effective annualized target volatility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum VolTargetMode {
     /// Scale target volatility proportionally to equal-weighted portfolio trend breadth.
@@ -128,6 +134,7 @@ pub enum VolTargetMode {
 
 /// Annualized margin financing cost charged daily on negative cash balances.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BorrowRate {
     /// Floating margin rate: daily risk-free rate (`^IRX` or fixed RF) plus `spread_pct` (e.g. `1.5` = +1.50%).
@@ -184,6 +191,7 @@ impl BorrowRate {
 
 /// Cadence for checking and resetting [`LeverageMode::FixedRatio`] or [`LeverageMode::FixedDebt`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LeverageCheckFreq {
     Daily,
@@ -195,6 +203,7 @@ pub enum LeverageCheckFreq {
 
 /// Declarative leverage mode for [`Strategy::Leverage`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum LeverageMode {
     FixedRatio {
@@ -327,9 +336,27 @@ pub enum StrategyPhase {
     RebalanceCheck,
 }
 
+/// Discriminant tag for a [`Strategy`] emitted in response metadata so UI consumers never need to
+/// regex-parse human-readable strategy display names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyKind {
+    TrendFollowing,
+    Dca,
+    DriftBandRebalance,
+    TimeBasedRebalance,
+    RiskParity,
+    VolatilityTargeting,
+    Leverage,
+    DividendReinvestment,
+    TaxDrag,
+}
+
 /// Wire-serializable specification for a reusable strategy or account policy attached to a
 /// [`crate::portfolio::Portfolio`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Strategy {
     TrendFollowing {
@@ -338,6 +365,7 @@ pub enum Strategy {
         slow_lookback_days: usize,
         check_frequency: TrendRebalanceFreq,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
         cash_ticker: Option<String>,
     },
     Dca {
@@ -719,6 +747,22 @@ pub fn partition_strategies(
 }
 
 impl Strategy {
+    /// Returns the structured [`StrategyKind`] discriminant for this strategy.
+    #[must_use]
+    pub const fn kind(&self) -> StrategyKind {
+        match self {
+            Self::TrendFollowing { .. } => StrategyKind::TrendFollowing,
+            Self::Dca { .. } => StrategyKind::Dca,
+            Self::DriftBandRebalance { .. } => StrategyKind::DriftBandRebalance,
+            Self::TimeBasedRebalance { .. } => StrategyKind::TimeBasedRebalance,
+            Self::RiskParity { .. } => StrategyKind::RiskParity,
+            Self::VolatilityTargeting { .. } => StrategyKind::VolatilityTargeting,
+            Self::Leverage { .. } => StrategyKind::Leverage,
+            Self::DividendReinvestment { .. } => StrategyKind::DividendReinvestment,
+            Self::TaxDrag { .. } => StrategyKind::TaxDrag,
+        }
+    }
+
     /// Returns the human-readable strategy name.
     #[must_use]
     pub fn name(&self) -> &str {

@@ -1826,6 +1826,13 @@ fn emits_strategy_telemetry_for_trend_and_vol_target_and_omits_it_for_drift_only
     )
     .expect("drift backtest");
     assert!(drift_resp.portfolio.strategy_telemetry.is_empty());
+    assert_eq!(
+        drift_resp.portfolio.strategy_metadata,
+        vec![crate::models::StrategyMeta {
+            name: "Drift Band ±3%".to_string(),
+            kind: crate::strategy::StrategyKind::DriftBandRebalance,
+        }]
+    );
 }
 
 #[test]

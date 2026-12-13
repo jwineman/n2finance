@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useEffect, useId, useState } from 'react';
+import { useTickerDisplayLabel } from '../hooks/useTickerDisplayLabel';
 import { searchTickers } from '../lib/tickerSearchApi';
 import {
-  formatTickerDisplay,
   hasRememberedTickerDisplayLabel,
   normalizeTickerInputOnChange,
   parseOnChainTickerInput,
@@ -81,10 +81,8 @@ export function TickerAutocomplete({
   const [results, setResults] = useState<TickerSearchResult[]>([]);
   const [searchedQuery, setSearchedQuery] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
-  const [resolvedLabel, setResolvedLabel] = useState<{ canonical: string; display: string } | null>(
-    null
-  );
 
+  const formattedDisplayLabel = useTickerDisplayLabel(value);
   const parsedOnChain = parseOnChainTickerInput(value);
   const needsOnChainLabelResolve =
     !disabled &&
@@ -104,7 +102,6 @@ export function TickerAutocomplete({
           hits.find((h) => h.symbol.toLowerCase() === onChainCanonical.toLowerCase()) ?? hits[0];
         if (match?.display) {
           rememberTickerDisplayLabel(onChainCanonical, match.display);
-          setResolvedLabel({ canonical: onChainCanonical, display: match.display });
         }
       })
       .catch(() => {
@@ -113,11 +110,7 @@ export function TickerAutocomplete({
     return () => controller.abort();
   }, [needsOnChainLabelResolve, onChainCanonical, onChainAddress, searchFn]);
 
-  const displayedValue = isEditing
-    ? value
-    : onChainCanonical && resolvedLabel?.canonical === onChainCanonical
-      ? resolvedLabel.display
-      : formatTickerDisplay(value);
+  const displayedValue = isEditing ? value : formattedDisplayLabel;
   const trimmedQuery = value.trim();
   const canSearch = !disabled && isOpen && shouldSearchTickerQuery(trimmedQuery);
 

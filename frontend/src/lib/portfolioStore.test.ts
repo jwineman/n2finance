@@ -120,15 +120,14 @@ describe('portfolioStore persistence', () => {
 
   it('merges backtest snapshots directly into CommonBacktestView series and entries', () => {
     const resp = makeBacktestResponse();
-    const baseView: CommonBacktestView = {
+    const baseView = buildBaseViewFromBenchmarks({
       start_date: resp.start_date,
       end_date: resp.end_date,
-      years: resp.years,
       initial_capital: resp.initial_capital,
       risk_free_rate_pct: resp.risk_free_rate_pct,
-      entries: resp.benchmarks.map((b) => ({ kind: 'benchmark', ...b })),
-      series: (resp.benchmark_series ?? []).map((pt) => ({ ...pt, rebalanced: false })),
-    };
+      benchmarks: resp.benchmarks,
+      series: resp.benchmark_series ?? [],
+    });
 
     const portfolio = makePortfolio('Defensive Mix', [
       ['VTI', 60],
@@ -821,7 +820,7 @@ describe('portfolioStore persistence', () => {
     expect(vtBench.benchmarks).toHaveLength(1);
     expect(vtBench.benchmarks[0].ticker).toBe('VT');
     expect(vtBench.benchmarks[0].label).toBe('Global Stock Market');
-    expect(vtBench.series[1].benchmarks['VT']).toBeCloseTo(10500, 6);
+    expect(vtBench.series[1].benchmarks?.['VT']).toBeCloseTo(10500, 6);
 
     const customBench = buildBenchmarksResponseFromSingleBacktest('vti', vtResp);
     expect(customBench.benchmarks[0].ticker).toBe('VTI');

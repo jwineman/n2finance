@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearRememberedTickerDisplayLabels,
   formatTickerDisplay,
+  getTickerDisplayLabelsVersion,
   hasRememberedTickerDisplayLabel,
   isValidTickerSymbol,
   normalizeTickerInputOnChange,
@@ -9,6 +10,7 @@ import {
   parseOnChainTickerInput,
   rememberTickerDisplayLabel,
   rememberTickerDisplayLabelsFromCoverage,
+  subscribeTickerDisplayLabels,
 } from './tickerSymbol';
 
 describe('tickerSymbol', () => {
@@ -111,5 +113,22 @@ describe('tickerSymbol', () => {
       },
     ]);
     expect(formatTickerDisplay('base:0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee')).toBe('AERO');
+  });
+
+  it('notifies reactive subscribers when remembered labels change and skips duplicate writes', () => {
+    const notifications: number[] = [];
+    const unsubscribe = subscribeTickerDisplayLabels(() => {
+      notifications.push(getTickerDisplayLabelsVersion());
+    });
+
+    rememberTickerDisplayLabel('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083', 'DRV');
+    rememberTickerDisplayLabel('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083', 'DRV');
+    expect(notifications).toHaveLength(1);
+
+    rememberTickerDisplayLabel('base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083', 'DRV2');
+    expect(notifications).toHaveLength(2);
+    expect(notifications[1]).toBeGreaterThan(notifications[0]);
+
+    unsubscribe();
   });
 });

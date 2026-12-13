@@ -161,7 +161,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     // 1. Go to Portfolios page (/portfolios) and save "Kai Wealth" (60/20/20 VTI/VXUS/BND)
     await user.click(within(nav).getByRole('link', { name: /portfolios/i }));
     expect(window.location.pathname).toBe('/portfolios');
-    await user.click(screen.getByRole('button', { name: /^create portfolio$/i }));
+    await user.click(await screen.findByRole('button', { name: /^create portfolio$/i }));
     await user.type(screen.getByLabelText(/portfolio name/i), 'Kai Wealth');
     await user.click(screen.getByRole('button', { name: /save portfolio/i }));
 
@@ -205,7 +205,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     // 2. Go to Strategies page (/strategies) and create a weekly $100 DCA and ±3% drift rebalance
     await user.click(within(nav).getByRole('link', { name: /strategies/i }));
     expect(window.location.pathname).toBe('/strategies');
-    await user.click(screen.getByRole('button', { name: /^create strategy$/i }));
+    await user.click(await screen.findByRole('button', { name: /^create strategy$/i }));
     await user.type(screen.getByLabelText(/drift threshold/i), '3');
     await user.click(screen.getByRole('button', { name: /save strategy/i }));
 
@@ -423,14 +423,14 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     render(<App />);
 
     // Lands directly on Strategies page without importing strategies the user did not create
-    expect(screen.getByRole('heading', { name: /^strategies$/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /^strategies$/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /edit drift band ±3%/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /delete drift band ±3%/i })).not.toBeInTheDocument();
 
     // Navigating to /portfolios shows the imported portfolio
     const freshNav = screen.getByRole('navigation', { name: /main navigation/i });
     await user.click(within(freshNav).getByRole('link', { name: /portfolios/i }));
-    expect(screen.getByText('Shared Friend Mix')).toBeInTheDocument();
+    expect(await screen.findByText('Shared Friend Mix')).toBeInTheDocument();
 
     // Navigating to /backtest shows the enabled shared backtest on the chart with its strategy intact
     await user.click(within(freshNav).getByRole('link', { name: /backtest/i }));

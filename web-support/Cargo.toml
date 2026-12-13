@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 
+[features]
+ts-export = ["dep:ts-rs", "backtester-core/ts-export"]
+
 [dependencies]
 backtester-core = { path = "../core" }
 base64 = "0.22"
@@ -12,3 +15,8 @@ futures-util = "0.3"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ts-rs = { version = "10", optional = true, features = ["serde-compat", "no-serde-warnings"] }
+
+[dev-dependencies]
+backtester-core = { path = "../core", features = ["ts-export"] }
+ts-rs = { version = "10", features = ["serde-compat", "no-serde-warnings"] }

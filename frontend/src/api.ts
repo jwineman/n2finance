@@ -1,6 +1,6 @@
 import type { BacktestRequest, BacktestResponse } from './types';
 
-async function parseResponse<T>(res: Response): Promise<T> {
+export async function parseJsonResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
   let data: unknown = null;
   try {
@@ -19,11 +19,19 @@ async function parseResponse<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-export async function runBacktest(req: BacktestRequest): Promise<BacktestResponse> {
-  const res = await fetch('/api/backtest', {
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  return parseJsonResponse<T>(res);
+}
+
+export async function runBacktest(
+  req: BacktestRequest,
+  signal?: AbortSignal
+): Promise<BacktestResponse> {
+  return fetchJson<BacktestResponse>('/api/backtest', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
+    ...(signal ? { signal } : {}),
   });
-  return parseResponse<BacktestResponse>(res);
 }

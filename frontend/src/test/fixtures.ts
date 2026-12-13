@@ -97,6 +97,7 @@ export function makeBacktestResponse(overrides: Partial<BacktestResponse> = {}):
     trading_days: 3,
     years: 1,
     initial_capital: 10000,
+    risk_free_rate: { kind: 'historical' },
     risk_free_rate_pct: 0,
     limiting_ticker: 'VTI',
     ticker_coverage: [],

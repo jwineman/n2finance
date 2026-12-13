@@ -19,6 +19,7 @@ const MIN_UNVERIFIED_TRADERS_24H: u64 = 15;
 
 /// High-level asset category shown in autocomplete badges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts-export"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SearchAssetKind {
     Etf,
@@ -31,6 +32,7 @@ pub enum SearchAssetKind {
 
 /// Unified autocomplete suggestion returned by `GET /api/search`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts-export"), derive(ts_rs::TS))]
 pub struct TickerSearchResult {
     /// Canonical value written into the portfolio/benchmark field (`VTI`, `HYPE32196-USD`, `base:0x...`).
     pub symbol: String,
@@ -42,11 +44,13 @@ pub struct TickerSearchResult {
     /// Exchange or blockchain network badge (`NYSEArca`, `CCC`, `Base`, `Solana`, `Robinhood`).
     pub exchange: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts-export"), ts(optional))]
     pub liquidity_usd: Option<f64>,
 }
 
 /// JSON response envelope for `GET /api/search?q=...`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts-export"), derive(ts_rs::TS))]
 pub struct TickerSearchResponse {
     pub query: String,
     pub results: Vec<TickerSearchResult>,
