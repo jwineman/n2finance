@@ -2,12 +2,14 @@
 
 pub mod backtest;
 pub mod benchmarks;
+pub mod catalog;
 pub mod error;
 pub mod fees;
 pub mod market_data;
 pub mod models;
 pub mod onchain;
 pub mod portfolio;
+pub mod price_table;
 pub mod strategy;
 pub mod tax;
 #[cfg(test)]

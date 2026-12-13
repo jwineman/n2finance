@@ -275,17 +275,16 @@ impl TestMarket {
 
     /// Evaluates strategies for `day_index` without executing trades yet.
     pub fn plan_day(&self, account: Account, day_index: usize) -> (Account, DayTradePlan) {
-        let slice_map: BTreeMap<String, &[f64]> = self
-            .series
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_slice()))
-            .collect();
+        let table = crate::price_table::PriceTable::from_maps(
+            crate::price_table::parse_dates_lossy(&self.dates),
+            &self.series,
+            &self.series,
+        );
         let ctx = MarketContext {
             day_index,
             sim_start_index: 0,
-            dates: &self.dates,
-            prices_by_ticker: &slice_map,
-            valuation_prices_by_ticker: &slice_map,
+            dates: table.dates(),
+            prices: &table,
         };
         apply_strategies_recursive(account, &ctx)
     }
