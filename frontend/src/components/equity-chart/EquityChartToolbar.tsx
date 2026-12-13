@@ -149,9 +149,14 @@ export function EquityChartToolbar() {
             </div>
           </div>
         )}
-        <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950/70 p-0.5 text-xs">
+        <div
+          role="group"
+          aria-label="Chart Y-axis scale"
+          className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950/70 p-0.5 text-xs"
+        >
           <button
             type="button"
+            aria-pressed={scale === 'linear'}
             onClick={() => actions.onChangeScale('linear')}
             className={`rounded-md px-2.5 py-1 font-medium transition ${
               scale === 'linear'
@@ -163,6 +168,7 @@ export function EquityChartToolbar() {
           </button>
           <button
             type="button"
+            aria-pressed={scale === 'log'}
             onClick={() => actions.onChangeScale('log')}
             className={`rounded-md px-2.5 py-1 font-medium transition ${
               scale === 'log'

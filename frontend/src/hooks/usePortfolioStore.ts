@@ -82,6 +82,8 @@ export interface PortfolioStoreState {
   strategies: Strategy[];
   /** Keys imported ephemerally from a shared URL; excluded from localStorage persistence until explicitly saved. */
   ephemeralPortfolioKeys?: readonly string[];
+  /** Benchmark tickers parsed from the current URL snapshot (defaults to `[DEFAULT_BENCHMARK_TICKER]`). */
+  fallbackBenchmarkTickers?: readonly string[];
 }
 
 export type PortfolioStoreAction =
@@ -111,6 +113,10 @@ export type PortfolioStoreAction =
   | {
       type: 'DELETE_STRATEGY';
       targetKey: string;
+    }
+  | {
+      type: 'HYDRATE_FROM_URL';
+      search: string;
     };
 
 function dedupeBacktestsByKey(items: readonly Backtest[]): Backtest[] {
@@ -209,6 +215,21 @@ export function portfolioStoreReducer(
       return {
         ...state,
         strategies: removeStrategy(state.strategies, action.targetKey),
+      };
+    }
+
+    case 'HYDRATE_FROM_URL': {
+      const currentEphemeralSet = new Set(state.ephemeralPortfolioKeys ?? []);
+      const savedPortfolios = state.portfolios.filter(
+        (p) => !currentEphemeralSet.has(portfolioKey(p))
+      );
+      const hydrated = hydrateStoreFromUrlSearch(savedPortfolios, state.strategies, action.search);
+      return {
+        portfolios: hydrated.portfolios,
+        backtests: hydrated.backtests,
+        strategies: hydrated.strategies,
+        ephemeralPortfolioKeys: hydrated.ephemeralPortfolioKeys,
+        fallbackBenchmarkTickers: hydrated.fallbackBenchmarkTickers,
       };
     }
   }
@@ -344,16 +365,21 @@ export function backtestCacheReducer(
   }
 }
 
-export interface InitialStoreData {
+export interface HydratedUrlStoreData {
   urlState: ChartUrlState;
   portfolios: Portfolio[];
   backtests: Backtest[];
   strategies: Strategy[];
   ephemeralPortfolioKeys: readonly string[];
+  fallbackBenchmarkTickers: readonly string[];
   selectedPortfolioKey: string;
   initialSelectedStrategyKey: string | null;
-  shouldPersist: boolean;
   hidden: Record<string, boolean>;
+  seededChanged: boolean;
+}
+
+export interface InitialStoreData extends Omit<HydratedUrlStoreData, 'seededChanged'> {
+  shouldPersist: boolean;
 }
 
 function importSingleUrlPortfolio(
@@ -442,23 +468,15 @@ function importSingleUrlPortfolio(
   };
 }
 
-function computeInitialStoreData(): InitialStoreData {
-  const urlState = parseChartUrlState(window.location.search);
-  const {
-    strategies: localStrategies,
-    legacyById: legacyStrategiesById,
-    changed: strategiesChanged,
-  } = loadStrategiesWithMigration();
-
-  // Migrate any legacy ID-based portfolios into immutable Portfolio trees and dedupe by content key.
-  const { portfolios: loadedPortfolios, migrated: portfoliosMigrated } =
-    loadPortfoliosWithMigration(undefined, legacyStrategiesById);
-  const { portfolios: localPortfolios, changed: portfoliosDeduped } =
-    dedupePortfolios(loadedPortfolios);
-
+export function hydrateStoreFromUrlSearch(
+  savedPortfolios: Portfolio[],
+  savedStrategies: Strategy[],
+  urlSearch: string
+): HydratedUrlStoreData {
+  const urlState = parseChartUrlState(urlSearch);
   const baseState: PortfolioStoreState = {
-    portfolios: localPortfolios,
-    strategies: localStrategies,
+    portfolios: savedPortfolios,
+    strategies: savedStrategies,
     backtests: [],
   };
 
@@ -496,8 +514,8 @@ function computeInitialStoreData(): InitialStoreData {
       return true;
     });
 
-  // Decode URL-shared portfolios & strategies into an isolated ephemeral buffer so opening a
-  // shared link never truncates or overwrites the user's saved localStorage library.
+  // Decode URL-shared portfolios & strategies into an isolated ephemeral buffer so opening or
+  // navigating to a shared link never truncates or overwrites the user's saved localStorage library.
   const tokenToBacktestKey = new Map<string, string>();
   const defaultUrlBenchmark = urlState.benchmarkTicker ?? DEFAULT_BENCHMARK_TICKER;
   const urlImported = uniqueUrlItems.reduce(
@@ -531,6 +549,8 @@ function computeInitialStoreData(): InitialStoreData {
     (p) => !savedPortfolioKeySet.has(portfolioKey(p))
   );
   const mergedPortfolios = [...seeded.state.portfolios, ...ephemeralPortfolios];
+  const fallbackBenchmarkTickers =
+    urlState.benchmarkTickers.length > 0 ? urlState.benchmarkTickers : [DEFAULT_BENCHMARK_TICKER];
 
   // URL-loaded backtests retain their embedded portfolio & overlay strategies as immutable values,
   // without recreating strategies the user did not create (or previously deleted) in Saved Strategies.
@@ -540,24 +560,43 @@ function computeInitialStoreData(): InitialStoreData {
     backtests: urlImported.state.backtests,
     strategies: seeded.state.strategies,
     ephemeralPortfolioKeys: ephemeralPortfolios.map(portfolioKey),
+    fallbackBenchmarkTickers,
     selectedPortfolioKey: portfolioKey(mergedPortfolios[0] ?? DEFAULT_BOGLE_PORTFOLIO),
     initialSelectedStrategyKey,
-    shouldPersist:
-      strategiesChanged || portfoliosMigrated || portfoliosDeduped || seeded.changed,
     hidden: urlImported.hidden,
+    seededChanged: seeded.changed,
+  };
+}
+
+function computeInitialStoreData(): InitialStoreData {
+  const {
+    strategies: localStrategies,
+    legacyById: legacyStrategiesById,
+    changed: strategiesChanged,
+  } = loadStrategiesWithMigration();
+
+  // Migrate any legacy ID-based portfolios into immutable Portfolio trees and dedupe by content key.
+  const { portfolios: loadedPortfolios, migrated: portfoliosMigrated } =
+    loadPortfoliosWithMigration(undefined, legacyStrategiesById);
+  const { portfolios: localPortfolios, changed: portfoliosDeduped } =
+    dedupePortfolios(loadedPortfolios);
+
+  const { seededChanged, ...hydrated } = hydrateStoreFromUrlSearch(
+    localPortfolios,
+    localStrategies,
+    window.location.search
+  );
+
+  return {
+    ...hydrated,
+    shouldPersist:
+      strategiesChanged || portfoliosMigrated || portfoliosDeduped || seededChanged,
   };
 }
 
 export function usePortfolioStore() {
   const initialStore = useMemo(() => computeInitialStoreData(), []);
 
-  const fallbackBenchmarkTickers = useMemo(
-    () =>
-      initialStore.urlState.benchmarkTickers.length > 0
-        ? initialStore.urlState.benchmarkTickers
-        : [DEFAULT_BENCHMARK_TICKER],
-    [initialStore.urlState.benchmarkTickers]
-  );
   const [benchmarkCacheByTicker, setBenchmarkCacheByTicker] = useState<
     Record<string, BenchmarksResponse>
   >({});
@@ -570,11 +609,18 @@ export function usePortfolioStore() {
     backtests: boot.backtests,
     strategies: boot.strategies,
     ephemeralPortfolioKeys: boot.ephemeralPortfolioKeys,
+    fallbackBenchmarkTickers: boot.fallbackBenchmarkTickers,
   }));
+  const storeStateRef = useRef(storeState);
+  storeStateRef.current = storeState;
   const { portfolios, backtests, strategies } = storeState;
   const ephemeralPortfolioKeys = useMemo(
     () => storeState.ephemeralPortfolioKeys ?? [],
     [storeState.ephemeralPortfolioKeys]
+  );
+  const fallbackBenchmarkTickers = useMemo(
+    () => storeState.fallbackBenchmarkTickers ?? [DEFAULT_BENCHMARK_TICKER],
+    [storeState.fallbackBenchmarkTickers]
   );
 
   const requiredBenchmarkTickers = useMemo(
@@ -597,29 +643,28 @@ export function usePortfolioStore() {
   }, []);
 
   // Single persistence boundary: sync only user-saved portfolios & strategies to localStorage
-  // (ephemeral URL-shared portfolios are excluded until explicitly saved/edited by the user).
-  const isFirstPersistRef = useRef(true);
+  // (ephemeral URL-shared portfolios are excluded until explicitly saved/edited by the user,
+  // and popstate URL swaps that leave saved data untouched skip localStorage writes).
+  const lastPersistedSignatureRef = useRef<string | null>(null);
   useEffect(() => {
     const ephemeralPortfolioSet = new Set(ephemeralPortfolioKeys);
     const persistablePortfolios = portfolios.filter(
       (p) => !ephemeralPortfolioSet.has(portfolioKey(p))
     );
+    const signature = JSON.stringify({ portfolios: persistablePortfolios, strategies });
 
-    if (isFirstPersistRef.current) {
-      isFirstPersistRef.current = false;
+    if (lastPersistedSignatureRef.current === null) {
+      lastPersistedSignatureRef.current = signature;
       if (!initialStore.shouldPersist) return;
       persistPortfolios(persistablePortfolios);
       persistStrategies(strategies);
       return;
     }
+    if (signature === lastPersistedSignatureRef.current) return;
+    lastPersistedSignatureRef.current = signature;
     persistPortfolios(persistablePortfolios);
     persistStrategies(strategies);
-  }, [
-    portfolios,
-    strategies,
-    ephemeralPortfolioKeys,
-    initialStore,
-  ]);
+  }, [portfolios, strategies, ephemeralPortfolioKeys, initialStore]);
 
   // Load any uncached required benchmark tickers via POST /api/backtest (bounded concurrency 2).
   useEffect(() => {
@@ -1102,6 +1147,17 @@ export function usePortfolioStore() {
     [portfolios]
   );
 
+  const hydrateFromUrlSearch = useCallback((search: string): HydratedUrlStoreData => {
+    const current = storeStateRef.current;
+    const currentEphemeralSet = new Set(current.ephemeralPortfolioKeys ?? []);
+    const savedPortfolios = current.portfolios.filter(
+      (p) => !currentEphemeralSet.has(portfolioKey(p))
+    );
+    const hydrated = hydrateStoreFromUrlSearch(savedPortfolios, current.strategies, search);
+    dispatch({ type: 'HYDRATE_FROM_URL', search });
+    return hydrated;
+  }, []);
+
   return {
     initialStore,
     benchmarkTicker,
@@ -1123,5 +1179,6 @@ export function usePortfolioStore() {
     removeActiveBacktest,
     saveStrategy,
     deleteStrategy,
+    hydrateFromUrlSearch,
   };
 }

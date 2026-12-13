@@ -1,0 +1,396 @@
+{
+  "quant_metrics": [
+    {
+      "name": "varying_rf_with_drawdown_and_dividends",
+      "dates": [
+        "2024-01-02",
+        "2024-02-01",
+        "2024-03-01",
+        "2024-04-01",
+        "2024-05-01",
+        "2024-06-03",
+        "2024-07-01"
+      ],
+      "values": [
+        10000.0,
+        10600.0,
+        9800.0,
+        9200.0,
+        10100.0,
+        11050.0,
+        11420.0
+      ],
+      "daily_rf_pcts": [
+        5.2,
+        5.1,
+        5.0,
+        4.9,
+        4.8,
+        4.7,
+        4.6
+      ],
+      "daily_div_yields": [
+        0.0,
+        0.0,
+        0.0045,
+        0.0,
+        0.0,
+        0.0052,
+        0.0
+      ],
+      "expected_metrics": {
+        "cagr": 0.3072770859846923,
+        "annualized_volatility": 1.2068542375804503,
+        "dividend_yield": 0.019574171270718234,
+        "max_drawdown": -0.13207547169811318,
+        "max_drawdown_peak_date": "2024-02-01",
+        "max_drawdown_trough_date": "2024-04-01",
+        "sharpe_ratio": 5.132813779061659,
+        "total_return": 0.1419999999999999,
+        "final_value": 11420.0,
+        "best_day": 0.09782608695652173,
+        "worst_day": -0.07547169811320753
+      },
+      "expected_drawdowns": [
+        0.0,
+        0.0,
+        -0.07547169811320753,
+        -0.13207547169811318,
+        -0.047169811320754707,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "fixed_rf_choppy_curve",
+      "dates": [
+        "2023-01-03",
+        "2023-04-03",
+        "2023-07-03",
+        "2023-10-02",
+        "2024-01-02"
+      ],
+      "values": [
+        10000.0,
+        10850.0,
+        10400.0,
+        11300.0,
+        12150.0
+      ],
+      "daily_rf_pcts": [
+        4.25,
+        4.25,
+        4.25,
+        4.25,
+        4.25
+      ],
+      "daily_div_yields": [
+        0.0,
+        0.003,
+        0.003,
+        0.003,
+        0.003
+      ],
+      "expected_metrics": {
+        "cagr": 0.21581282002205926,
+        "annualized_volatility": 0.9852771998655885,
+        "dividend_yield": 0.01204120879120879,
+        "max_drawdown": -0.04147465437788023,
+        "max_drawdown_peak_date": "2023-04-03",
+        "max_drawdown_trough_date": "2023-07-03",
+        "sharpe_ratio": 13.08307743848379,
+        "total_return": 0.21500000000000008,
+        "final_value": 12150.0,
+        "best_day": 0.08653846153846145,
+        "worst_day": -0.04147465437788023
+      },
+      "expected_drawdowns": [
+        0.0,
+        0.0,
+        -0.04147465437788023,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "xirr": [
+    {
+      "name": "dca_contributions_positive_return",
+      "cashflows": [
+        [
+          "2024-01-02",
+          10000.0
+        ],
+        [
+          "2024-04-01",
+          1000.0
+        ],
+        [
+          "2024-07-01",
+          1000.0
+        ],
+        [
+          "2024-10-01",
+          1000.0
+        ]
+      ],
+      "end_date": "2025-01-02",
+      "ending_value": 14650.0,
+      "expected_xirr": 0.14351754491209148
+    },
+    {
+      "name": "withdrawals_with_net_loss",
+      "cashflows": [
+        [
+          "2024-01-02",
+          10000.0
+        ],
+        [
+          "2024-07-01",
+          -2000.0
+        ]
+      ],
+      "end_date": "2025-01-02",
+      "ending_value": 6500.0,
+      "expected_xirr": -0.1674115387909619
+    },
+    {
+      "name": "rebound_dca_high_return",
+      "cashflows": [
+        [
+          "2024-01-02",
+          5000.0
+        ],
+        [
+          "2024-03-01",
+          5000.0
+        ],
+        [
+          "2024-06-03",
+          5000.0
+        ]
+      ],
+      "end_date": "2024-12-31",
+      "ending_value": 22000.0,
+      "expected_xirr": 0.6044543279297224
+    }
+  ],
+  "tax_netting": [
+    {
+      "name": "both_positive_gains",
+      "short_term_gain": 2000.0,
+      "long_term_gain": 3000.0,
+      "short_term_rate_pct": 32.0,
+      "long_term_rate_pct": 15.0,
+      "expected_estimated_tax": 1090.0
+    },
+    {
+      "name": "st_loss_offsets_lt_gain",
+      "short_term_gain": -1200.0,
+      "long_term_gain": 3000.0,
+      "short_term_rate_pct": 32.0,
+      "long_term_rate_pct": 15.0,
+      "expected_estimated_tax": 270.0
+    },
+    {
+      "name": "lt_loss_offsets_st_gain",
+      "short_term_gain": 2500.0,
+      "long_term_gain": -1000.0,
+      "short_term_rate_pct": 32.0,
+      "long_term_rate_pct": 15.0,
+      "expected_estimated_tax": 480.0
+    },
+    {
+      "name": "net_loss_floors_tax_at_zero",
+      "short_term_gain": -3000.0,
+      "long_term_gain": 1500.0,
+      "short_term_rate_pct": 32.0,
+      "long_term_rate_pct": 15.0,
+      "expected_estimated_tax": 0.0
+    }
+  ],
+  "tickers": [
+    {
+      "input": " spy ",
+      "expected_valid": true,
+      "expected_normalized": "SPY",
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "BRK.B",
+      "expected_valid": true,
+      "expected_normalized": "BRK.B",
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "^IRX",
+      "expected_valid": true,
+      "expected_normalized": "^IRX",
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "BTC-USD",
+      "expected_valid": true,
+      "expected_normalized": "BTC-USD",
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "HYPE32196-USD",
+      "expected_valid": true,
+      "expected_normalized": "HYPE32196-USD",
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "IDX-SP500",
+      "expected_valid": false,
+      "expected_normalized": null,
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "",
+      "expected_valid": false,
+      "expected_normalized": null,
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "BAD TICKER!",
+      "expected_valid": false,
+      "expected_normalized": null,
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "base:0x1234",
+      "expected_valid": false,
+      "expected_normalized": null,
+      "expected_onchain_network": null,
+      "expected_onchain_address": null
+    },
+    {
+      "input": "BASE:0x9D0E8F5B25384C7310CB8C6AE32C8FBEB645D083",
+      "expected_valid": true,
+      "expected_normalized": "base:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083",
+      "expected_onchain_network": "base",
+      "expected_onchain_address": "0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083"
+    },
+    {
+      "input": "ethereum:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      "expected_valid": true,
+      "expected_normalized": "eth:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "expected_onchain_network": "eth",
+      "expected_onchain_address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    },
+    {
+      "input": "poly:0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+      "expected_valid": true,
+      "expected_normalized": "polygon:0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+      "expected_onchain_network": "polygon",
+      "expected_onchain_address": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"
+    },
+    {
+      "input": "bnb:0x55d398326f99059fF775485246999027B3197955",
+      "expected_valid": true,
+      "expected_normalized": "bsc:0x55d398326f99059ff775485246999027b3197955",
+      "expected_onchain_network": "bsc",
+      "expected_onchain_address": "0x55d398326f99059ff775485246999027b3197955"
+    },
+    {
+      "input": "rh:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083",
+      "expected_valid": true,
+      "expected_normalized": "robinhood:0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083",
+      "expected_onchain_network": "robinhood",
+      "expected_onchain_address": "0x9d0e8f5b25384c7310cb8c6ae32c8fbeb645d083"
+    },
+    {
+      "input": "sol:So11111111111111111111111111111111111111112",
+      "expected_valid": true,
+      "expected_normalized": "solana:So11111111111111111111111111111111111111112",
+      "expected_onchain_network": "solana",
+      "expected_onchain_address": "So11111111111111111111111111111111111111112"
+    },
+    {
+      "input": "https://dexscreener.com/base/0x135bb6b7f4480cc698b0483182e780253db19f87",
+      "expected_valid": true,
+      "expected_normalized": "base:0x135bb6b7f4480cc698b0483182e780253db19f87",
+      "expected_onchain_network": "base",
+      "expected_onchain_address": "0x135bb6b7f4480cc698b0483182e780253db19f87"
+    },
+    {
+      "input": "https://www.geckoterminal.com/polygon_pos/pools/0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+      "expected_valid": true,
+      "expected_normalized": "polygon:0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+      "expected_onchain_network": "polygon",
+      "expected_onchain_address": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"
+    }
+  ],
+  "share_urls": [
+    {
+      "name": "flat_native_and_overlay_log_scale",
+      "search": "?d=TY_fSsMwGMVfpRzwLkLXjl70rjoQ_ANDRZFSQppktCQmM80mZfShfAWfzG8dzEEukpzvnPP7DtijXDC0KGu8rD_QMEi6H-BQ4kH0ybsWNnZgEPRd476qKrBl2rAad4-rJ7AibcgUUOYMfraa3ilyq9BvIm-FUzzoVljhpKYcJz41qaujmtyQmvz-5FckxC7oofNW8a2MFDc1EztxPPeDSdYi9HFMbn3QZ5q317n_zLKcWdxwiRHIzLez-b_9MrHIFW2pjT3qe2-59d60QhquxEhRBS0mO03vTdBfO-3kSAnfJwdBUqNFGcNOM9A4sjTLrtMFHUx_",
+      "expected_benchmarks": [
+        "SPY"
+      ],
+      "expected_scale": "log",
+      "expected_start_date": "2022-01-01",
+      "expected_end_date": null,
+      "expected_portfolios": [
+        {
+          "name": "Kai Wealth",
+          "display_name": "Kai Wealth ±3% rebalance",
+          "initial_capital": 10000.0,
+          "risk_free_rate": {
+            "kind": "historical"
+          },
+          "leaf_tickers": [
+            "GLDM",
+            "JAAA"
+          ]
+        },
+        {
+          "name": "Risk Parity Core",
+          "display_name": "Risk Parity Core",
+          "initial_capital": 10000.0,
+          "risk_free_rate": {
+            "kind": "historical"
+          },
+          "leaf_tickers": [
+            "GLDM",
+            "VT"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nested_portfolio_fixed_rf_with_date_bounds",
+      "search": "?d=jVDNTsMwDH6VyucWkkA55DhAaOdVcEBTlbZuFzVrRhqooinvjttJsI0Lkg_J5-_H9hG-QPIUKpDv8FrANoWankcYQMLGo2pCsvGq7iGFA0jC1R7_tkajaxwXYa-Hhghe1z26uRX2lTWEvDw903dC3e08yJzF9Id8sM631mh7QUjP8N_kwuHQJKvi8Z-x69W6OLPljEVacvROeez0lXr2LinR2EkPHckuQgW_5eKhSd4QexOo26rRl8bavqIzlI0K5Cb4PJedrnFS0m13SEDr8OMThzqQ83TyittItRxf5IzR7i3I-5t8mZVoggmWMU5FsXgC8oyL7I5D_AY",
+      "expected_benchmarks": [
+        "VT"
+      ],
+      "expected_scale": "linear",
+      "expected_start_date": "2020-01-01",
+      "expected_end_date": "2025-12-31",
+      "expected_portfolios": [
+        {
+          "name": "Steady Stack",
+          "display_name": "Steady Stack",
+          "initial_capital": 25000.0,
+          "risk_free_rate": {
+            "kind": "fixed",
+            "rate_pct": 4.5
+          },
+          "leaf_tickers": [
+            "GDE",
+            "IBIT"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -7,6 +7,8 @@
 
 pub mod http;
 pub mod og_chart;
+#[cfg(test)]
+mod parity_fixtures;
 pub mod providers;
 pub mod search;
 pub mod share;

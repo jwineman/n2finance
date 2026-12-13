@@ -19,4 +19,5 @@ ts-rs = { version = "10", optional = true, features = ["serde-compat", "no-serde
 
 [dev-dependencies]
 backtester-core = { path = "../core", features = ["ts-export"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 ts-rs = { version = "10", features = ["serde-compat", "no-serde-warnings"] }

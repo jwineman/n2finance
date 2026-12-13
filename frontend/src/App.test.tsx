@@ -8,13 +8,13 @@ import {
   encodeCustomPortfolioParam,
   parseChartUrlState,
 } from './lib/chartUrlState';
-import { PORTFOLIOS_STORAGE_KEY, type Backtest } from './lib/portfolioStore';
+import { backtestKey, PORTFOLIOS_STORAGE_KEY, type Backtest } from './lib/portfolioStore';
 import {
   computePortfolioLeafAllocations,
   STRATEGIES_STORAGE_KEY,
 } from './lib/strategyStore';
 import { makeMetrics } from './test/fixtures';
-import type { BacktestRequest, BacktestResponse } from './types';
+import type { BacktestRequest, BacktestResponse, Portfolio } from './types';
 
 vi.mock('./api', () => ({
   runBacktest: vi.fn(),
@@ -2151,5 +2151,112 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     await waitFor(() => {
       expect(parseChartUrlState(window.location.search).strategyFilter).toBeNull();
     });
+  });
+
+  it('hydrates full ?d= portfolios, benchmarks, and chart UI on browser popstate without mutating localStorage', async () => {
+    window.localStorage.clear();
+
+    const portfolioA: Portfolio = {
+      name: 'Alpha Shared Mix',
+      slices: [
+        { kind: 'ticker', symbol: 'VTI', weight: 60 },
+        { kind: 'ticker', symbol: 'BND', weight: 40 },
+      ],
+    };
+    const portfolioB: Portfolio = {
+      name: 'Beta Shared Mix',
+      slices: [
+        { kind: 'ticker', symbol: 'QQQ', weight: 50 },
+        { kind: 'ticker', symbol: 'GLDM', weight: 50 },
+      ],
+    };
+    const backtestA: Backtest = {
+      portfolio: portfolioA,
+      overlay_strategies: [],
+      benchmark_ticker: 'VT',
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+    const backtestB: Backtest = {
+      portfolio: portfolioB,
+      overlay_strategies: [],
+      benchmark_ticker: 'SPY',
+      initial_capital: 10000,
+      risk_free_rate: { kind: 'historical' },
+      align_to_benchmarks: true,
+      start_date: null,
+      end_date: null,
+    };
+
+    const searchA = `?${buildChartSearchParams(
+      ['VT'],
+      { VT: false, [backtestKey(backtestA)]: false },
+      'linear',
+      true,
+      { startDate: '', endDate: '' },
+      [backtestA],
+      backtestKey(backtestA),
+      null
+    ).toString()}`;
+
+    const searchB = `?${buildChartSearchParams(
+      ['SPY'],
+      { SPY: false, [backtestKey(backtestB)]: false },
+      'log',
+      false,
+      { startDate: '', endDate: '' },
+      [backtestB],
+      backtestKey(backtestB),
+      null
+    ).toString()}`;
+
+    window.history.replaceState(null, '', `/backtest${searchA}`);
+
+    render(<App />);
+
+    const toggles = await screen.findByRole('group', { name: /chart series toggles/i });
+    expect(within(toggles).getByRole('button', { name: 'Alpha Shared Mix' })).toBeInTheDocument();
+    expect(within(toggles).queryByRole('button', { name: 'Beta Shared Mix' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^linear$/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem(PORTFOLIOS_STORAGE_KEY)).toBeNull();
+
+    // Simulate browser Forward/Back navigation to URL B
+    window.history.replaceState(null, '', `/backtest${searchB}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+
+    await waitFor(() => {
+      const updatedToggles = screen.getByRole('group', { name: /chart series toggles/i });
+      expect(within(updatedToggles).getByRole('button', { name: 'Beta Shared Mix' })).toBeInTheDocument();
+      expect(
+        within(updatedToggles).queryByRole('button', { name: 'Alpha Shared Mix' })
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^log$/i })).toHaveAttribute('aria-pressed', 'true');
+    });
+    expect(parseChartUrlState(window.location.search).portfolios.map((p) => p.name)).toEqual([
+      'Beta Shared Mix',
+    ]);
+    expect(window.localStorage.getItem(PORTFOLIOS_STORAGE_KEY)).toBeNull();
+
+    // Simulate browser Back navigation to URL A
+    window.history.replaceState(null, '', `/backtest${searchA}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+
+    await waitFor(() => {
+      const restoredToggles = screen.getByRole('group', { name: /chart series toggles/i });
+      expect(
+        within(restoredToggles).getByRole('button', { name: 'Alpha Shared Mix' })
+      ).toBeInTheDocument();
+      expect(
+        within(restoredToggles).queryByRole('button', { name: 'Beta Shared Mix' })
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^linear$/i })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    expect(window.localStorage.getItem(PORTFOLIOS_STORAGE_KEY)).toBeNull();
   });
 });
