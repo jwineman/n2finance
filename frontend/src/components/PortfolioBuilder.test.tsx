@@ -41,7 +41,6 @@ function Harness({
   onRun = vi.fn(),
   portfolios = DEFAULT_PORTFOLIOS,
   strategies = [],
-  onDeleteStrategy,
   onManagePortfolios,
   onManageStrategies,
 }: {
@@ -49,7 +48,6 @@ function Harness({
   onRun?: () => void;
   portfolios?: Portfolio[];
   strategies?: Strategy[];
-  onDeleteStrategy?: (id: string) => void;
   onManagePortfolios?: () => void;
   onManageStrategies?: () => void;
 }) {
@@ -62,7 +60,6 @@ function Harness({
       loading={false}
       portfolios={portfolios}
       strategies={strategies}
-      onDeleteStrategy={onDeleteStrategy}
       onManagePortfolios={onManagePortfolios}
       onManageStrategies={onManageStrategies}
     />
@@ -125,9 +122,8 @@ describe('PortfolioBuilder (Home Test Panel)', () => {
     expect(onRun).toHaveBeenCalledTimes(1);
   });
 
-  it('invokes onDeleteStrategy when clicking X on a strategy pill without toggling attachment', async () => {
+  it('toggles overlay strategy attachment on and off without rendering a destructive delete X button', async () => {
     const user = userEvent.setup();
-    const onDeleteStrategy = vi.fn();
     const strategies: Strategy[] = [
       {
         kind: 'dca',
@@ -138,55 +134,22 @@ describe('PortfolioBuilder (Home Test Panel)', () => {
       },
     ];
 
-    render(<Harness strategies={strategies} onDeleteStrategy={onDeleteStrategy} />);
+    render(<Harness strategies={strategies} />);
 
     await user.click(screen.getByRole('button', { name: /create backtest/i }));
-    await user.click(screen.getByRole('button', { name: /remove saved strategy weekly \+\$100/i }));
-
-    expect(onDeleteStrategy).toHaveBeenCalledWith('dca:contribute:100:weekly');
-    expect(screen.getByRole('button', { name: 'Weekly +$100' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    );
-  });
-
-  it('disables the strategy pill delete X when another saved portfolio uses that strategy', async () => {
-    const user = userEvent.setup();
-    const onDeleteStrategy = vi.fn();
-    const drift: Strategy = {
-      kind: 'drift_band_rebalance',
-      name: 'Drift Band ±3%',
-      threshold_pct: 3,
-    };
-    const portfolios: Portfolio[] = [
-      {
-        name: 'Plain Equity',
-        slices: [{ kind: 'ticker', symbol: 'SPY', weight: 100 }],
-      },
-      {
-        name: 'Slow & Steady',
-        slices: [{ kind: 'ticker', symbol: 'BND', weight: 100 }],
-        strategies: [drift],
-      },
-    ];
-
-    render(
-      <Harness
-        portfolios={portfolios}
-        strategies={[drift]}
-        onDeleteStrategy={onDeleteStrategy}
-      />
-    );
-
-    await user.click(screen.getByRole('button', { name: /create backtest/i }));
-    const removeBtn = screen.getByRole('button', { name: /remove saved strategy drift band ±3%/i });
-    expect(removeBtn).toBeDisabled();
-    expect(removeBtn).toHaveAttribute('title', expect.stringContaining('Slow & Steady'));
     expect(
-      screen
-        .getAllByRole('tooltip')
-        .some((el) => /cannot delete — used by slow & steady/i.test(el.textContent ?? ''))
-    ).toBe(true);
+      screen.queryByRole('button', { name: /remove saved strategy weekly \+\$100/i })
+    ).not.toBeInTheDocument();
+
+    const pill = screen.getByRole('button', { name: 'Weekly +$100' });
+    expect(pill).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(pill);
+    expect(pill).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(pill);
+    expect(pill).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Weekly +$100' })).toBeInTheDocument();
   });
 
   it('explains why the Test button is disabled when no saved portfolios exist', async () => {

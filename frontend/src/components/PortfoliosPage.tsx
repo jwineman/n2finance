@@ -49,6 +49,16 @@ interface PortfoliosPageProps {
   onManageStrategies?: () => void;
 }
 
+function uniqueStrategiesByKey(list: readonly Strategy[]): Strategy[] {
+  const seen = new Set<string>();
+  return list.filter((strat) => {
+    const key = strategyKey(strat);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function PortfoliosPage({
   portfolios,
   strategies = [],
@@ -79,13 +89,31 @@ export function PortfoliosPage({
     [nativeStrategies]
   );
 
-  const availableNativeStrategies = useMemo(() => {
-    const savedKeys = new Set(strategies.map(strategyKey));
-    return [
-      ...strategies,
-      ...nativeStrategies.filter((strat) => !savedKeys.has(strategyKey(strat))),
-    ];
-  }, [strategies, nativeStrategies]);
+  const editingPortfolio = editingKey ? portfoliosByKey.get(editingKey) : undefined;
+
+  const availableNativeStrategies = useMemo(
+    () =>
+      uniqueStrategiesByKey([
+        ...strategies,
+        ...(editingPortfolio?.strategies ?? []),
+        ...nativeStrategies,
+      ]),
+    [strategies, editingPortfolio, nativeStrategies]
+  );
+
+  const editingSliceStrategies = useMemo(
+    () =>
+      editingPortfolio
+        ? uniqueStrategiesByKey(
+            editingPortfolio.slices.flatMap((slice) =>
+              slice.kind === 'portfolio' && isInlineTickerPortfolio(slice.portfolio)
+                ? (slice.portfolio.strategies ?? [])
+                : []
+            )
+          )
+        : [],
+    [editingPortfolio]
+  );
 
   const toggleNativeStrategy = (strategy: Strategy) => {
     const key = strategyKey(strategy);
@@ -639,7 +667,10 @@ export function PortfoliosPage({
                     </DisabledTooltip>
                   </div>
 
-                  {!isSub && (strategies.length > 0 || rowStrategies.length > 0) && (
+                  {!isSub &&
+                    (strategies.length > 0 ||
+                      editingSliceStrategies.length > 0 ||
+                      rowStrategies.length > 0) && (
                     <div className="pl-3">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {rowStrategies.map((strat) => (
@@ -683,12 +714,11 @@ export function PortfoliosPage({
                           aria-label={`Strategies for ${rowTargetLabel}`}
                           className="mt-1.5 flex flex-wrap gap-1.5 rounded-xl border border-violet-500/25 bg-slate-950/80 p-2"
                         >
-                          {[
+                          {uniqueStrategiesByKey([
                             ...strategies,
-                            ...rowStrategies.filter(
-                              (strat) => !strategies.some((s) => strategyKey(s) === strategyKey(strat))
-                            ),
-                          ].map((strategy) => {
+                            ...editingSliceStrategies,
+                            ...rowStrategies,
+                          ]).map((strategy) => {
                             const key = strategyKey(strategy);
                             const selected = rowStrategyKeys.has(key);
                             return (

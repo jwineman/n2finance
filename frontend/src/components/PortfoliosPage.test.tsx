@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Portfolio } from '../lib/portfolioStore';
@@ -436,6 +436,61 @@ describe('PortfoliosPage', () => {
     await user.click(screen.getByRole('button', { name: 'Edit Legacy Drift Mix' }));
     const chip = screen.getByRole('button', { name: 'Drift Band ±3%' });
     expect(chip).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggling off an unsaved built-in strategy keeps it visible so it can be re-enabled before saving
+    await user.click(chip);
+    const unpressedChip = screen.getByRole('button', { name: 'Drift Band ±3%' });
+    expect(unpressedChip).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(unpressedChip);
+    expect(screen.getByRole('button', { name: 'Drift Band ±3%' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
+  it('keeps unsaved slice strategies visible and re-selectable after removing them during an edit session', async () => {
+    const user = userEvent.setup();
+    const deletedSliceStrat: Strategy = {
+      kind: 'trend_following',
+      name: 'Trend 21/126d Weekly',
+      fast_lookback_days: 21,
+      slow_lookback_days: 126,
+      check_frequency: 'weekly',
+      cash_ticker: null,
+    };
+    const existing: Portfolio = {
+      name: 'Legacy Slice Trend',
+      slices: [
+        {
+          kind: 'portfolio',
+          weight: 100,
+          portfolio: {
+            name: 'SPY',
+            slices: [{ kind: 'ticker', symbol: 'SPY', weight: 100 }],
+            strategies: [deletedSliceStrat],
+          },
+        },
+      ],
+    };
+
+    render(
+      <PortfoliosPage
+        portfolios={[existing]}
+        strategies={[]}
+        onSavePortfolio={vi.fn(() => ({ ok: true as const }))}
+        onDeletePortfolio={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Edit Legacy Slice Trend' }));
+    await user.click(screen.getByRole('button', { name: /remove trend 21\/126d weekly from spy/i }));
+
+    // Picker trigger remains available and still offers the removed unsaved strategy in this edit session
+    await user.click(screen.getByRole('button', { name: /slice strategies for spy/i }));
+    const spyPicker = screen.getByRole('group', { name: /strategies for spy/i });
+    const stratBtn = within(spyPicker).getByRole('button', { name: 'Trend 21/126d Weekly' });
+    expect(stratBtn).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('disables Delete on portfolios used as sub-portfolios by another portfolio while still allowing Edit', async () => {
