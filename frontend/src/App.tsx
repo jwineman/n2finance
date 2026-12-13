@@ -104,6 +104,7 @@ function AppShell() {
             <button
               type="button"
               onClick={() => void handleCopyShareLink()}
+              aria-label={linkCopied ? 'Link Copied' : 'Share Backtest Link'}
               title="Copy shareable link with your current page and enabled backtests"
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                 linkCopied
