@@ -26,6 +26,7 @@ import type {
   SpliceBoundary,
 } from '../types';
 import { formatWeightPct, ISO_DATE_PATTERN } from '../utils';
+import { DatePicker } from './DatePicker';
 import { DisabledTooltip } from './DisabledTooltip';
 import { TickerAutocomplete } from './TickerAutocomplete';
 
@@ -964,15 +965,14 @@ export function PriceFeedsPage({
                     Custom Date
                   </button>
                   {form.boundaryKind === 'before_date' && (
-                    <input
-                      type="date"
+                    <DatePicker
                       aria-label="Splice cutoff date"
                       value={form.cutoffDate}
-                      onChange={(e) => {
-                        setForm((prev) => ({ ...prev, cutoffDate: e.target.value }));
+                      onChange={(cutoffDate) => {
+                        setForm((prev) => ({ ...prev, cutoffDate }));
                         setSaveError(null);
                       }}
-                      className="rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
+                      className="bg-slate-950/80 py-1 text-xs"
                     />
                   )}
                 </div>
