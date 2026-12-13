@@ -195,4 +195,55 @@ describe('MetricsTable', () => {
     expect(rowOrder[2]).toContain('Bogle 3-Fund');
     expect(rowOrder[3]).toContain('Unknown Fee Fund');
   });
+
+  it('displays Dividend Yield column, highlights the highest visible yield, and sorts descending then ascending', async () => {
+    const user = userEvent.setup();
+    const view = makeView();
+    view.entries[0].metrics = makeMetrics({ cagr: 0.1, sharpe_ratio: 0.75, dividend_yield: 0.0185 });
+    view.entries[1].metrics = makeMetrics({ cagr: 0.15, sharpe_ratio: 1.15, dividend_yield: 0.009 });
+    view.entries[2].metrics = makeMetrics({ cagr: 0.11, sharpe_ratio: 0.82, dividend_yield: 0.0245 });
+    view.entries[3].metrics = makeMetrics({ cagr: 0.09, sharpe_ratio: 0.6 }); // omitted -> 0.00%
+
+    render(
+      <MetricsTable
+        data={view}
+        hidden={{}}
+        selectedKey="RAZOR_SHARPE"
+        onSelect={vi.fn()}
+      />
+    );
+
+    // Highest visible dividend yield (VT 2.45%) is highlighted; others are not
+    const vtDiv = screen.getByText('2.45%');
+    expect(vtDiv.className).toContain('text-emerald-400');
+    const bogleDiv = screen.getByText('1.85%');
+    expect(bogleDiv.className).not.toContain('text-emerald-400');
+    expect(screen.getByText('0.90%')).toBeInTheDocument();
+    expect(screen.getByText('0.00%')).toBeInTheDocument();
+
+    // Clicking Dividend Yield sorts descending first, then ascending
+    const divHeaderButton = screen.getByRole('button', { name: /dividend yield/i });
+    await user.click(divHeaderButton);
+
+    const getRowOrder = () =>
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell')[0].textContent ?? '');
+
+    expect(getRowOrder()).toEqual([
+      expect.stringContaining('Global Stock Market'),
+      expect.stringContaining('Bogle 3-Fund'),
+      expect.stringContaining('Razor Sharpe'),
+      expect.stringContaining('Unknown Fee Fund'),
+    ]);
+
+    await user.click(divHeaderButton);
+    expect(getRowOrder()).toEqual([
+      expect.stringContaining('Unknown Fee Fund'),
+      expect.stringContaining('Razor Sharpe'),
+      expect.stringContaining('Bogle 3-Fund'),
+      expect.stringContaining('Global Stock Market'),
+    ]);
+  });
 });

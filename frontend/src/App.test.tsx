@@ -1350,7 +1350,7 @@ describe('App navigation, portfolios, strategies, and chart workflows', () => {
     await user.click(dataTab);
     expect(dataTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('heading', { name: /growth of \$10,000/i })).not.toBeInTheDocument();
-    const kpiHeading = screen.getByText('Dividend Yield');
+    const kpiHeading = screen.getAllByText('Dividend Yield')[0];
     const metricsHeading = screen.getByRole('heading', { name: /performance vs\. benchmarks/i });
     const taxSection = screen.getByRole('region', { name: /tax estimate/i });
     expect(
