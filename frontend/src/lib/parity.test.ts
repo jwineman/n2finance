@@ -1,6 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import parityFixturesJson from '../../../core/tests/fixtures/parity_vectors.json';
 import type { PerformanceMetrics, RiskFreeRate } from '../types';
 import { parseChartUrlState } from './chartUrlState';
 import { computePortfolioLeafAllocations } from './domain/portfolio';
@@ -61,8 +60,7 @@ interface ParityFixtures {
   }>;
 }
 
-const fixturesPath = resolve(__dirname, '../../../core/tests/fixtures/parity_vectors.json');
-const fixtures: ParityFixtures = JSON.parse(readFileSync(fixturesPath, 'utf8'));
+const fixtures = parityFixturesJson as unknown as ParityFixtures;
 
 describe('Rust <-> TypeScript cross-language parity', () => {
   it('matches Rust compute_metrics_with_rf and annualized_dividend_yield across all golden vectors', () => {
